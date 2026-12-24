@@ -39,27 +39,32 @@ fn cent_to_hz(cent: f64) -> f64 {
 
 static ORT_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 /// One idle FCPE session plus the EP generation it was built for.
-struct PooledFcpeSession {
-    session: Arc<Mutex<Session>>,
+struct PooledFcpeSession<S> {
+    session: S,
     generation: u64,
 }
 
 /// Idle sessions and the number of sessions that exist (idle + leased + building).
-struct FcpeSessionPoolState {
-    idle: Vec<PooledFcpeSession>,
+struct FcpeSessionPoolState<S> {
+    idle: Vec<PooledFcpeSession<S>>,
     total: usize,
 }
+
+type FcpeSessionPool<S> = (Mutex<FcpeSessionPoolState<S>>, Condvar);
 
 /// The FCPE session pool. Default capacity is 1 (the App / VST behavior: one
 /// shared session). Headless batch raises the limit inside a scoped guard so
 /// its workers can run FCPE inference in parallel.
-static SESSION_POOL: OnceLock<(Mutex<FcpeSessionPoolState>, Condvar)> = OnceLock::new();
+static SESSION_POOL: OnceLock<FcpeSessionPool<Arc<Mutex<Session>>>> = OnceLock::new();
 static SESSION_POOL_LIMIT: AtomicUsize = AtomicUsize::new(1);
 
-fn session_pool() -> &'static (Mutex<FcpeSessionPoolState>, Condvar) {
+fn session_pool() -> &'static FcpeSessionPool<Arc<Mutex<Session>>> {
     SESSION_POOL.get_or_init(|| {
         (
-            Mutex::new(FcpeSessionPoolState { idle: Vec::new(), total: 0 }),
+            Mutex::new(FcpeSessionPoolState {
+                idle: Vec::new(),
+                total: 0,
+            }),
             Condvar::new(),
         )
     })
@@ -111,18 +116,37 @@ impl Drop for FcpeSessionLease {
         let Some(session) = self.session.take() else {
             return;
         };
-        let (lock, notify) = session_pool();
-        let mut state = lock.lock().unwrap_or_else(|error| error.into_inner());
-        let limit = SESSION_POOL_LIMIT.load(Ordering::Acquire).max(1);
-        if self.generation == crate::vocoder_ort_session::ep_settings_generation()
-            && state.total <= limit
-        {
-            state.idle.push(PooledFcpeSession { session, generation: self.generation });
-        } else {
-            state.total = state.total.saturating_sub(1);
-        }
-        notify.notify_all();
+        return_session_to_pool(
+            session_pool(),
+            &SESSION_POOL_LIMIT,
+            session,
+            self.generation,
+            crate::vocoder_ort_session::ep_settings_generation(),
+        );
     }
+}
+
+/// Return a checked-out session to the idle pool, or retire it when its EP
+/// generation is stale or the pool no longer has room for it.
+fn return_session_to_pool<S>(
+    pool: &FcpeSessionPool<S>,
+    limit: &AtomicUsize,
+    session: S,
+    generation: u64,
+    current_generation: u64,
+) {
+    let (lock, notify) = pool;
+    let mut state = lock.lock().unwrap_or_else(|error| error.into_inner());
+    let limit = limit.load(Ordering::Acquire).max(1);
+    if generation == current_generation && state.total <= limit {
+        state.idle.push(PooledFcpeSession {
+            session,
+            generation,
+        });
+    } else {
+        state.total = state.total.saturating_sub(1);
+    }
+    notify.notify_all();
 }
 
 fn clear_session_pool() {
@@ -137,40 +161,49 @@ fn clear_session_pool() {
 
 /// Take an idle session for the current EP generation, or build one when the
 /// pool has capacity. If every slot is busy the caller waits for a return.
-fn acquire_shared_session(
-) -> Result<FcpeSessionLease, crate::vocoder_ort_session::SessionBuildError> {
-    let generation = crate::vocoder_ort_session::ep_settings_generation();
-    let (lock, notify) = session_pool();
+fn acquire_pooled_session<S, G>(
+    pool: &FcpeSessionPool<S>,
+    limit: &AtomicUsize,
+    current_generation: G,
+    mut build: impl FnMut() -> Result<(S, u64), crate::vocoder_ort_session::SessionBuildError>,
+) -> Result<(S, u64), crate::vocoder_ort_session::SessionBuildError>
+where
+    G: Fn() -> u64,
+{
+    let (lock, notify) = pool;
     loop {
+        // Re-read on every iteration: a waiter may wake after a device switch,
+        // and must not start a build for the generation it originally saw.
+        let generation = current_generation();
         let mut state = lock
             .lock()
             .map_err(|error| format!("FCPE session pool lock poisoned: {error}"))?;
         while let Some(entry) = state.idle.pop() {
             if entry.generation == generation {
-                return Ok(FcpeSessionLease {
-                    session: Some(entry.session),
-                    generation,
-                });
+                return Ok((entry.session, entry.generation));
             }
             state.total = state.total.saturating_sub(1);
         }
-        let limit = SESSION_POOL_LIMIT.load(Ordering::Acquire).max(1);
+        let limit = limit.load(Ordering::Acquire).max(1);
         if state.total < limit {
             state.total += 1;
             drop(state);
-            match build_new_shared_session() {
-                Ok(session) => {
-                    if crate::vocoder_ort_session::ep_settings_generation() == generation {
-                        return Ok(FcpeSessionLease {
-                            session: Some(session),
-                            generation,
-                        });
+            match build() {
+                Ok((session, built_generation)) => {
+                    if current_generation() == built_generation {
+                        return Ok((session, built_generation));
                     }
-                    // EP changed during the build: drop this one and retry.
+                    // EP changed during the build: drop the stale session and
+                    // retry. Release the pool mutex *before* looping: the next
+                    // iteration locks it again, and std::sync::Mutex is not
+                    // re-entrant. Keeping the guard alive across a recursive
+                    // acquire deadlocked both the prewarm and every pitch job.
+                    drop(session);
                     let mut state = lock.lock().unwrap_or_else(|error| error.into_inner());
                     state.total = state.total.saturating_sub(1);
                     notify.notify_all();
-                    return acquire_shared_session();
+                    drop(state);
+                    continue;
                 }
                 Err(error) => {
                     let mut state = lock.lock().unwrap_or_else(|error| error.into_inner());
@@ -184,6 +217,20 @@ fn acquire_shared_session(
             .wait(state)
             .map_err(|error| format!("FCPE session pool lock poisoned: {error}"))?;
     }
+}
+
+fn acquire_shared_session(
+) -> Result<FcpeSessionLease, crate::vocoder_ort_session::SessionBuildError> {
+    let (session, generation) = acquire_pooled_session(
+        session_pool(),
+        &SESSION_POOL_LIMIT,
+        crate::vocoder_ort_session::ep_settings_generation,
+        build_new_shared_session,
+    )?;
+    Ok(FcpeSessionLease {
+        session: Some(session),
+        generation,
+    })
 }
 
 /// Ensure at least one session exists (prewarm path).
@@ -304,9 +351,11 @@ fn build_session_with_ep(onnx_path: &Path) -> Result<Session, String> {
 ///
 /// The lease covers creation + the first-inference smoke test; DirectML
 /// forbids two concurrent builds and forbids a build while another session is
-/// doing its first inference.
+/// doing its first inference. Returns the session together with the EP
+/// generation it was built for so the pool can reject a session that became
+/// stale before it could be handed out.
 fn build_new_shared_session(
-) -> Result<Arc<Mutex<Session>>, crate::vocoder_ort_session::SessionBuildError> {
+) -> Result<(Arc<Mutex<Session>>, u64), crate::vocoder_ort_session::SessionBuildError> {
     let _build_flight =
         crate::vocoder_ort_session::acquire_session_build_lock(std::time::Duration::from_secs(20))?;
     // 构建期间 EP 设置再次变化（用户连续切换设备）→ 丢弃陈旧结果并重建。
@@ -321,7 +370,7 @@ fn build_new_shared_session(
             );
             continue;
         }
-        return Ok(Arc::new(Mutex::new(session)));
+        return Ok((Arc::new(Mutex::new(session)), generation_before));
     }
     Err("inference device kept changing during session build".into())
 }
@@ -1208,6 +1257,84 @@ mod tests {
         }
         assert_eq!(PREWARM_STARTED.load(Ordering::Acquire), started);
         assert_eq!(session_pool_total() > 0, session_exists);
+    }
+
+    /// 启动时设置下发会在 FCPE 预热构建期间推进 EP 代数。旧的递归重试在
+    /// 仍持有会话池锁时再次加锁，导致预热永不返回（audio 永久被诊断静音）
+    /// 且后续音高分析全部卡在池锁上。重试必须先释放锁，并让等待者用新
+    /// 代数继续。
+    #[test]
+    fn session_pool_retries_after_generation_change_without_holding_the_lock() {
+        use std::sync::atomic::AtomicU64;
+        use std::sync::{mpsc, Arc, Barrier};
+        use std::time::Duration;
+
+        let pool: Arc<FcpeSessionPool<usize>> = Arc::new((
+            Mutex::new(FcpeSessionPoolState {
+                idle: Vec::new(),
+                total: 0,
+            }),
+            Condvar::new(),
+        ));
+        let limit = Arc::new(AtomicUsize::new(1));
+        let generation = Arc::new(AtomicU64::new(1));
+        let builds = Arc::new(AtomicUsize::new(0));
+        let first_started = Arc::new(Barrier::new(2));
+        let first_release = Arc::new(Barrier::new(2));
+        let (done_tx, done_rx) = mpsc::channel();
+
+        let worker = {
+            let pool = Arc::clone(&pool);
+            let limit = Arc::clone(&limit);
+            let generation = Arc::clone(&generation);
+            let builds = Arc::clone(&builds);
+            let first_started = Arc::clone(&first_started);
+            let first_release = Arc::clone(&first_release);
+            move || {
+                let current_generation = || generation.load(Ordering::Acquire);
+                let got = acquire_pooled_session(&pool, &limit, &current_generation, || {
+                    let call = builds.fetch_add(1, Ordering::AcqRel);
+                    let built_for = generation.load(Ordering::Acquire);
+                    if call == 0 {
+                        first_started.wait();
+                        first_release.wait();
+                    }
+                    Ok((call, built_for))
+                })
+                .expect("a stale build must be retried with the current generation");
+                return_session_to_pool(&pool, &limit, got.0, got.1, current_generation());
+                let _ = done_tx.send(got);
+            }
+        };
+
+        let first = std::thread::spawn(worker.clone());
+        first_started.wait();
+        let second = std::thread::spawn(worker);
+        // The first settings push at startup advances the generation while the
+        // first FCPE prewarm is still inside its session build.
+        generation.store(2, Ordering::Release);
+        first_release.wait();
+
+        let mut results = Vec::new();
+        for _ in 0..2 {
+            results.push(
+                done_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("a stale-generation retry must not hold the pool lock"),
+            );
+        }
+        first.join().unwrap();
+        second.join().unwrap();
+        results.sort();
+        assert_eq!(results, vec![(1, 2), (1, 2)]);
+        assert_eq!(
+            builds.load(Ordering::Acquire),
+            2,
+            "the stale build must be retried exactly once"
+        );
+        let state = pool.0.lock().unwrap_or_else(|error| error.into_inner());
+        assert_eq!(state.total, 1);
+        assert_eq!(state.idle.len(), 1);
     }
 
     /// 融合改造前 `build_mel_from_waveform` 的逐字复制：先把整张功率谱写进
