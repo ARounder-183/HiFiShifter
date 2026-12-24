@@ -2432,10 +2432,17 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                     serde_json::to_value(flow::definition_with_effective_params(&loaded.definition, &params))
                         .unwrap_or(Value::Null)
                 } else {
+                    let output_window = match flow::flow_output_window(&loaded.definition, &params) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            return fail(out, pretty, "flow show", &error.code, &error.message, error.details, &started)
+                        }
+                    };
                     json!({
                         "flow": loaded.summary,
                         "params": params,
                         "definition": flow::definition_with_effective_params(&loaded.definition, &params),
+                        "output_window": output_window,
                         "step_catalog": flow_steps::catalog_json(),
                     })
                 };

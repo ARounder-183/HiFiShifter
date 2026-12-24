@@ -47,6 +47,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "export_coverage": {
+          "description": "Export window vs the timeline content, when the job exported audio.\nSame shape as `--check`'s `export_coverage`."
+        },
         "id": {
           "type": "string"
         },

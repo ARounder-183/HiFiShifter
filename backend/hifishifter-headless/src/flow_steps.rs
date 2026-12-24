@@ -5,9 +5,26 @@
 //! `transform_curve` operation and is validated again by the batch executor
 //! after variables are resolved.
 
-use crate::flow::{substitute_dollar_refs, FlowError};
+use crate::flow::{substitute_dollar_refs, FlowError, FlowVar};
 use serde_json::{json, Map, Number, Value};
 use std::collections::HashSet;
+
+/// One compiled step: the operations it contributes to `hfs_edit.operations`
+/// plus any variables the compiler synthesized for them.
+#[derive(Debug, Clone, Default)]
+pub struct CompiledStep {
+    pub operations: Vec<Value>,
+    pub vars: Vec<FlowVar>,
+}
+
+impl CompiledStep {
+    fn single(operation: Value) -> Self {
+        Self {
+            operations: vec![operation],
+            vars: Vec::new(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepArgType {
@@ -124,6 +141,9 @@ pub struct StepDef {
     pub name: &'static str,
     pub summary: &'static str,
     pub params: &'static [StepParamDef],
+    /// Pitch-curve transforms share COMMON_PARAMS and need pitch analysis;
+    /// non-transform steps (for example `time-stretch`) do neither.
+    pub transform: bool,
 }
 
 const FLATTEN_PARAMS: &[StepParamDef] = &[StepParamDef::number(
@@ -170,31 +190,67 @@ const SMOOTH_PARAMS: &[StepParamDef] = &[StepParamDef::integer(
     "Symmetric moving-average window in 5 ms frames (1..=201).",
 )];
 
+const TIME_STRETCH_PARAMS: &[StepParamDef] = &[
+    StepParamDef {
+        name: "factor",
+        arg_type: StepArgType::Number,
+        required: true,
+        default: None,
+        min: Some(0.1),
+        max: Some(10.0),
+        integer: false,
+        unit: Some("x"),
+        description: "Output duration multiplier (2 = twice as long, 0.5 = half).",
+    },
+    StepParamDef {
+        name: "clip_id",
+        arg_type: StepArgType::String,
+        required: false,
+        default: Some(StepDefault::Text("main_clip")),
+        min: None,
+        max: None,
+        integer: false,
+        unit: None,
+        description: "Clip to stretch; the automatically imported clip is main_clip.",
+    },
+];
+
 pub const STEP_DEFS: &[StepDef] = &[
     StepDef {
         name: "flatten-to-note",
         summary: "Flatten the pitch contour to one MIDI note.",
         params: FLATTEN_PARAMS,
+        transform: true,
     },
     StepDef {
         name: "vibrato",
         summary: "Add sinusoidal vibrato to the pitch contour.",
         params: VIBRATO_PARAMS,
+        transform: true,
     },
     StepDef {
         name: "pitch-shift",
         summary: "Shift the pitch contour by a fixed number of semitones.",
         params: PITCH_SHIFT_PARAMS,
+        transform: true,
     },
     StepDef {
         name: "shift-to-note",
         summary: "Shift the source contour's voiced median onto one MIDI note.",
         params: SHIFT_TO_NOTE_PARAMS,
+        transform: true,
     },
     StepDef {
         name: "smooth",
         summary: "Smooth pitch jitter with a symmetric moving average.",
         params: SMOOTH_PARAMS,
+        transform: true,
+    },
+    StepDef {
+        name: "time-stretch",
+        summary: "Stretch the main clip and the project to a duration factor.",
+        params: TIME_STRETCH_PARAMS,
+        transform: false,
     },
 ];
 
@@ -236,7 +292,7 @@ pub fn step_names() -> Vec<&'static str> {
 }
 
 pub fn affects_pitch(name: &str) -> bool {
-    find(name).is_some()
+    find(name).is_some_and(|def| def.transform)
 }
 
 fn normalized_number(value: f64) -> Value {
@@ -274,8 +330,10 @@ fn all_argument_names(step: &str) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = Vec::new();
     if let Some(def) = find(step) {
         names.extend(def.params.iter().map(|param| param.name));
+        if def.transform {
+            names.extend(COMMON_PARAMS.iter().map(|param| param.name));
+        }
     }
-    names.extend(COMMON_PARAMS.iter().map(|param| param.name));
     names
 }
 
@@ -370,18 +428,15 @@ fn arg_value<'a>(
     args.get(name)
 }
 
-fn compile_transform(
+/// Validate, substitute and coerce one step's arguments against its schema.
+fn resolve_arguments(
     step: &str,
     args: &Map<String, Value>,
-    def: &'static StepDef,
+    allowed: &[&'static StepParamDef],
     available_vars: &HashSet<String>,
-) -> Result<Value, FlowError> {
+) -> Result<Map<String, Value>, FlowError> {
+    let known: HashSet<&str> = allowed.iter().map(|param| param.name).collect();
     let mut resolved = Map::new();
-    let mut allowed: Vec<&'static StepParamDef> = def.params.iter().collect();
-    allowed.extend(COMMON_PARAMS.iter());
-    let mut known: HashSet<&str> = allowed.iter().map(|param| param.name).collect();
-    known.extend(def.params.iter().map(|param| param.name));
-
     for (name, value) in args {
         if !known.contains(name.as_str()) {
             return Err(argument_error(
@@ -401,8 +456,7 @@ fn compile_transform(
         let value = coerce_argument(step, param, &value)?;
         resolved.insert(name.clone(), value);
     }
-
-    for param in &allowed {
+    for param in allowed {
         if resolved.contains_key(param.name) {
             continue;
         }
@@ -417,6 +471,18 @@ fn compile_transform(
             ));
         }
     }
+    Ok(resolved)
+}
+
+fn compile_transform(
+    step: &str,
+    args: &Map<String, Value>,
+    def: &'static StepDef,
+    available_vars: &HashSet<String>,
+) -> Result<Value, FlowError> {
+    let mut allowed: Vec<&'static StepParamDef> = def.params.iter().collect();
+    allowed.extend(COMMON_PARAMS.iter());
+    let resolved = resolve_arguments(step, args, &allowed, available_vars)?;
 
     let start_sec = arg_value(step, &resolved, &allowed, "start_sec")
         .cloned()
@@ -484,11 +550,81 @@ fn compile_transform(
     }))
 }
 
+/// Compile `time-stretch factor=<n>` into the two operations that express it:
+/// `patch_clip` (`playback_rate = 1 / factor`, `length_sec = input * factor`)
+/// and `set_project_length` (same length). The factor is a run-time
+/// expression, so both values go through synthesized job variables.
+fn compile_time_stretch(
+    step: &str,
+    args: &Map<String, Value>,
+    def: &'static StepDef,
+    available_vars: &HashSet<String>,
+    step_index: usize,
+) -> Result<CompiledStep, FlowError> {
+    let allowed: Vec<&'static StepParamDef> = def.params.iter().collect();
+    let resolved = resolve_arguments(step, args, &allowed, available_vars)?;
+    let factor = resolved.get("factor").cloned().unwrap_or_else(|| json!(2));
+    let clip_id = resolved
+        .get("clip_id")
+        .cloned()
+        .unwrap_or_else(|| json!("main_clip"));
+
+    let operand = match &factor {
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text
+            .strip_prefix("{{")
+            .and_then(|inner| inner.strip_suffix("}}"))
+            .map(str::trim)
+            .unwrap_or(text.as_str())
+            .to_string(),
+        other => {
+            return Err(argument_error(
+                step,
+                "factor",
+                format!("step '{step}' argument 'factor' expects a finite number"),
+                json!({ "expected": "number", "actual": other }),
+            ));
+        }
+    };
+
+    let len_name = format!("__ts_{step_index}_len");
+    let rate_name = format!("__ts_{step_index}_rate");
+    let len_placeholder = json!(format!("{{{{vars.{len_name}}}}}"));
+    let rate_placeholder = json!(format!("{{{{vars.{rate_name}}}}}"));
+    Ok(CompiledStep {
+        operations: vec![
+            json!({
+                "kind": "patch_clip",
+                "clip_id": clip_id,
+                "patch": {
+                    "playback_rate": rate_placeholder,
+                    "length_sec": len_placeholder.clone(),
+                },
+            }),
+            json!({
+                "kind": "set_project_length",
+                "seconds": len_placeholder,
+            }),
+        ],
+        vars: vec![
+            FlowVar {
+                name: len_name,
+                expr: format!("input.duration_sec * {operand}"),
+            },
+            FlowVar {
+                name: rate_name,
+                expr: format!("1 / {operand}"),
+            },
+        ],
+    })
+}
+
 pub fn compile_step(
     name: &str,
     args: &Map<String, Value>,
     available_vars: &HashSet<String>,
-) -> Result<Value, FlowError> {
+    step_index: usize,
+) -> Result<CompiledStep, FlowError> {
     let Some(def) = find(name) else {
         let available = step_names();
         return Err(FlowError::invalid(
@@ -497,7 +633,10 @@ pub fn compile_step(
             json!({ "step": name, "available": available }),
         ));
     };
-    compile_transform(name, args, def, available_vars)
+    match name {
+        "time-stretch" => compile_time_stretch(name, args, def, available_vars, step_index),
+        _ => compile_transform(name, args, def, available_vars).map(CompiledStep::single),
+    }
 }
 
 fn param_json(def: &StepParamDef) -> Value {
@@ -531,7 +670,9 @@ pub fn catalog_json() -> Value {
         .iter()
         .map(|def| {
             let mut params: Vec<Value> = def.params.iter().map(param_json).collect();
-            params.extend(COMMON_PARAMS.iter().map(param_json));
+            if def.transform {
+                params.extend(COMMON_PARAMS.iter().map(param_json));
+            }
             json!({
                 "name": def.name,
                 "summary": def.summary,
@@ -545,4 +686,82 @@ pub fn catalog_json() -> Value {
         "params": [],
     }));
     Value::Array(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(pairs: &[(&str, Value)]) -> Map<String, Value> {
+        pairs.iter().map(|(key, value)| (key.to_string(), value.clone())).collect()
+    }
+
+    #[test]
+    fn time_stretch_step_compiles_to_two_operations_and_vars() {
+        let compiled = compile_step("time-stretch", &args(&[("factor", json!(2))]), &HashSet::new(), 0).unwrap();
+        assert_eq!(compiled.operations.len(), 2);
+        assert_eq!(
+            compiled.operations[0],
+            json!({
+                "kind": "patch_clip",
+                "clip_id": "main_clip",
+                "patch": {
+                    "playback_rate": "{{vars.__ts_0_rate}}",
+                    "length_sec": "{{vars.__ts_0_len}}",
+                },
+            })
+        );
+        assert_eq!(
+            compiled.operations[1],
+            json!({"kind": "set_project_length", "seconds": "{{vars.__ts_0_len}}"})
+        );
+        assert_eq!(compiled.vars.len(), 2);
+        assert_eq!(compiled.vars[0].name, "__ts_0_len");
+        assert_eq!(compiled.vars[0].expr, "input.duration_sec * 2");
+        assert_eq!(compiled.vars[1].name, "__ts_0_rate");
+        assert_eq!(compiled.vars[1].expr, "1 / 2");
+    }
+
+    #[test]
+    fn time_stretch_factor_can_come_from_a_flow_variable() {
+        let available: HashSet<String> = ["stretch_factor".to_string()].into_iter().collect();
+        let compiled = compile_step(
+            "time-stretch",
+            &args(&[("factor", json!("$stretch_factor")), ("clip_id", json!("main_clip"))]),
+            &available,
+            3,
+        )
+        .unwrap();
+        assert_eq!(compiled.vars[0].name, "__ts_3_len");
+        assert_eq!(compiled.vars[0].expr, "input.duration_sec * vars.stretch_factor");
+        assert_eq!(compiled.vars[1].expr, "1 / vars.stretch_factor");
+        assert_eq!(compiled.operations[0]["patch"]["playback_rate"], "{{vars.__ts_3_rate}}");
+    }
+
+    #[test]
+    fn time_stretch_requires_factor() {
+        let error = compile_step("time-stretch", &Map::new(), &HashSet::new(), 0).unwrap_err();
+        assert_eq!(error.details["reason"], "flow_step_argument");
+        assert_eq!(error.details["argument"], "factor");
+        assert_eq!(error.details["reason"], "flow_step_argument");
+    }
+
+    #[test]
+    fn time_stretch_catalog_lists_only_its_own_parameters() {
+        let catalog = catalog_json();
+        let step = catalog
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|step| step["name"] == "time-stretch")
+            .unwrap();
+        let names: Vec<&str> = step["params"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|param| param["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["factor", "clip_id"]);
+        assert_eq!(step["params"][0]["required"], true);
+    }
 }

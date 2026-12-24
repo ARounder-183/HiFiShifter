@@ -78,9 +78,23 @@ step 词汇（由同一张 `StepDef` 表校验并生成 `step_catalog`）：
 | `pitch-shift` | `transform_curve` / `shift` | `semitones` |
 | `shift-to-note` | `transform_curve` / `shift_to_note` | `target_midi` |
 | `smooth` | `transform_curve` / `smooth` | `window_frames` |
+| `time-stretch` | `patch_clip` + `set_project_length`（`playback_rate = 1 / factor`、`length_sec = input.duration_sec * factor`） | `factor`, `clip_id` |
 | `raw` | 任意 `hfs_edit` operation 对象 | 无 |
 
-每个 step 的公共参数：`start_sec`（默认 0）、`end_sec`（默认 `{{input.duration_sec}}`，即整个输入）、`track_id`（默认 `main`）、`include_unvoiced`（默认 true）。需要完整字段时看 `hifs flow show <FLOW>` 的 `step_catalog`，不要背表。
+音高曲线 step（`flatten-to-note` / `vibrato` / `pitch-shift` / `shift-to-note` / `smooth`）的公共参数：`start_sec`（默认 0）、`end_sec`（默认 `{{input.duration_sec}}`，即整个输入）、`track_id`（默认 `main`）、`include_unvoiced`（默认 true）。`time-stretch` 不接受这些公共参数，只有 `factor`（必填，0.1..10）与 `clip_id`（默认 `main_clip`）。需要完整字段时看 `hifs flow show <FLOW>` 的 `step_catalog`，不要背表。
+
+当前 step 词汇只覆盖音高曲线（`transform_curve`）与 `time-stretch`；裁剪、淡入淡出、增益、倒放、循环、去静音等常见操作仍写 `raw`（字段真值用 `hifs describe --operation <KIND>`）：
+
+```text illustrative
+# 保留源文件 1.0–3.0 秒，并让工程/导出跟着变短
+raw {"kind":"patch_clip","clip_id":"main_clip","patch":{"source_start_sec":1.0,"length_sec":2.0}}
+raw {"kind":"set_project_length","seconds":2.0}
+
+# 两端各 50 ms 淡入淡出
+raw {"kind":"patch_clip","clip_id":"main_clip","patch":{"fade_in_sec":0.05,"fade_out_sec":0.05}}
+```
+
+`output start_sec` / `end_sec` 只裁导出窗口，不是裁剪；`output quality` 是对象字面量（`quality={"channel_mode":"mono","bit_depth":"i16"}`），没有顶层 `channels` 字段。
 
 不落盘的内联 step：
 
@@ -96,7 +110,26 @@ hifs flow new my-flow.hifs --from vibrato --set depth=0.3
 
 `hifs flow new` 默认从 `flatten-to-note` 渲染；`--from <FLOW>` 选择来源（内置 ID 或已有 `.hifs` 文件），`--set` 把生效值写进生成的定义。省略 `[PATH]` 时写当前目录的 `<FLOW>.hifs`。已存在文件默认拒绝（`MCP_OVERWRITE_DENIED` / `details.reason:"target_exists"`），需全局 `--overwrite`。三条 `flow list/show/new` 命令都不加载模型、不触碰音频、不创建临时工程。
 
-## 4. `vars`：只写必要的变量
+## 4. 变速与输出时长
+
+`time-stretch` 把 flow 自动导入的 `main_clip` 拉长（或缩短）并把工程长度设成同一值：`playback_rate = 1 / factor`、`length_sec = input.duration_sec * factor`。它必须在音高曲线 step 之前，否则曲线窗口会超出已有的音高数据。
+
+```text illustrative
+var out_sec = input.duration_sec * 2
+
+step time-stretch factor=2
+step flatten-to-note target_midi=60 end_sec=$out_sec
+step vibrato rate_hz=5.5 depth=0.25 start_sec=0 end_sec=$out_sec
+output end_sec=$out_sec peak_guard_dbfs=-1
+```
+
+- `output start_sec` / `end_sec` 是**导出窗口**（不改 timeline 内容），接受字面量数字或一个完整的 flow 变量引用（`$name`，也接受 `{{vars.name}}`）。`2 * $name` 这类表达式或半串引用会被 `flow_output_value_invalid` 拒绝；未知变量是 `flow_output_var_unknown`。
+- 不写 `output.end_sec` 时，导出窗口取最后一个 `set_project_length` 的请求值；没有就回退 `input.duration_sec`。所以 `step time-stretch factor=2` 之后可以不写 `output`。
+- `--check` 的 `jobs[].export_coverage` 给出 `start_sec` / `end_sec` / `content_end_sec` / `covers_content` / `end_sec_source`。默认窗口盖不住内容时 job 是 `blocked`，`details.reason: "flow_export_truncated"`；显式写小的 `output.end_sec` 只记 `warnings: ["flow_export_truncated_explicit"]`。
+- 先改时长、再变换曲线。若曲线窗口超出已有音高数据，`--check` 报 `curve_value_out_of_range`，`details` 带 `range_sec` / `project_length_sec`，并给出“先 time-stretch（或 set_project_length）再变换”的 remedy。
+- 没有 `time-stretch` 时也可以写 `raw`：`patch_clip` 的 `playback_rate` / `length_sec` 加 `set_project_length`，两个 `length_sec` / `seconds` 都写 `"{{vars.out_sec}}"`。
+
+## 5. `vars`：只写必要的变量
 
 flow 的 `var` 指令沿用现有 vars 表达式求值器（`input.duration_sec` 等），不增加新运算符：
 
@@ -124,7 +157,7 @@ flow 的 `var` 指令沿用现有 vars 表达式求值器（`input.duration_sec`
 - 名字只允许 `[A-Za-z_][A-Za-z0-9_]*`，同一 flow 内必须唯一。
 - `hifs flow run --check` 的每个 job 给出 `resolved_vars`（与 `hifs batch` 的 `jobs[].resolved_vars` 同形）。
 
-## 5. 常用公式
+## 6. 常用公式
 
 | 目的 | 可直接复制的表达式 | 说明 |
 | --- | --- | --- |
@@ -134,7 +167,7 @@ flow 的 `var` 指令沿用现有 vars 表达式求值器（`input.duration_sec`
 | 按淡入淡出生成 start/end | `start = min(vars.fade_sec, input.duration_sec * 0.20)`；`end = max(vars.start, input.duration_sec * 0.80)` | 先定义 `fade_sec`，再定义 `start` 和 `end` |
 | 保护短素材 | `min(vars.fade_sec, input.duration_sec * 0.20)` | 素材短于淡入淡出时自动缩短 |
 
-## 6. 多输入、目录与输出命名
+## 7. 多输入、目录与输出命名
 
 `hifs flow run` 同时接受单文件、重复 `--input` 与 `--input-dir`；N 个输入在同一个进程里成为 N 个 job，共享模型会话与渲染缓存。顺序始终按输入顺序 / 目录相对路径排序。
 
@@ -154,7 +187,7 @@ hifs flow run [FLOW] --input FILE... [--input-dir DIR [--recursive]] (--output F
 hifs flow run my-flow.hifs --input-dir D:/in --output-dir D:/work/flatten-out --recursive --jobs 4 --name "{stem}_c4.{ext}" --check
 ```
 
-## 7. 包装脚本
+## 8. 包装脚本
 
 需要自定义时才写 `.hifs` 或 `--step`；常见处理直接用内置 flow。
 
@@ -187,7 +220,7 @@ output="${2:-${input%.*}_C4.wav}"
 hifs flow run flatten-to-note --input "$input" --output "$output" --set target_midi=62
 ```
 
-## 8. 常见故障
+## 9. 常见故障
 
 | 现象 | 处理 |
 | --- | --- |
@@ -199,12 +232,16 @@ hifs flow run flatten-to-note --input "$input" --output "$output" --set target_m
 | step 参数错 | `details.reason: "flow_step_argument"`；`details.available` 列出该 step 的参数名 |
 | 输出命名 token 未知 | `details.reason: "flow_name_token_unknown"`；看 `details.available` |
 | 输出碰撞 / 越界 | `flow_output_collision` / `flow_output_escape`；改 `--name` 或 `--output-dir` |
+| `output` 时间字段引用错 | `flow_output_var_unknown`（未知变量，看 `details.available`）或 `flow_output_value_invalid`（不是完整引用）；改成 `$name` 或字面量 |
+| `--check` 报 `flow_export_truncated` | 默认导出窗口盖不住内容：加 `set_project_length`，或写 `output end_sec=$<长度>` |
+| `--check` 报 `curve_value_out_of_range` | 曲线窗口超出已有音高数据：把 `time-stretch` / `set_project_length` 移到曲线 step 之前，或缩小 `end_sec` |
+| `raw` 报 `flow_syntax` 且消息带 `quote $name` | `raw` 是 JSON：变量引用要放进字符串，写 `"length_sec":"$out_sec"` |
 | `--check` 的 `incomplete` | 读 `result.preflight.action` 与 `unverified_steps`；这不是失败，按清单执行后核对 |
 | 输出削波 | 读 `jobs[].outputs[].clipped` 与 `.peak`；可设 `output.peak_guard_dbfs`（-60.0..=0.0），回执在 `jobs[].outputs[].peak_guard` |
 | 表达式失败 | 看 `details.reason` 的 `batch_var_*` 与 `details.field` 的 JSON Pointer；`details.remedies` 给可执行修复 |
 | PATH 没刷新 | 重开终端；脚本可用 `where hifs`（Windows）或 `command -v hifs`（bash）先检查 |
 
-## 9. 语法与错误参考
+## 10. 语法与错误参考
 
 `hifs-headless-batch/1` 的每个 job 可以带可选 `vars` 数组；flow 的 `var` 与 `param` 编译成同一形状：
 
@@ -239,6 +276,9 @@ fn   := min | max | clamp | abs | floor | ceil | round | if
 | `INVALID_ARGUMENT` / `flow_param_unknown` | `--set` 的名字不是 flow 的 param；`details.available` 列出参数名 |
 | `INVALID_ARGUMENT` / `flow_param_type` / `flow_param_range` / `flow_param_duplicate` / `flow_param_malformed` | `--set` 的值与声明不符 |
 | `INVALID_ARGUMENT` / `flow_output_collision` / `flow_output_escape` / `flow_name_token_unknown` | 输出命名冲突、越界或未知 token |
+| `INVALID_ARGUMENT` / `flow_output_var_unknown` / `flow_output_value_invalid` | `output` 的 `start_sec` / `end_sec` 引用未知变量，或不是完整引用（`$name`） |
+| `INVALID_ARGUMENT` / `flow_export_truncated` | `--check`：默认导出窗口盖不住内容（`details.content_end_sec` / `end_sec_source`） |
+| `INVALID_ARGUMENT` / `curve_value_out_of_range` | `--check`：曲线窗口超出已有音高数据；`details.range_sec` / `project_length_sec` |
 | `INVALID_ARGUMENT` / `flow_input_empty` / `flow_input_missing` / `flow_input_dir_missing` | 输入为空、缺少 `--input` 或目录不存在 |
 | `INVALID_ARGUMENT` / `flow_unknown` / `flow_unreadable` | flow ID/路径不存在或文件不可读 |
 

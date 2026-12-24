@@ -831,6 +831,50 @@ fn parse_step_line(rest: &str, source: &str, line: usize, base_column: usize) ->
     Ok(FlowStep::Call { name: name.to_string(), arguments })
 }
 
+/// The first `$name` that appears outside a JSON string in `text`.
+///
+/// Used to explain the most common raw-line mistake: an unquoted flow
+/// reference where JSON expects a string.
+fn bare_dollar_reference(text: &str) -> Option<String> {
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut chars = text.char_indices().peekable();
+    while let Some((_index, ch)) = chars.next() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            continue;
+        }
+        if ch != '$' {
+            continue;
+        }
+        let mut name = String::new();
+        while let Some(&(_, next)) = chars.peek() {
+            if next.is_ascii_alphanumeric() || next == '_' {
+                name.push(next);
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        if !name.is_empty()
+            && name.chars().next().is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        {
+            return Some(name);
+        }
+    }
+    None
+}
+
 fn parse_raw_line(rest: &str, source: &str, line: usize, base_column: usize) -> Result<FlowStep, FlowError> {
     let rest = rest.trim();
     if rest.is_empty() {
@@ -843,6 +887,7 @@ fn parse_raw_line(rest: &str, source: &str, line: usize, base_column: usize) -> 
             "raw syntax is: raw {\"kind\":\"...\"}",
         ));
     }
+    let bare_reference = bare_dollar_reference(rest);
     let operation: Value = serde_json::from_str(rest).map_err(|error| {
         let error_line = line + error.line().saturating_sub(1);
         let error_column = if error.line() == 1 {
@@ -850,14 +895,19 @@ fn parse_raw_line(rest: &str, source: &str, line: usize, base_column: usize) -> 
         } else {
             error.column()
         };
-        error_at(
-            source,
-            error_line,
-            error_column,
-            Some("raw"),
-            "flow_syntax",
-            format!("raw operation is not valid JSON: {error}"),
-        )
+        let message = match &bare_reference {
+            Some(name) => format!(
+                "raw operation is not valid JSON: {error}; raw is JSON; quote $name: \"length_sec\":\"${name}\""
+            ),
+            None => format!("raw operation is not valid JSON: {error}"),
+        };
+        let mut failure = error_at(source, error_line, error_column, Some("raw"), "flow_syntax", message);
+        if let Some(name) = &bare_reference {
+            if let Some(object) = failure.details.as_object_mut() {
+                object.insert("bare_reference".into(), json!(name));
+            }
+        }
+        failure
     })?;
     if !operation.is_object() || !operation.get("kind").and_then(Value::as_str).is_some() {
         return Err(error_at(
@@ -1233,7 +1283,7 @@ pub fn validate_flow_definition(definition: &FlowDefinition) -> Result<(), FlowE
         match step {
             FlowStep::Call { name, arguments } => {
                 let arguments: Map<String, Value> = arguments.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                let _ = flow_steps::compile_step(name, &arguments, &available).map_err(|mut error| {
+                let _ = flow_steps::compile_step(name, &arguments, &available, index).map_err(|mut error| {
                     if let Some(object) = error.details.as_object_mut() {
                         object.insert("step_index".to_string(), json!(index));
                     }
@@ -1684,20 +1734,23 @@ fn flow_requires_pitch_analysis(definition: &FlowDefinition) -> bool {
 fn compile_flow_operations(
     definition: &FlowDefinition,
     available: &HashSet<String>,
-) -> Result<Vec<Value>, FlowError> {
+) -> Result<(Vec<Value>, Vec<FlowVar>), FlowError> {
     let mut operations = Vec::new();
-    for step in &definition.steps {
+    let mut vars = Vec::new();
+    for (step_index, step) in definition.steps.iter().enumerate() {
         match step {
             FlowStep::Call { name, arguments } => {
                 let args: Map<String, Value> = arguments.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                operations.push(flow_steps::compile_step(name, &args, available)?);
+                let compiled = flow_steps::compile_step(name, &args, available, step_index)?;
+                operations.extend(compiled.operations);
+                vars.extend(compiled.vars);
             }
             FlowStep::Raw { operation } => {
                 operations.push(substitute_dollar_refs(operation, available)?);
             }
         }
     }
-    Ok(operations)
+    Ok((operations, vars))
 }
 
 /// Default export window when the flow did not write `output.end_sec`: the
@@ -1723,6 +1776,38 @@ fn flow_export_end_sec(
         return (seconds, ExportEndSecSource::SetProjectLength);
     }
     (duration, ExportEndSecSource::InputDurationSec)
+}
+
+/// Build the ordered batch `vars`: params (literal values), the flow's own
+/// `var` expressions, then any variables a step compiler synthesized.
+fn flow_job_vars(
+    definition: &FlowDefinition,
+    params: &Map<String, Value>,
+    extra: Vec<FlowVar>,
+) -> Vec<VarSpec> {
+    let mut vars: Vec<VarSpec> = Vec::new();
+    for param in &definition.params {
+        vars.push(VarSpec {
+            name: param.name.clone(),
+            value: Some(params.get(&param.name).cloned().unwrap_or_else(|| param.default.clone())),
+            expr: None,
+        });
+    }
+    for var in &definition.vars {
+        vars.push(VarSpec {
+            name: var.name.clone(),
+            value: None,
+            expr: Some(var.expr.clone()),
+        });
+    }
+    for var in extra {
+        vars.push(VarSpec {
+            name: var.name,
+            value: None,
+            expr: Some(var.expr),
+        });
+    }
+    vars
 }
 
 fn compile_job_value(
@@ -1758,25 +1843,11 @@ fn compile_job_value(
             "seconds": "{{input.duration_sec}}",
         }),
     ];
-    let flow_operations = compile_flow_operations(definition, &available)?;
+    let (flow_operations, flow_vars) = compile_flow_operations(definition, &available)?;
     let (default_end_sec, export_end_sec_source) =
         flow_export_end_sec(&definition.output, &flow_operations, duration);
     operations.extend(flow_operations);
-    let mut vars: Vec<VarSpec> = Vec::new();
-    for param in &definition.params {
-        vars.push(VarSpec {
-            name: param.name.clone(),
-            value: Some(params.get(&param.name).cloned().unwrap_or_else(|| param.default.clone())),
-            expr: None,
-        });
-    }
-    for var in &definition.vars {
-        vars.push(VarSpec {
-            name: var.name.clone(),
-            value: None,
-            expr: Some(var.expr.clone()),
-        });
-    }
+    let vars = flow_job_vars(definition, params, flow_vars);
     let targets = if compose_enabled {
         vec!["pitch_analysis", "clip_render"]
     } else {
@@ -2639,6 +2710,31 @@ pub fn compile_flow_preview(
     })
 }
 
+/// The export window a flow will use and which rule produced its end.
+///
+/// `hifs flow show` reports this next to the definition so a flow author can
+/// see the effective window without compiling a manifest.
+pub fn flow_output_window(
+    definition: &FlowDefinition,
+    params: &Map<String, Value>,
+) -> Result<Value, FlowError> {
+    let mut available: HashSet<String> = params.keys().cloned().collect();
+    available.extend(definition.vars.iter().map(|var| var.name.clone()));
+    let (operations, _vars) = compile_flow_operations(definition, &available)?;
+    let (end_sec, source) =
+        flow_export_end_sec(&definition.output, &operations, json!("{{input.duration_sec}}"));
+    Ok(json!({
+        "start_sec": definition
+            .output
+            .start_sec
+            .as_ref()
+            .map(FlowNumber::to_json)
+            .unwrap_or_else(|| json!(0.0)),
+        "end_sec": end_sec,
+        "end_sec_source": source.as_str(),
+    }))
+}
+
 /// Public helper for the CLI's `flow show --definition` effective defaults.
 pub fn definition_with_effective_params(definition: &FlowDefinition, params: &Map<String, Value>) -> FlowDefinition {
     effective_definition(definition, params)
@@ -2663,14 +2759,14 @@ pub fn compile_flow_definition(
 ) -> Result<BatchManifest, FlowError> {
     let mut available: HashSet<String> = params.keys().cloned().collect();
     available.extend(definition.vars.iter().map(|var| var.name.clone()));
-    let operations = compile_flow_operations(definition, &available)?;
+    let (operations, flow_vars) = compile_flow_operations(definition, &available)?;
     let job = BatchJob {
         id: "preview".to_string(),
         project: Some(BatchProject::Scratch {
             name: definition.name.clone().or_else(|| definition.id.clone()),
         }),
         input_audio: None,
-        vars: Vec::new(),
+        vars: flow_job_vars(definition, params, flow_vars),
         steps: vec![BatchStep {
             tool: "hfs_edit".to_string(),
             arguments: json!({ "operations": operations }),
@@ -2829,6 +2925,54 @@ output peak_guard_dbfs=-1
         )
         .unwrap();
         assert_eq!(preview_export_end(&literal), json!(2.5));
+    }
+
+    #[test]
+    fn time_stretch_step_compiles_to_ops() {
+        let flow = parse_flow_text("step time-stretch factor=2\n", "stretch.hifs").unwrap();
+        let params = resolve_flow_params(&flow, &[]).unwrap();
+        let manifest = compile_flow_preview(&flow, &params, Path::new(".")).unwrap();
+        let job = &manifest["jobs"][0];
+        let operations = job["steps"][0]["arguments"]["operations"].as_array().unwrap();
+        let patch = operations
+            .iter()
+            .find(|operation| operation["kind"] == "patch_clip")
+            .expect("patch_clip operation");
+        assert_eq!(patch["patch"]["playback_rate"], "{{vars.__ts_0_rate}}");
+        assert_eq!(patch["patch"]["length_sec"], "{{vars.__ts_0_len}}");
+        assert!(operations.iter().any(|operation| operation["kind"] == "set_project_length"
+            && operation["seconds"] == "{{vars.__ts_0_len}}"));
+        assert_eq!(job["steps"][2]["arguments"]["end_sec"], "{{vars.__ts_0_len}}");
+        assert_eq!(job["vars"][0]["name"], "__ts_0_len");
+        assert_eq!(job["vars"][0]["expr"], "input.duration_sec * 2");
+        assert_eq!(job["vars"][1]["name"], "__ts_0_rate");
+        assert_eq!(job["vars"][1]["expr"], "1 / 2");
+    }
+
+    #[test]
+    fn time_stretch_step_reads_the_factor_from_a_param() {
+        let flow = parse_flow_text(
+            "param stretch_factor number = 2 [0.5..4]\nstep time-stretch factor=$stretch_factor\n",
+            "stretch.hifs",
+        )
+        .unwrap();
+        let params = resolve_flow_params(&flow, &[]).unwrap();
+        let manifest = compile_flow_preview(&flow, &params, Path::new(".")).unwrap();
+        let job = &manifest["jobs"][0];
+        assert_eq!(job["vars"][1]["expr"], "input.duration_sec * vars.stretch_factor");
+        assert_eq!(job["vars"][2]["expr"], "1 / vars.stretch_factor");
+    }
+
+    #[test]
+    fn raw_unquoted_reference_reports_quote_hint() {
+        let error = parse_flow_text(
+            "var out_sec = input.duration_sec * 2\nraw {\"kind\":\"patch_clip\",\"clip_id\":\"main_clip\",\"patch\":{\"length_sec\":$out_sec}}\n",
+            "example.hifs",
+        )
+        .unwrap_err();
+        assert_eq!(error.details["reason"], "flow_syntax");
+        assert_eq!(error.details["bare_reference"], "out_sec");
+        assert!(error.message.contains("quote $name"), "{}", error.message);
     }
 
     #[test]

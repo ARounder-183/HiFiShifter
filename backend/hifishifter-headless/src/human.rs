@@ -376,6 +376,24 @@ fn render_flow_show_detail(result: &Value) -> Vec<String> {
     if let Some(definition) = result.get("definition") {
         push_definition(&mut lines, definition, false);
     }
+    if let Some(window) = result.get("output_window") {
+        let window_number = |key: &str, fallback: &str| match window.get(key) {
+            Some(Value::Number(number)) => number
+                .as_f64()
+                .map(number_text)
+                .unwrap_or_else(|| number.to_string()),
+            Some(value) => scalar_text(value),
+            None => fallback.to_string(),
+        };
+        let start = window_number("start_sec", "0");
+        let end = window_number("end_sec", "");
+        let suffix = match window.get("end_sec_source").and_then(Value::as_str) {
+            Some("output.end_sec") => " (from output.end_sec)",
+            Some("set_project_length") => " (from set_project_length)",
+            _ => " (default)",
+        };
+        lines.push(format!("export window: start_sec={start} end_sec={end}{suffix}"));
+    }
     if let Some(catalog) = result.get("step_catalog").and_then(Value::as_array) {
         let names = catalog
             .iter()

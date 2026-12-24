@@ -4434,6 +4434,98 @@ fn flow_run_default_text_reports_jobs_and_summary() {
 }
 
 #[test]
+fn flow_curve_window_past_analyzed_audio_is_actionable() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let flow = fx.write(
+        "curve-before-stretch.hifs",
+        "var out_sec = input.duration_sec * 2\nstep vibrato rate_hz=5.5 depth=0.25 end_sec=$out_sec\nraw {\"kind\":\"patch_clip\",\"clip_id\":\"main_clip\",\"patch\":{\"playback_rate\":0.5,\"length_sec\":\"{{vars.out_sec}}\"}}\nraw {\"kind\":\"set_project_length\",\"seconds\":\"{{vars.out_sec}}\"}\n",
+    );
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 4, "{}", check.stdout);
+    let value = check.json();
+    let error = value["result"]["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|error| error["details"]["reason"] == "curve_value_out_of_range")
+        .unwrap_or_else(|| panic!("missing curve_value_out_of_range: {value}"));
+    assert_eq!(error["details"]["field"], "curve value");
+    let range = error["details"]["range_sec"].as_array().unwrap();
+    assert_eq!(range[0].as_f64().unwrap(), 0.0);
+    assert_eq!(range[1].as_f64().unwrap(), 2.0);
+    assert!(error["details"]["project_length_sec"].as_f64().unwrap() >= 1.0);
+    assert_eq!(error["details"]["step"], json!(0));
+    assert!(!error["details"]["remedies"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn flow_show_exposes_effective_output_window() {
+    let fx = Fx::new();
+    let flow = fx.write(
+        "window.hifs",
+        "var out_sec = input.duration_sec * 2\nstep flatten-to-note target_midi=60\noutput end_sec=$out_sec\n",
+    );
+    let shown = fx.run(&["flow", "show", &flow]).json();
+    assert_success_envelope(&shown, "flow show");
+    assert_eq!(shown["result"]["output_window"]["start_sec"], json!(0.0));
+    assert_eq!(shown["result"]["output_window"]["end_sec"], "{{vars.out_sec}}");
+    assert_eq!(shown["result"]["output_window"]["end_sec_source"], "output.end_sec");
+
+    let text = fx.run_text(&["flow", "show", &flow]);
+    assert_eq!(text.status, 0, "{}", text.stderr);
+    assert!(
+        text.stdout.contains("export window: start_sec=0 end_sec={{vars.out_sec}} (from output.end_sec)"),
+        "{}",
+        text.stdout
+    );
+
+    let default = fx.run(&["flow", "show", "flatten-to-note"]).json();
+    assert_eq!(default["result"]["output_window"]["end_sec"], "{{input.duration_sec}}");
+    assert_eq!(default["result"]["output_window"]["end_sec_source"], "input.duration_sec");
+
+    let compiled = fx.run(&["flow", "show", &flow, "--compiled"]).json();
+    assert_eq!(compiled["result"]["schema"], "hifs-headless-batch/1");
+    assert_eq!(compiled["result"]["jobs"][0]["steps"][2]["export_end_sec_source"], "output.end_sec");
+}
+
+#[test]
+fn flow_time_stretch_step_doubles_the_audio() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let flow = fx.write("stretch.hifs", "step time-stretch factor=2\n");
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    let value = check.json();
+    assert_eq!(value["result"]["preflight"]["verdict"], "passed", "{}", value);
+    let job = &value["result"]["jobs"][0];
+    assert_eq!(job["export_coverage"]["end_sec_source"], "set_project_length");
+    assert!((job["export_coverage"]["end_sec"].as_f64().unwrap() - 2.0).abs() < 1e-6, "{job}");
+    assert!((job["resolved_vars"]["__ts_0_len"].as_f64().unwrap() - 2.0).abs() < 1e-6);
+    assert!((job["resolved_vars"]["__ts_0_rate"].as_f64().unwrap() - 0.5).abs() < 1e-9);
+
+    let run = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+    ]);
+    assert_eq!(run.status, 0, "{}", run.stdout);
+    let probe = fx.run(&["probe", &fx.s("out.wav")]).json();
+    let duration = probe["result"]["duration_sec"].as_f64().unwrap();
+    assert!((duration - 2.0).abs() < 0.01, "probe: {probe}");
+}
+
+#[test]
 fn flow_output_end_sec_var_makes_two_times_audio() {
     let fx = Fx::new();
     write_sine_wav(&fx.p("in.wav"), 1.0);
@@ -4464,6 +4556,12 @@ fn flow_output_end_sec_var_makes_two_times_audio() {
         "--output", &fx.s("out.wav"),
     ]);
     assert_eq!(run.status, 0, "{}", run.stdout);
+    let run_value = run.json();
+    assert_eq!(
+        run_value["result"]["jobs"][0]["export_coverage"]["end_sec_source"],
+        "output.end_sec"
+    );
+    assert_eq!(run_value["result"]["jobs"][0]["export_coverage"]["covers_content"], true);
     let probe = fx.run(&["probe", &fx.s("out.wav")]).json();
     let duration = probe["result"]["duration_sec"].as_f64().unwrap();
     assert!((duration - 2.0).abs() < 0.01, "probe: {probe}");

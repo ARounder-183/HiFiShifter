@@ -186,6 +186,10 @@ pub struct JobReport {
     pub steps: Vec<StepReport>,
     #[serde(default)]
     pub outputs: Vec<OutputRecord>,
+    /// Export window vs the timeline content, when the job exported audio.
+    /// Same shape as `--check`'s `export_coverage`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_coverage: Option<Value>,
     pub elapsed_ms: u64,
 }
 
@@ -530,6 +534,7 @@ fn blocked_skipped_job(id: &str, outcome: &CheckJobOutcome) -> JobReport {
         skipped: true,
         steps: Vec::new(),
         outputs: Vec::new(),
+        export_coverage: None,
         elapsed_ms: 0,
     }
 }
@@ -546,6 +551,7 @@ fn skipped_job(id: &str) -> JobReport {
         skipped: true,
         steps: Vec::new(),
         outputs: Vec::new(),
+        export_coverage: None,
         elapsed_ms: 0,
     }
 }
@@ -570,6 +576,7 @@ fn job_failure(
         skipped: false,
         steps,
         outputs,
+        export_coverage: None,
         elapsed_ms: started.elapsed().as_millis() as u64,
     }
 }
@@ -616,6 +623,7 @@ fn run_job(
     let session = HeadlessSession::new(config.clone());
     let mut step_reports: Vec<StepReport> = Vec::new();
     let mut outputs: Vec<OutputRecord> = Vec::new();
+    let mut export_coverage: Option<Value> = None;
 
     if let Err(failure) = prepare_job_session(&session, job, &config.workspace) {
         let (code, message, details) = failure_parts(&failure.value());
@@ -721,24 +729,21 @@ fn run_job(
                 }
             }
         }
+        let channels_hint = export_channels_hint(tool, &arguments);
         let mut request = match editor_request_from_tool(tool, arguments) {
             Ok(request) => request,
             Err(message) => {
-                return job_failure(
-                    &id,
-                    "INVALID_ARGUMENT",
-                    &message,
-                    json!({
-                        "job_index": index,
-                        "step": step_index,
-                        "tool": tool,
-                        "reason": "invalid_tool_arguments",
-                        "remedies": []
-                    }),
-                    started,
-                    step_reports,
-                    outputs,
-                );
+                let mut details = json!({
+                    "job_index": index,
+                    "step": step_index,
+                    "tool": tool,
+                    "reason": "invalid_tool_arguments",
+                    "remedies": []
+                });
+                if let Some(hint) = channels_hint {
+                    details["hint"] = json!(hint);
+                }
+                return job_failure(&id, "INVALID_ARGUMENT", &message, details, started, step_reports, outputs);
             }
         };
         let effective_overwrite = config.overwrite
@@ -749,6 +754,7 @@ fn run_job(
             session.set_overwrite_allowed(true);
         }
         session.authorize_output_paths(&request_output_paths(&request));
+        let export_step = matches!(&request, EditorRequest::ExportAudio(_));
         let result = crate::session::execute_with_timeout(&session, request, config.timeout_secs);
         let ok = result.get("ok").and_then(Value::as_bool) != Some(false);
         let code = if ok {
@@ -779,6 +785,32 @@ fn run_job(
             details["tool"] = json!(tool);
             return job_failure(&id, &code, &message, details, started, step_reports, outputs);
         }
+        if export_step {
+            let content_end_sec = {
+                let timeline = session
+                    .document
+                    .timeline
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                hifishifter_kernel::validation::latest_clip_end_sec(&timeline)
+            };
+            let start_sec = result.get("start_sec").and_then(Value::as_f64).unwrap_or(0.0);
+            let end_sec = result.get("end_sec").and_then(Value::as_f64).unwrap_or(0.0);
+            let covers_content = end_sec + 1e-6 >= content_end_sec;
+            let mut coverage = json!({
+                "start_sec": start_sec,
+                "end_sec": end_sec,
+                "content_end_sec": content_end_sec,
+                "covers_content": covers_content,
+            });
+            if let Some(source) = step.export_end_sec_source {
+                coverage["end_sec_source"] = json!(source.as_str());
+            }
+            if !covers_content && step.export_end_sec_source == Some(ExportEndSecSource::OutputEndSec) {
+                coverage["warnings"] = json!(["flow_export_truncated_explicit"]);
+            }
+            export_coverage = Some(coverage);
+        }
         collect_outputs(&result, &mut outputs);
         if let Some(name) = step.save_as.as_deref() {
             if let Some(object) = result.as_object() {
@@ -800,6 +832,7 @@ fn run_job(
         skipped: false,
         steps: step_reports,
         outputs,
+        export_coverage,
         elapsed_ms: started.elapsed().as_millis() as u64,
     }
 }
@@ -895,6 +928,58 @@ fn mark_step_planned(mut step: Value, assumed: bool) -> Value {
     step["planned"] = json!(true);
     step["assumed"] = json!(assumed);
     step
+}
+
+/// The most common `hfs_export_audio` schema guess: a top-level `channels`
+/// field that does not exist (the channel layout is `quality.channel_mode`).
+fn export_channels_hint(tool: &str, arguments: &Value) -> Option<&'static str> {
+    (tool == "hfs_export_audio" && arguments.get("channels").is_some()).then_some(
+        "hfs_export_audio has no top-level channels field; set quality.channel_mode to \"mono\" or \"stereo\".",
+    )
+}
+
+/// Add the context a bare `finite()` error cannot know: the timeline's project
+/// length and the transform window that exceeded the available curve data.
+fn annotate_curve_range_details(
+    mut details: Value,
+    operations: &[hifishifter_mcp_contract::Operation],
+    timeline: &hifishifter_kernel::state::TimelineState,
+) -> Value {
+    if details.get("reason").and_then(Value::as_str) != Some("curve_value_out_of_range") {
+        return details;
+    }
+    let mut best: Option<(usize, f64, f64)> = None;
+    for (index, operation) in operations.iter().enumerate() {
+        if let hifishifter_mcp_contract::Operation::TransformCurve { start_sec, end_sec, .. } = operation {
+            let candidate = (index, *start_sec, *end_sec);
+            if best.is_none_or(|(_, _, best_end)| candidate.2 > best_end) {
+                best = Some(candidate);
+            }
+        }
+    }
+    // Mirror TimelineState::set_project_length's 4 second floor so the number
+    // is the length the transform actually saw, not the pre-edit snapshot.
+    let project_length_sec = best
+        .map(|(index, _, _)| {
+            operations[..index].iter().fold(timeline.project_sec, |length, operation| match operation {
+                hifishifter_mcp_contract::Operation::SetProjectLength { seconds } => seconds.max(4.0),
+                _ => length,
+            })
+        })
+        .unwrap_or(timeline.project_sec);
+    if let Some(object) = details.as_object_mut() {
+        object.insert("project_length_sec".into(), json!(project_length_sec));
+        if let Some((_index, start, end)) = best {
+            object.insert("range_sec".into(), json!([start, end]));
+            if let Some(remedies) = object.get_mut("remedies").and_then(Value::as_array_mut) {
+                remedies.push(json!(Remedy::ask_user(
+                    "flow.curve.window-exceeds-curve-data",
+                    "Move the time-stretch (or set_project_length) step before this pitch transform so the curve window covers analyzed audio, or reduce end_sec.",
+                )));
+            }
+        }
+    }
+    details
 }
 
 fn annotate_failure_details(mut details: Value, job: usize, step: usize, tool: &str) -> Value {
@@ -1429,16 +1514,20 @@ fn check_job(
                 }
             }
         }
+        let channels_hint = export_channels_hint(tool, &arguments);
         let request = match editor_request_from_tool(tool, arguments) {
             Ok(request) => request,
             Err(message) => {
-                let details = json!({
+                let mut details = json!({
                     "job_index": job_index,
                     "step": step_index,
                     "tool": tool,
                     "reason": "invalid_tool_arguments",
                     "remedies": []
                 });
+                if let Some(hint) = channels_hint {
+                    details["hint"] = json!(hint);
+                }
                 errors.push(json!({
                     "code": "INVALID_ARGUMENT",
                     "message": message,
@@ -1938,6 +2027,8 @@ fn check_job(
                         let value = failure.value();
                         let (code, message, details) = failure_parts(&value);
                         let details = annotate_failure_details(details, job_index, step_index, tool);
+                        let details =
+                            annotate_curve_range_details(details, &edit.operations, current_timeline);
                         errors.push(json!({
                             "code": code,
                             "message": message,
@@ -2308,6 +2399,13 @@ mod tests {
             resolved,
             json!({ "path": "D:/in/clip.wav", "args": [1, 12.5, { "n": 2 }] })
         );
+    }
+
+    #[test]
+    fn export_channels_hint_only_applies_to_export_audio() {
+        assert!(export_channels_hint("hfs_export_audio", &json!({"channels": 1})).is_some());
+        assert!(export_channels_hint("hfs_export_audio", &json!({"quality": {"channel_mode": "mono"}})).is_none());
+        assert!(export_channels_hint("hfs_edit", &json!({"channels": 1})).is_none());
     }
 
     #[test]

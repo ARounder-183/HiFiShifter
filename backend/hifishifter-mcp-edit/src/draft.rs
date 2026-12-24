@@ -135,7 +135,14 @@ pub fn finite(value: f64, min: f64, max: f64, field: &str) -> Result<()> {
     } else {
         Err(invalid(format!(
             "{field} must be finite and in [{min}, {max}]"
-        )))
+        ))
+        .with_details(json!({
+            "reason": "value_out_of_range",
+            "field": field,
+            "value": if value.is_finite() { json!(value) } else { Value::Null },
+            "min": min,
+            "max": max,
+        })))
     }
 }
 
@@ -417,7 +424,8 @@ fn values_allowed(descriptor: &Value, values: &[f32]) -> Result<()> {
     let min = descriptor["min"].as_f64().unwrap_or(0.0);
     let max = descriptor["max"].as_f64().unwrap_or(0.0);
     for &v in values {
-        finite(v as f64, min, max, "curve value")?;
+        finite(v as f64, min, max, "curve value")
+            .map_err(|failure| failure.with_reason("curve_value_out_of_range"))?;
     }
     Ok(())
 }
