@@ -82,25 +82,24 @@ step 词汇（由同一张 `StepDef` 表校验并生成 `step_catalog`）：
 | `trim` | `patch_clip`（`source_start_sec` + `length_sec`）+ `set_project_length` | `source_start_sec`, `source_end_sec`, `clip_id` |
 | `fade` | `patch_clip`（`fade_in_sec` / `fade_out_sec` / `fade_*_shape` / `fade_*_dir`） | `in_sec`, `out_sec`, `in_shape`, `out_shape`, `in_dir`, `out_dir`, `clip_id` |
 | `gain` | `patch_clip`（`item_gain`，clip gain） | `db` 或 `gain`, `clip_id` |
+| `reverse` | `patch_clip.reversed` | `on`, `clip_id` |
+| `loop` | `patch_clip.loop_enabled` | `on`, `clip_id` |
+| `mute` | `patch_track.muted` | `on`, `track_id` |
+| `solo` | `patch_track.solo` | `on`, `track_id` |
+| `track-volume` | `patch_track.volume` | `db` 或 `gain`, `track_id` |
+| `remove-silence` | `remove_clip_silence`（共享 detector） | `clip_id`, `method`, `threshold_db`, `min_silence_ms`, `action` 等 |
+| `normalize` | `import_clip.normalize`（必须是第一条 step） | `mode`, `target_dbfs`, `max_gain`, `allow_attenuation` |
+| `tempo` | `set_tempo`（按 step 顺序累积点） | `bpm`, `at_sec`, `numerator`, `denominator`, `bar_offset_sec`, `pickup_beats` |
+| `new-track` | `create_track` | `id`, `name`, `volume`, `muted`, `solo`, `compose_enabled`, `color` |
+| `import-audio` | `import_clip` | `path`, `track_id`, `clip_id`, `start_sec`, `source_start_sec`, `length_sec`, `playback_rate` |
 | `raw` | 任意 `hfs_edit` operation 对象 | 无 |
 
-音高曲线 step（`flatten-to-note` / `vibrato` / `pitch-shift` / `shift-to-note` / `smooth`）的公共参数：`start_sec`（默认 0）、`end_sec`（默认**当前工程长度**——最后一个 `set_project_length` 的请求值；没有改过长度时就是 `{{input.duration_sec}}`）、`track_id`（默认 `main`）、`include_unvoiced`（默认 true）。`time-stretch` / `trim` / `fade` / `gain` 不接受这些公共参数，各自参数见 `step_catalog`。需要完整字段时看 `hifs flow show <FLOW>` 的 `step_catalog`，不要背表。
+音高曲线 step（`flatten-to-note` / `vibrato` / `pitch-shift` / `shift-to-note` / `smooth`）的公共参数：`start_sec`（默认 0）、`end_sec`（默认**当前工程长度**——最后一个 `set_project_length` 的请求值；没有改过长度时就是 `{{input.duration_sec}}`）、`track_id`（默认 `main`）、`include_unvoiced`（默认 true）。其余非曲线 step 不接受这些公共参数，各自参数见 `step_catalog`。需要完整字段时看 `hifs flow show <FLOW>` 的 `step_catalog`，不要背表。
 
-当前 step 词汇覆盖音高曲线（`transform_curve`）、`time-stretch`、`trim`、`fade` 与 `gain`；倒放、循环、去静音等其余常见操作仍写 `raw`（字段真值用 `hifs describe --operation <KIND>`）：
+step 词汇覆盖音高曲线（`transform_curve`，`param: pitch`）、时长/裁剪/淡化/增益、倒放、循环、轨道开关与音量、去静音、导入时归一化、tempo map 与多轨导入。`raw` 仍是任意 `hfs_edit` operation 的逃生口（例如 MIDI 编辑、`set_param_blocks`、其他参数的 `transform_curve` 以及需要自己组合的复杂编辑）；字段真值用 `hifs describe --operation <KIND>`。`raw` 是 JSON，`$name` 必须写在 JSON 字符串里：
 
 ```text illustrative
-# 倒放
-raw {"kind":"patch_clip","clip_id":"main_clip","patch":{"reversed":true}}
-
-# 循环（配合 time-stretch / trim 控制长度）
-raw {"kind":"patch_clip","clip_id":"main_clip","patch":{"loop_enabled":true}}
-
-# 去静音（detector 参数见 hifs describe --operation remove_clip_silence）
-raw {"kind":"remove_clip_silence","clip_ids":["main_clip"],"options":{"threshold_db":-40.0,"min_silence_ms":300.0}}
-
-# 静音 / 独奏
-raw {"kind":"patch_clip","clip_id":"main_clip","patch":{"muted":true}}
-raw {"kind":"patch_track","track_id":"main","patch":{"solo":true}}
+raw {"kind":"patch_track","track_id":"main","patch":{"name":"Lead"}}
 ```
 
 `output start_sec` / `end_sec` 只裁导出窗口，不是裁剪；`output quality` 是对象字面量（`quality={"channel_mode":"mono","bit_depth":"i16"}`），没有顶层 `channels` 字段。
@@ -138,7 +137,7 @@ output end_sec=$out_sec peak_guard_dbfs=-1
 - 先改时长、再变换曲线。若曲线窗口超出已有音高数据，`--check` 报 `curve_value_out_of_range`，`details` 带 `range_sec` / `project_length_sec`，并给出“先 time-stretch（或 set_project_length）再变换”的 remedy。
 - 没有 `time-stretch` 时也可以写 `raw`：`patch_clip` 的 `playback_rate` / `length_sec` 加 `set_project_length`，两个 `length_sec` / `seconds` 都写 `"{{vars.out_sec}}"`。
 
-## 5. 裁剪、淡入淡出与增益
+## 5. 裁剪、淡入淡出、增益与常见音频 step
 
 `trim` 按**媒体文件秒**裁剪 `main_clip`，并把工程长度与导出窗口一起设成裁剪后的时长：
 
@@ -174,6 +173,71 @@ step gain gain=0.7079
 
 - `db` 是分贝（负值衰减）；`gain` 是线性倍数（1 = 不变，0 = 静音）。两个参数二选一。
 - `db` 用 `pow(10, db / 20)` 换算，可来自 `$var`；`gain` 原样写入 `item_gain`。
+
+### 反向、循环、轨道开关与音量
+
+```text illustrative
+# 倒放；on=false 恢复正向。loop 打开源循环（配合 time-stretch 延长）。
+step reverse
+step loop
+step time-stretch factor=2
+
+# 轨道静音 / 独奏：on 默认 true，on=false 关闭。
+step mute
+step solo
+step mute on=false
+step solo on=false
+
+# 轨道音量：db 或线性 gain 二选一（0..16）。
+step track-volume db=-3
+step track-volume gain=0.5 track_id=main
+```
+
+- `reverse` / `loop` 写 `patch_clip.reversed` / `patch_clip.loop_enabled`，默认 `clip_id=main_clip`。
+- `mute` / `solo` 写 `patch_track.muted` / `patch_track.solo`，默认 `track_id=main`；`on` 默认 true。
+- `track-volume` 写 `patch_track.volume`（线性 0..16）；`db` 与 `gain` 二选一，`db` 同样用 `pow(10, db / 20)` 换算。
+
+### 去静音
+
+```text illustrative
+step remove-silence threshold_db=-40 min_silence_ms=200 action=close
+```
+
+- 默认用 headless 的 `rms` detector：`method=rms`、`threshold_db=-50`、`min_silence_ms=120`、`padding_ms=10`、`cut_fade_ms=5`、`action=close`、`delete_silent_clips=true`、`sync_all_takes=false`；全部可覆盖。
+- `method` 可为 `rms` / `peak` / `note_blocks`；`action` 可为 `close`（把发声段收拢）/ `keep` / `split`。`note_blocks` 需要已生成音符块，否则共享执行层会报 blocked。
+- 去静音会切分/移动 clip，但**不会改工程长度**；默认导出窗口仍是之前 `set_project_length` 的值。若需要按新内容末端导出，请显式写 `output end_sec=<秒>`（或后续用 `set_project_length`）。后面的 `time-stretch` / `trim` 只作用于 `main_clip`，不会处理去静音产生的其它碎片。
+
+### 导入时归一化
+
+```text illustrative
+# 必须是第一条 step：给自动导入的 main_clip 加 import_clip.normalize
+step normalize mode=peak target_dbfs=-6
+step normalize mode=rms target_dbfs=-18 max_gain=8 allow_attenuation=false
+```
+
+- 这是 flow 层的 import modifier，编译进自动 `import_clip.normalize`（不是额外的 hfs_edit operation）。测量窗口就是导入的源窗口，目前共享实现只读 WAV；`target_dbfs` 默认 peak -1 / rms -18 dBFS，`max_gain` 默认 16，`allow_attenuation` 默认 true。
+- `normalize` 必须排在第一步，否则报 `flow_step_argument`（`details.must_be_first: true`）。
+
+### 节拍网格：tempo
+
+```text illustrative
+step tempo bpm=120
+step tempo bpm=140 at_sec=4 numerator=3 denominator=4
+```
+
+- 每条 `tempo` 写一个 `set_tempo` 点；编译器把前面已写的点一起重放，所以连续写就是一张递增的 tempo map。第一个点必须 `at_sec=0`（默认 0）；`denominator` 只能是 1/2/4/8/16/32。可选 `bar_offset_sec` / `pickup_beats`。
+- 只影响节拍网格/映射，不改音频采样。
+
+### 多轨：new-track 与 import-audio
+
+```text illustrative
+step new-track id=harmony name=Harmony volume=0.35 compose_enabled=true
+step import-audio path="D:/in/harmony.wav" track_id=harmony clip_id=harmony_clip
+step pitch-shift semitones=4 track_id=harmony
+```
+
+- `new-track` 写 `create_track`（`id` 是 client id，不能是保留的 `main`）；`volume`（0..16，默认 1）、`muted` / `solo` / `compose_enabled`（默认 false）、可选 `name` / `color`。要在这条轨上做音高曲线 step，请设 `compose_enabled=true`。
+- `import-audio` 写 `import_clip`：`path` 必填（可用 `$var` 提供字符串），`clip_id` 必填（后续 step 引用它），`track_id` 默认 `main`，可选 `start_sec`（默认 0）、`source_start_sec`、`length_sec`、`playback_rate`。
 
 ## 6. `vars`：只写必要的变量
 
@@ -283,6 +347,9 @@ hifs flow run flatten-to-note --input "$input" --output "$output" --set target_m
 | `--check` 报 `curve_value_out_of_range` | 曲线窗口超出已有音高数据：把 `time-stretch` / `set_project_length` 移到曲线 step 之前，或缩小 `end_sec` |
 | `trim` 报 `flow_step_argument` | `source_end_sec` 必须大于 `source_start_sec`；看 `details.source_start_sec` / `details.source_end_sec` |
 | `gain` 报 `flow_step_argument` | `db` 与 `gain` 二选一：给 `db=-3`（分贝）或 `gain=0.7079`（线性倍数） |
+| `normalize` 报 `flow_step_argument` 且 `details.must_be_first` | `normalize` 只能放第一条 step；它修改自动 `import_clip`，移到最前 |
+| `tempo` 的 `at_sec` 报错 | 第一个 `tempo` 点必须 `at_sec=0`；后续点写递增的 `at_sec` |
+| `remove-silence` 的参数被拒 | 看 `details.allowed`：`method` 是 `rms` / `peak` / `note_blocks`，`action` 是 `close` / `keep` / `split` |
 | `raw` 报 `flow_syntax` 且消息带 `quote $name` | `raw` 是 JSON：变量引用要放进字符串，写 `"length_sec":"$out_sec"` |
 | `--check` 的 `incomplete` | 读 `result.preflight.action` 与 `unverified_steps`；这不是失败，按清单执行后核对 |
 | 输出削波 | 读 `jobs[].outputs[].clipped` 与 `.peak`；可设 `output.peak_guard_dbfs`（-60.0..=0.0），回执在 `jobs[].outputs[].peak_guard` |

@@ -158,6 +158,28 @@ fn write_silent_wav(path: &Path, seconds: f32) {
     writer.finalize().unwrap();
 }
 
+/// A 2 second tone whose middle second (0.5..1.5 s) is digital silence.
+fn write_tone_with_silent_middle(path: &Path) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 44100,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, spec).unwrap();
+    let total = 44100u32 * 2;
+    for i in 0..total {
+        let t = i as f32 / 44100.0;
+        let value = if (0.5..1.5).contains(&t) {
+            0.0
+        } else {
+            (2.0 * std::f32::consts::PI * 220.0 * t).sin() * 0.2
+        };
+        writer.write_sample((value * i16::MAX as f32) as i16).unwrap();
+    }
+    writer.finalize().unwrap();
+}
+
 fn new_project(fx: &Fx, name: &str, seconds: f64) -> String {
     let path = fx.s(&format!("{name}.hshp"));
     let out = fx.run(&[
@@ -4785,7 +4807,21 @@ fn flow_show_step_catalog_lists_the_new_audio_steps() {
     let fx = Fx::new();
     let shown = fx.run(&["flow", "show", "flatten-to-note"]).json();
     let catalog = shown["result"]["step_catalog"].as_array().unwrap();
-    for name in ["trim", "fade", "gain"] {
+    for name in [
+        "trim",
+        "fade",
+        "gain",
+        "reverse",
+        "loop",
+        "mute",
+        "solo",
+        "track-volume",
+        "remove-silence",
+        "normalize",
+        "tempo",
+        "new-track",
+        "import-audio",
+    ] {
         assert!(catalog.iter().any(|step| step["name"] == name), "missing {name}: {catalog:?}");
     }
     let trim = catalog.iter().find(|step| step["name"] == "trim").unwrap();
@@ -4796,6 +4832,233 @@ fn flow_show_step_catalog_lists_the_new_audio_steps() {
         .filter_map(|param| param["name"].as_str())
         .collect();
     assert_eq!(params, vec!["source_start_sec", "source_end_sec", "clip_id"]);
+}
+
+#[test]
+fn flow_loop_and_reverse_steps_set_clip_switches() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let flow = fx.write("switches.hifs", "step loop\nstep time-stretch factor=2\nstep reverse\n");
+    let compiled = fx.run(&["flow", "show", &flow, "--compiled"]).json();
+    let operations = compiled["result"]["jobs"][0]["steps"][0]["arguments"]["operations"]
+        .as_array()
+        .unwrap();
+    assert!(operations
+        .iter()
+        .any(|operation| operation["kind"] == "patch_clip" && operation["patch"]["loop_enabled"] == true));
+    assert!(operations
+        .iter()
+        .any(|operation| operation["kind"] == "patch_clip" && operation["patch"]["reversed"] == true));
+
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    assert_eq!(check.json()["result"]["preflight"]["verdict"], "passed");
+
+    let run = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+    ]);
+    assert_eq!(run.status, 0, "{}", run.stdout);
+    let probe = fx.run(&["probe", &fx.s("out.wav")]).json();
+    let duration = probe["result"]["duration_sec"].as_f64().unwrap();
+    assert!((duration - 2.0).abs() < 0.01, "probe: {probe}");
+}
+
+#[test]
+fn flow_mute_solo_and_track_volume_steps_patch_the_track() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let flow = fx.write(
+        "track.hifs",
+        "step track-volume db=-6\nstep mute\nstep solo\nstep mute on=false\nstep solo on=false\n",
+    );
+    let compiled = fx.run(&["flow", "show", &flow, "--compiled"]).json();
+    let operations = compiled["result"]["jobs"][0]["steps"][0]["arguments"]["operations"]
+        .as_array()
+        .unwrap();
+    assert!(operations
+        .iter()
+        .any(|operation| operation["kind"] == "patch_track" && operation["patch"]["muted"] == true));
+    assert!(operations
+        .iter()
+        .any(|operation| operation["kind"] == "patch_track" && operation["patch"]["solo"] == true));
+    assert!(operations
+        .iter()
+        .any(|operation| operation["kind"] == "patch_track" && operation["patch"]["volume"] == "{{vars.__track_volume_0_value}}"));
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    assert_eq!(check.json()["result"]["preflight"]["verdict"], "passed");
+
+    let run = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+    ]);
+    assert_eq!(run.status, 0, "{}", run.stdout);
+    let report = run.json();
+    let peak = report["result"]["jobs"][0]["outputs"][0]["peak"].as_f64().unwrap();
+    assert!((peak - 0.1).abs() < 0.02, "peak {peak}");
+}
+
+#[test]
+fn flow_remove_silence_step_removes_the_middle_silence() {
+    let fx = Fx::new();
+    write_tone_with_silent_middle(&fx.p("in.wav"));
+    let flow = fx.write(
+        "silence.hifs",
+        "step remove-silence threshold_db=-40 min_silence_ms=200\noutput end_sec=1.0\n",
+    );
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    assert_eq!(check.json()["result"]["preflight"]["verdict"], "passed");
+
+    let run = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+    ]);
+    assert_eq!(run.status, 0, "{}", run.stdout);
+    let report = run.json();
+    let receipt = report["result"]["jobs"][0]["steps"][0]["operation_receipts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|receipt| receipt["kind"] == "remove_clip_silence")
+        .unwrap();
+    assert_eq!(receipt["kind"], "remove_clip_silence");
+    assert_eq!(receipt["committed"], true);
+    let probe = fx.run(&["probe", &fx.s("out.wav")]).json();
+    let duration = probe["result"]["duration_sec"].as_f64().unwrap();
+    assert!((duration - 1.0).abs() < 0.02, "probe: {probe}");
+}
+
+#[test]
+fn flow_normalize_step_normalizes_the_imported_audio() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let flow = fx.write("normalize.hifs", "step normalize mode=peak target_dbfs=-6\n");
+    let compiled = fx.run(&["flow", "show", &flow, "--compiled"]).json();
+    let operations = compiled["result"]["jobs"][0]["steps"][0]["arguments"]["operations"]
+        .as_array()
+        .unwrap();
+    let import = operations
+        .iter()
+        .find(|operation| operation["kind"] == "import_clip")
+        .unwrap();
+    assert_eq!(import["normalize"]["mode"], "peak");
+    assert_eq!(import["normalize"]["target_dbfs"], -6);
+    assert_eq!(import["normalize"]["allow_attenuation"], true);
+
+    let run = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+    ]);
+    assert_eq!(run.status, 0, "{}", run.stdout);
+    let peak = run.json()["result"]["jobs"][0]["outputs"][0]["peak"].as_f64().unwrap();
+    assert!((peak - 0.501).abs() < 0.03, "peak {peak}");
+}
+
+#[test]
+fn flow_tempo_steps_accumulate_points_in_one_map() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let flow = fx.write(
+        "tempo.hifs",
+        "step tempo bpm=120\nstep tempo bpm=140 at_sec=1 numerator=3 denominator=4\n",
+    );
+    let compiled = fx.run(&["flow", "show", &flow, "--compiled"]).json();
+    let operations = compiled["result"]["jobs"][0]["steps"][0]["arguments"]["operations"]
+        .as_array()
+        .unwrap();
+    let maps: Vec<&Value> = operations
+        .iter()
+        .filter(|operation| operation["kind"] == "set_tempo")
+        .collect();
+    assert_eq!(maps.len(), 2);
+    assert_eq!(maps[0]["points"].as_array().unwrap().len(), 1);
+    let points = maps[1]["points"].as_array().unwrap();
+    assert_eq!(points.len(), 2);
+    assert_eq!(points[0]["bpm"], 120);
+    assert_eq!(points[1]["position_sec"], 1);
+    assert_eq!(points[1]["bpm"], 140);
+    assert_eq!(points[1]["numerator"], 3);
+    assert_eq!(points[1]["denominator"], 4);
+
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    assert_eq!(check.json()["result"]["preflight"]["verdict"], "passed");
+}
+
+#[test]
+fn flow_new_track_and_import_audio_steps_add_a_second_track() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("main.wav"), 1.0);
+    write_sine_wav(&fx.p("harmony.wav"), 1.0);
+    let harmony_path = fx.s("harmony.wav");
+    let path = serde_json::to_string(&harmony_path).unwrap();
+    let flow = fx.write(
+        "multi.hifs",
+        &format!(
+            "step new-track id=harmony name=Harmony volume=0.5\nstep import-audio path={path} track_id=harmony clip_id=harmony_clip\n"
+        ),
+    );
+    let compiled = fx.run(&["flow", "show", &flow, "--compiled"]).json();
+    let operations = compiled["result"]["jobs"][0]["steps"][0]["arguments"]["operations"]
+        .as_array()
+        .unwrap();
+    assert!(operations.iter().any(|operation| {
+        operation["kind"] == "create_track"
+            && operation["client_id"] == "harmony"
+            && operation["name"] == "Harmony"
+            && operation["volume"] == 0.5
+    }));
+    assert!(operations.iter().any(|operation| {
+        operation["kind"] == "import_clip"
+            && operation["client_id"] == "harmony_clip"
+            && operation["track_id"] == "harmony"
+            && operation["path"].as_str() == Some(harmony_path.as_str())
+    }));
+
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("main.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    assert_eq!(check.json()["result"]["preflight"]["verdict"], "passed");
+
+    let run = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("main.wav"),
+        "--output", &fx.s("out.wav"),
+    ]);
+    assert_eq!(run.status, 0, "{}", run.stdout);
+    let probe = fx.run(&["probe", &fx.s("out.wav")]).json();
+    let duration = probe["result"]["duration_sec"].as_f64().unwrap();
+    assert!((duration - 1.0).abs() < 0.02, "probe: {probe}");
 }
 
 #[test]

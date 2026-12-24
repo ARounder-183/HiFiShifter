@@ -1709,9 +1709,18 @@ fn export_arguments(
 fn flow_requires_pitch_analysis(definition: &FlowDefinition) -> bool {
     for step in &definition.steps {
         match step {
-            FlowStep::Call { name, .. } => {
+            FlowStep::Call { name, arguments } => {
                 if flow_steps::affects_pitch(name) {
                     return true;
+                }
+                if name == "new-track" {
+                    if let Some(value) = arguments.get("compose_enabled") {
+                        let explicitly_false = value == &Value::Bool(false)
+                            || value == &Value::String("false".to_string());
+                        if !explicitly_false {
+                            return true;
+                        }
+                    }
                 }
             }
             FlowStep::Raw { operation } => {
@@ -1736,12 +1745,18 @@ fn flow_requires_pitch_analysis(definition: &FlowDefinition) -> bool {
     false
 }
 
+#[derive(Default)]
+struct CompiledFlow {
+    operations: Vec<Value>,
+    vars: Vec<FlowVar>,
+    import_normalize: Option<Value>,
+}
+
 fn compile_flow_operations(
     definition: &FlowDefinition,
     available: &HashSet<String>,
-) -> Result<(Vec<Value>, Vec<FlowVar>), FlowError> {
-    let mut operations = Vec::new();
-    let mut vars = Vec::new();
+) -> Result<CompiledFlow, FlowError> {
+    let mut compiled_flow = CompiledFlow::default();
     let mut context = flow_steps::StepContext::default();
     for (step_index, step) in definition.steps.iter().enumerate() {
         match step {
@@ -1751,17 +1766,27 @@ fn compile_flow_operations(
                 for operation in &compiled.operations {
                     flow_steps::observe_operation(&mut context, operation);
                 }
-                operations.extend(compiled.operations);
-                vars.extend(compiled.vars);
+                if let Some(spec) = compiled.import_normalize {
+                    if compiled_flow.import_normalize.is_some() {
+                        return Err(FlowError::invalid(
+                            "flow_step_argument",
+                            "flow has more than one normalize step",
+                            json!({ "step": name, "step_index": step_index }),
+                        ));
+                    }
+                    compiled_flow.import_normalize = Some(spec);
+                }
+                compiled_flow.operations.extend(compiled.operations);
+                compiled_flow.vars.extend(compiled.vars);
             }
             FlowStep::Raw { operation } => {
                 let operation = substitute_dollar_refs(operation, available)?;
                 flow_steps::observe_operation(&mut context, &operation);
-                operations.push(operation);
+                compiled_flow.operations.push(operation);
             }
         }
     }
-    Ok((operations, vars))
+    Ok(compiled_flow)
 }
 
 /// Default export window when the flow did not write `output.end_sec`: the
@@ -1834,6 +1859,21 @@ fn compile_job_value(
     let mut available: HashSet<String> = params.keys().cloned().collect();
     available.extend(definition.vars.iter().map(|var| var.name.clone()));
     let compose_enabled = flow_requires_pitch_analysis(definition);
+    let CompiledFlow {
+        operations: flow_operations,
+        vars: flow_vars,
+        import_normalize,
+    } = compile_flow_operations(definition, &available)?;
+    let mut import_clip = json!({
+        "kind": "import_clip",
+        "client_id": "main_clip",
+        "track_id": "main",
+        "path": "{{input.path}}",
+        "start_sec": 0.0,
+    });
+    if let Some(spec) = import_normalize {
+        import_clip["normalize"] = spec;
+    }
     let mut operations = vec![
         json!({
             "kind": "create_track",
@@ -1842,19 +1882,12 @@ fn compile_job_value(
             "compose_enabled": compose_enabled,
             "volume": 1.0,
         }),
-        json!({
-            "kind": "import_clip",
-            "client_id": "main_clip",
-            "track_id": "main",
-            "path": "{{input.path}}",
-            "start_sec": 0.0,
-        }),
+        import_clip,
         json!({
             "kind": "set_project_length",
             "seconds": "{{input.duration_sec}}",
         }),
     ];
-    let (flow_operations, flow_vars) = compile_flow_operations(definition, &available)?;
     let (default_end_sec, export_end_sec_source) =
         flow_export_end_sec(&definition.output, &flow_operations, duration);
     operations.extend(flow_operations);
@@ -2731,7 +2764,7 @@ pub fn flow_output_window(
 ) -> Result<Value, FlowError> {
     let mut available: HashSet<String> = params.keys().cloned().collect();
     available.extend(definition.vars.iter().map(|var| var.name.clone()));
-    let (operations, _vars) = compile_flow_operations(definition, &available)?;
+    let CompiledFlow { operations, .. } = compile_flow_operations(definition, &available)?;
     let (end_sec, source) =
         flow_export_end_sec(&definition.output, &operations, json!("{{input.duration_sec}}"));
     Ok(json!({
@@ -2770,7 +2803,9 @@ pub fn compile_flow_definition(
 ) -> Result<BatchManifest, FlowError> {
     let mut available: HashSet<String> = params.keys().cloned().collect();
     available.extend(definition.vars.iter().map(|var| var.name.clone()));
-    let (operations, flow_vars) = compile_flow_operations(definition, &available)?;
+    let CompiledFlow {
+        operations, vars: flow_vars, ..
+    } = compile_flow_operations(definition, &available)?;
     let job = BatchJob {
         id: "preview".to_string(),
         project: Some(BatchProject::Scratch {
