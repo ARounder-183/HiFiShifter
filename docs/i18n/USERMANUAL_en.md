@@ -475,7 +475,7 @@ The band is **read-only**: to change the clip length drag the clip edge in the t
 
 **"Read-only" appears in exactly one situation**: the take's round-trip capability is limited (it contains sys_ex / meta events that would be lost on write-back). The lane tooltip then says why and the write commands grey out — when the take is writable there is no "read-only" text anywhere.
 
-**Command palette (`Ctrl + K`)**: the **executable** index of this editor. Typing filters (labels and command names both match, so `quantize` and `Quantize` find the same row), `up` / `down` select, `Enter` runs, `Esc` closes. Every row carries three things: its keybinding, its location (context menu / widget menu / keys only) and whether it can run **right now** — disabled rows are still listed, because "what this editor can do" and "what it can do now" are two different questions. The palette, the context menus, the toolbar and the keybindings are four projections of **one** command table: a command says the same thing in all four.
+**Command palette (`Ctrl + K`)**: the application-wide command entry for vocal editing, available from every editor. Typing filters immediately and supports Chinese, pinyin, romaji, Korean choseong and fuzzy matching (following the Search matching setting); `up` / `down` select, `Enter` runs, `Esc` closes. The default view lists only Recent and commands executable in the current context; commands from other editors are under All editors. Disabled commands stay visible with the reason they cannot run now.
 
 **Inspector rail (four tabs)**: the rail on the right of the roll is the **inspector** — not a floating layer, not a dialog. It is **visible by default**; the ⓘ button at the right of the panel header opens and closes it (there is no eleventh control on the toolbar). Collapsed, the canvas gets the full width; reopened, it gets the same width back. Each tab answers exactly one question:
 
@@ -513,7 +513,7 @@ The event list is the only precise entry point for notes you cannot click: a 3 m
 | Nudge                          | arrow keys nudge the selection; with **no** selection they scroll the view                 |
 | Zoom                           | `=` / `-`, or `Shift + Z`                                                                  |
 | Undo / redo                    | global `Ctrl + Z` / `Ctrl + Shift + Z` (the canvas snaps back immediately)                 |
-| Command palette                | `Ctrl + K` (searchable, executable command index)                                          |
+| Command palette                | `Ctrl + K` (application-wide searchable command entry)                                          |
 
 **Plugin-mode boundaries**: track FX covers this track and its folder descendants and can read / create / write host MIDI items; take FX covers only the bound take (host semantics) and **can still edit MIDI** but cannot create items; a project with only MIDI and no audio plays as **silence** — that is expected, not an error; edits made in REAPER's MIDI editor show up in the plugin within about a second.
 
