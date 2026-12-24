@@ -4434,6 +4434,37 @@ fn flow_run_default_text_reports_jobs_and_summary() {
 }
 
 #[test]
+fn flow_output_end_sec_must_resolve_to_a_number() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let flow = fx.write(
+        "bad-end.hifs",
+        "param note string = hello\nstep flatten-to-note target_midi=60\noutput end_sec=$note\n",
+    );
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 4, "{}", check.stdout);
+    let value = check.json();
+    let error = value["result"]["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|error| error["details"]["reason"] == "invalid_tool_arguments")
+        .unwrap_or_else(|| panic!("missing invalid_tool_arguments: {value}"));
+    assert!(
+        error["details"]["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("end_sec must resolve to a number"),
+        "{error}"
+    );
+}
+
+#[test]
 fn flow_run_check_and_run_agree_on_end_sec() {
     let fx = Fx::new();
     write_sine_wav(&fx.p("in.wav"), 1.0);

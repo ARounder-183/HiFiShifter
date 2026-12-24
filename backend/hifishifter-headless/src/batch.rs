@@ -729,7 +729,7 @@ fn run_job(
                 }
             }
         }
-        let channels_hint = export_channels_hint(tool, &arguments);
+        let argument_hint = export_argument_hint(tool, &arguments);
         let mut request = match editor_request_from_tool(tool, arguments) {
             Ok(request) => request,
             Err(message) => {
@@ -740,7 +740,7 @@ fn run_job(
                     "reason": "invalid_tool_arguments",
                     "remedies": []
                 });
-                if let Some(hint) = channels_hint {
+                if let Some(hint) = argument_hint {
                     details["hint"] = json!(hint);
                 }
                 return job_failure(&id, "INVALID_ARGUMENT", &message, details, started, step_reports, outputs);
@@ -930,12 +930,24 @@ fn mark_step_planned(mut step: Value, assumed: bool) -> Value {
     step
 }
 
-/// The most common `hfs_export_audio` schema guess: a top-level `channels`
-/// field that does not exist (the channel layout is `quality.channel_mode`).
-fn export_channels_hint(tool: &str, arguments: &Value) -> Option<&'static str> {
-    (tool == "hfs_export_audio" && arguments.get("channels").is_some()).then_some(
-        "hfs_export_audio has no top-level channels field; set quality.channel_mode to \"mono\" or \"stereo\".",
-    )
+/// The most common `hfs_export_audio` argument mistakes: a top-level
+/// `channels` field that does not exist (the channel layout is
+/// `quality.channel_mode`), and an `end_sec` that resolved to a non-number.
+fn export_argument_hint(tool: &str, arguments: &Value) -> Option<&'static str> {
+    if tool != "hfs_export_audio" {
+        return None;
+    }
+    if arguments.get("channels").is_some() {
+        return Some(
+            "hfs_export_audio has no top-level channels field; set quality.channel_mode to \"mono\" or \"stereo\".",
+        );
+    }
+    if arguments.get("end_sec").is_some_and(|value| !value.is_number()) {
+        return Some(
+            "hfs_export_audio.end_sec must resolve to a number; check the flow variable used by output end_sec.",
+        );
+    }
+    None
 }
 
 /// Add the context a bare `finite()` error cannot know: the timeline's project
@@ -1514,7 +1526,7 @@ fn check_job(
                 }
             }
         }
-        let channels_hint = export_channels_hint(tool, &arguments);
+        let argument_hint = export_argument_hint(tool, &arguments);
         let request = match editor_request_from_tool(tool, arguments) {
             Ok(request) => request,
             Err(message) => {
@@ -1525,7 +1537,7 @@ fn check_job(
                     "reason": "invalid_tool_arguments",
                     "remedies": []
                 });
-                if let Some(hint) = channels_hint {
+                if let Some(hint) = argument_hint {
                     details["hint"] = json!(hint);
                 }
                 errors.push(json!({
@@ -2402,10 +2414,12 @@ mod tests {
     }
 
     #[test]
-    fn export_channels_hint_only_applies_to_export_audio() {
-        assert!(export_channels_hint("hfs_export_audio", &json!({"channels": 1})).is_some());
-        assert!(export_channels_hint("hfs_export_audio", &json!({"quality": {"channel_mode": "mono"}})).is_none());
-        assert!(export_channels_hint("hfs_edit", &json!({"channels": 1})).is_none());
+    fn export_argument_hint_only_applies_to_export_audio() {
+        assert!(export_argument_hint("hfs_export_audio", &json!({"channels": 1})).is_some());
+        assert!(export_argument_hint("hfs_export_audio", &json!({"quality": {"channel_mode": "mono"}})).is_none());
+        assert!(export_argument_hint("hfs_edit", &json!({"channels": 1})).is_none());
+        assert!(export_argument_hint("hfs_export_audio", &json!({"end_sec": "oops"})).is_some());
+        assert!(export_argument_hint("hfs_export_audio", &json!({"end_sec": 2.0})).is_none());
     }
 
     #[test]
