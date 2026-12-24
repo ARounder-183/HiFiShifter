@@ -46,7 +46,12 @@ function scopesForSurface(surface: ReturnType<typeof getActiveSurface>): Command
 }
 
 export function CommandPaletteHost(props: CommandPaletteHostProps) {
-    const { open, onClose, runAction, openEditDialog: openEditDialogProp } = props;
+    // 关闭时不订阅选择器、不构表，也不挂键盘/弹出层副作用。
+    return props.open ? <CommandPaletteHostContent {...props} /> : null;
+}
+
+function CommandPaletteHostContent(props: CommandPaletteHostProps) {
+    const { onClose, runAction, openEditDialog: openEditDialogProp } = props;
     const { t, tVars } = useI18n();
     const dispatch = useAppDispatch();
     const keybindings = useAppSelector(selectMergedKeybindings);
@@ -129,9 +134,6 @@ export function CommandPaletteHost(props: CommandPaletteHostProps) {
         },
         [dispatch],
     );
-
-    if (!open) return null;
-
     return (
         <CommandPalette
             commands={commands}
