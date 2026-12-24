@@ -1,9 +1,9 @@
-//! The first flow step vocabulary.
+//! The flow step vocabulary.
 //!
-//! A step is a thin, typed name over one existing `hfs_edit.operations[]`
-//! object. There is no second DSP path: every step compiles to an ordinary
-//! `transform_curve` operation and is validated again by the batch executor
-//! after variables are resolved.
+//! A step is a thin, typed name over one or more existing `hfs_edit.operations[]`
+//! objects. There is no second DSP path: every step compiles to ordinary
+//! operations and is validated again by the batch executor after variables are
+//! resolved.
 
 use crate::flow::{substitute_dollar_refs, FlowError, FlowVar};
 use serde_json::{json, Map, Number, Value};
@@ -23,6 +23,75 @@ impl CompiledStep {
             operations: vec![operation],
             vars: Vec::new(),
         }
+    }
+}
+
+/// Compile-time state of the main clip carried from step to step.
+///
+/// The two expressions are batch-expression text (the same grammar as
+/// `vars[].expr`) so a later `time-stretch` / `trim` can compose with an
+/// earlier one without the compiler evaluating anything. `default_end_sec` is
+/// the value an omitted pitch-transform `end_sec` defaults to: the last
+/// `set_project_length.seconds` written so far.
+#[derive(Debug, Clone)]
+pub struct StepContext {
+    /// Expression text for the main clip's current timeline length.
+    pub clip_length_expr: String,
+    /// Expression text for the main clip's current playback rate.
+    pub clip_rate_expr: String,
+    /// Value a pitch transform's omitted `end_sec` defaults to.
+    pub default_end_sec: Value,
+}
+
+impl Default for StepContext {
+    fn default() -> Self {
+        Self {
+            clip_length_expr: "input.duration_sec".to_string(),
+            clip_rate_expr: "1".to_string(),
+            default_end_sec: json!("{{input.duration_sec}}"),
+        }
+    }
+}
+
+/// Fold one compiled operation into the step-to-step state. Called for both
+/// step-compiled and `raw` operations, in flow order.
+pub fn observe_operation(context: &mut StepContext, operation: &Value) {
+    match operation.get("kind").and_then(Value::as_str) {
+        Some("set_project_length") => {
+            if let Some(seconds) = operation.get("seconds") {
+                context.default_end_sec = seconds.clone();
+                if let Some(expr) = expression_text(seconds) {
+                    context.clip_length_expr = expr;
+                }
+            }
+        }
+        Some("patch_clip") => {
+            // Only the flow-imported main clip feeds the step-to-step state.
+            if operation.get("clip_id").and_then(Value::as_str) != Some("main_clip") {
+                return;
+            }
+            if let Some(patch) = operation.get("patch").and_then(Value::as_object) {
+                if let Some(rate) = patch.get("playback_rate").and_then(expression_text) {
+                    context.clip_rate_expr = rate;
+                }
+                if let Some(length) = patch.get("length_sec").and_then(expression_text) {
+                    context.clip_length_expr = length;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Expression text for a literal number or a whole `{{...}}` placeholder.
+fn expression_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Number(number) => number.as_f64().map(|value| value.to_string()),
+        Value::String(text) => {
+            let inner = text.strip_prefix("{{")?.strip_suffix("}}")?.trim();
+            (!inner.is_empty()).then(|| inner.to_string())
+        }
+        _ => None,
     }
 }
 
@@ -215,6 +284,70 @@ const TIME_STRETCH_PARAMS: &[StepParamDef] = &[
     },
 ];
 
+const TRIM_PARAMS: &[StepParamDef] = &[
+    StepParamDef::optional_number(
+        "source_start_sec",
+        0.0,
+        86_400.0,
+        "seconds",
+        "First media-file second to keep; default 0.",
+    ),
+    StepParamDef::optional_number(
+        "source_end_sec",
+        0.0,
+        86_400.0,
+        "seconds",
+        "Last media-file second to keep; default the input duration.",
+    ),
+    StepParamDef {
+        name: "clip_id",
+        arg_type: StepArgType::String,
+        required: false,
+        default: Some(StepDefault::Text("main_clip")),
+        min: None,
+        max: None,
+        integer: false,
+        unit: None,
+        description: "Clip to trim; the automatically imported clip is main_clip.",
+    },
+];
+
+const FADE_PARAMS: &[StepParamDef] = &[
+    StepParamDef::optional_number("in_sec", 0.0, 86_400.0, "seconds", "Fade-in length in seconds; default 0."),
+    StepParamDef::optional_number("out_sec", 0.0, 86_400.0, "seconds", "Fade-out length in seconds; default 0."),
+    StepParamDef::optional_number("in_shape", 0.0, 6.0, "shape id", "Fade-in shape id (0 = linear, 1..6 presets); omit to keep the clip default."),
+    StepParamDef::optional_number("out_shape", 0.0, 6.0, "shape id", "Fade-out shape id (0 = linear, 1..6 presets); omit to keep the clip default."),
+    StepParamDef::optional_number("in_dir", -1.0, 1.0, "curvature", "Fade-in curvature in [-1, 1]; omit to keep the clip default."),
+    StepParamDef::optional_number("out_dir", -1.0, 1.0, "curvature", "Fade-out curvature in [-1, 1]; omit to keep the clip default."),
+    StepParamDef {
+        name: "clip_id",
+        arg_type: StepArgType::String,
+        required: false,
+        default: Some(StepDefault::Text("main_clip")),
+        min: None,
+        max: None,
+        integer: false,
+        unit: None,
+        description: "Clip to fade; the automatically imported clip is main_clip.",
+    },
+];
+
+const GAIN_PARAMS: &[StepParamDef] = &[
+    StepParamDef::optional_number("db", -150.0, 24.0, "dB", "Gain change in decibels (negative attenuates, 0 = unchanged)."),
+    StepParamDef::optional_number("gain", 0.0, 16.0, "x", "Linear amplitude multiplier (1 = unchanged, 0 = silence)."),
+    StepParamDef {
+        name: "clip_id",
+        arg_type: StepArgType::String,
+        required: false,
+        default: Some(StepDefault::Text("main_clip")),
+        min: None,
+        max: None,
+        integer: false,
+        unit: None,
+        description: "Clip whose clip gain to set; the automatically imported clip is main_clip.",
+    },
+];
+
 pub const STEP_DEFS: &[StepDef] = &[
     StepDef {
         name: "flatten-to-note",
@@ -252,11 +385,29 @@ pub const STEP_DEFS: &[StepDef] = &[
         params: TIME_STRETCH_PARAMS,
         transform: false,
     },
+    StepDef {
+        name: "trim",
+        summary: "Trim the main clip to a media-file source range and shorten the project.",
+        params: TRIM_PARAMS,
+        transform: false,
+    },
+    StepDef {
+        name: "fade",
+        summary: "Set the main clip's fade-in and fade-out lengths.",
+        params: FADE_PARAMS,
+        transform: false,
+    },
+    StepDef {
+        name: "gain",
+        summary: "Set the main clip's clip gain from decibels or a linear multiplier.",
+        params: GAIN_PARAMS,
+        transform: false,
+    },
 ];
 
 pub const COMMON_PARAMS: &[StepParamDef] = &[
     StepParamDef::optional_number("start_sec", 0.0, 86_400.0, "seconds", "Start of the transform window; default 0."),
-    StepParamDef::optional_number("end_sec", 0.0, 86_400.0, "seconds", "End of the transform window; default the input duration."),
+    StepParamDef::optional_number("end_sec", 0.0, 86_400.0, "seconds", "End of the transform window; default the current project length (the input duration when nothing changed)."),
     StepParamDef {
         name: "track_id",
         arg_type: StepArgType::String,
@@ -479,6 +630,7 @@ fn compile_transform(
     args: &Map<String, Value>,
     def: &'static StepDef,
     available_vars: &HashSet<String>,
+    context: &StepContext,
 ) -> Result<Value, FlowError> {
     let mut allowed: Vec<&'static StepParamDef> = def.params.iter().collect();
     allowed.extend(COMMON_PARAMS.iter());
@@ -489,7 +641,7 @@ fn compile_transform(
         .unwrap_or_else(|| json!(0));
     let end_sec = arg_value(step, &resolved, &allowed, "end_sec")
         .cloned()
-        .unwrap_or_else(|| json!("{{input.duration_sec}}"));
+        .unwrap_or_else(|| context.default_end_sec.clone());
     let track_id = arg_value(step, &resolved, &allowed, "track_id")
         .cloned()
         .unwrap_or_else(|| json!("main"));
@@ -550,16 +702,59 @@ fn compile_transform(
     }))
 }
 
+/// Expression text for a step argument: a number literal, or the expression
+/// inside a whole `{{...}}` placeholder.
+fn expression_operand(step: &str, argument: &str, value: &Value) -> Result<String, FlowError> {
+    match value {
+        Value::Number(number) => number
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .map(|value| value.to_string())
+            .ok_or_else(|| {
+                argument_error(
+                    step,
+                    argument,
+                    format!("step '{step}' argument '{argument}' expects a finite number"),
+                    json!({ "expected": "number", "actual": value }),
+                )
+            }),
+        Value::String(text) => {
+            let inner = text
+                .strip_prefix("{{")
+                .and_then(|rest| rest.strip_suffix("}}"))
+                .map(str::trim)
+                .unwrap_or(text.as_str());
+            if inner.is_empty() {
+                Err(argument_error(
+                    step,
+                    argument,
+                    format!("step '{step}' argument '{argument}' expects a number or a $name reference"),
+                    json!({ "expected": "number", "actual": value }),
+                ))
+            } else {
+                Ok(inner.to_string())
+            }
+        }
+        other => Err(argument_error(
+            step,
+            argument,
+            format!("step '{step}' argument '{argument}' expects a finite number"),
+            json!({ "expected": "number", "actual": other }),
+        )),
+    }
+}
+
 /// Compile `time-stretch factor=<n>` into the two operations that express it:
-/// `patch_clip` (`playback_rate = 1 / factor`, `length_sec = input * factor`)
-/// and `set_project_length` (same length). The factor is a run-time
-/// expression, so both values go through synthesized job variables.
+/// `patch_clip` (`playback_rate = current rate / factor`, `length_sec = current
+/// length * factor`) and `set_project_length` (same length). The factor is a
+/// run-time expression, so both values go through synthesized job variables.
 fn compile_time_stretch(
     step: &str,
     args: &Map<String, Value>,
     def: &'static StepDef,
     available_vars: &HashSet<String>,
     step_index: usize,
+    context: &StepContext,
 ) -> Result<CompiledStep, FlowError> {
     let allowed: Vec<&'static StepParamDef> = def.params.iter().collect();
     let resolved = resolve_arguments(step, args, &allowed, available_vars)?;
@@ -568,24 +763,7 @@ fn compile_time_stretch(
         .get("clip_id")
         .cloned()
         .unwrap_or_else(|| json!("main_clip"));
-
-    let operand = match &factor {
-        Value::Number(number) => number.to_string(),
-        Value::String(text) => text
-            .strip_prefix("{{")
-            .and_then(|inner| inner.strip_suffix("}}"))
-            .map(str::trim)
-            .unwrap_or(text.as_str())
-            .to_string(),
-        other => {
-            return Err(argument_error(
-                step,
-                "factor",
-                format!("step '{step}' argument 'factor' expects a finite number"),
-                json!({ "expected": "number", "actual": other }),
-            ));
-        }
-    };
+    let operand = expression_operand(step, "factor", &factor)?;
 
     let len_name = format!("__ts_{step_index}_len");
     let rate_name = format!("__ts_{step_index}_rate");
@@ -609,14 +787,188 @@ fn compile_time_stretch(
         vars: vec![
             FlowVar {
                 name: len_name,
-                expr: format!("input.duration_sec * {operand}"),
+                expr: format!("{} * {operand}", context.clip_length_expr),
             },
             FlowVar {
                 name: rate_name,
-                expr: format!("1 / {operand}"),
+                expr: format!("{} / {operand}", context.clip_rate_expr),
             },
         ],
     })
+}
+
+/// Compile `trim source_start_sec=<a> source_end_sec=<b>` into `patch_clip`
+/// (source window + `length_sec`) and `set_project_length`.
+///
+/// The window is in media-file seconds (`source_start_sec` / `source_end_sec`);
+/// the timeline length is `(b - a) / playback_rate`, so the step composes with
+/// an earlier `time-stretch`.
+fn compile_trim(
+    step: &str,
+    args: &Map<String, Value>,
+    def: &'static StepDef,
+    available_vars: &HashSet<String>,
+    step_index: usize,
+    context: &StepContext,
+) -> Result<CompiledStep, FlowError> {
+    let allowed: Vec<&'static StepParamDef> = def.params.iter().collect();
+    let resolved = resolve_arguments(step, args, &allowed, available_vars)?;
+    let clip_id = resolved
+        .get("clip_id")
+        .cloned()
+        .unwrap_or_else(|| json!("main_clip"));
+    let start = resolved
+        .get("source_start_sec")
+        .cloned()
+        .unwrap_or_else(|| json!(0.0));
+    let end = resolved
+        .get("source_end_sec")
+        .cloned()
+        .unwrap_or_else(|| json!("{{input.duration_sec}}"));
+
+    if let (Some(start_number), Some(end_number)) = (
+        start.as_f64().filter(|value| value.is_finite()),
+        end.as_f64().filter(|value| value.is_finite()),
+    ) {
+        if end_number <= start_number {
+            return Err(argument_error(
+                step,
+                "source_end_sec",
+                format!(
+                    "step 'trim' source_end_sec ({end_number}) must be greater than source_start_sec ({start_number})"
+                ),
+                json!({
+                    "source_start_sec": start_number,
+                    "source_end_sec": end_number,
+                    "expected": "source_end_sec > source_start_sec",
+                }),
+            ));
+        }
+    }
+
+    let start_expr = expression_operand(step, "source_start_sec", &start)?;
+    let end_expr = expression_operand(step, "source_end_sec", &end)?;
+    let len_expr = if context.clip_rate_expr == "1" {
+        format!("({end_expr}) - ({start_expr})")
+    } else {
+        format!("(({end_expr}) - ({start_expr})) / ({})", context.clip_rate_expr)
+    };
+
+    let len_name = format!("__trim_{step_index}_len");
+    let len_placeholder = json!(format!("{{{{vars.{len_name}}}}}"));
+    Ok(CompiledStep {
+        operations: vec![
+            json!({
+                "kind": "patch_clip",
+                "clip_id": clip_id,
+                "patch": {
+                    "source_start_sec": start,
+                    "length_sec": len_placeholder.clone(),
+                },
+            }),
+            json!({
+                "kind": "set_project_length",
+                "seconds": len_placeholder,
+            }),
+        ],
+        vars: vec![FlowVar {
+            name: len_name,
+            expr: len_expr,
+        }],
+    })
+}
+
+/// Compile `fade in_sec=<n> out_sec=<n>` into one `patch_clip` carrying the
+/// fade fields, so the REAPER-style shape / curvature fields stay hidden
+/// behind readable names.
+fn compile_fade(
+    step: &str,
+    args: &Map<String, Value>,
+    def: &'static StepDef,
+    available_vars: &HashSet<String>,
+) -> Result<CompiledStep, FlowError> {
+    let allowed: Vec<&'static StepParamDef> = def.params.iter().collect();
+    let resolved = resolve_arguments(step, args, &allowed, available_vars)?;
+    let clip_id = resolved
+        .get("clip_id")
+        .cloned()
+        .unwrap_or_else(|| json!("main_clip"));
+    let mut patch = Map::new();
+    patch.insert(
+        "fade_in_sec".into(),
+        resolved.get("in_sec").cloned().unwrap_or_else(|| json!(0.0)),
+    );
+    patch.insert(
+        "fade_out_sec".into(),
+        resolved.get("out_sec").cloned().unwrap_or_else(|| json!(0.0)),
+    );
+    for (argument, field) in [
+        ("in_shape", "fade_in_shape"),
+        ("out_shape", "fade_out_shape"),
+        ("in_dir", "fade_in_dir"),
+        ("out_dir", "fade_out_dir"),
+    ] {
+        if let Some(value) = resolved.get(argument) {
+            patch.insert(field.into(), value.clone());
+        }
+    }
+    Ok(CompiledStep::single(json!({
+        "kind": "patch_clip",
+        "clip_id": clip_id,
+        "patch": Value::Object(patch),
+    })))
+}
+
+/// Compile `gain db=<n>` (decibels, converted with `pow(10, db / 20)`) or
+/// `gain gain=<n>` (linear multiplier) into one `patch_clip.item_gain`.
+fn compile_gain(
+    step: &str,
+    args: &Map<String, Value>,
+    def: &'static StepDef,
+    available_vars: &HashSet<String>,
+    step_index: usize,
+) -> Result<CompiledStep, FlowError> {
+    let allowed: Vec<&'static StepParamDef> = def.params.iter().collect();
+    let resolved = resolve_arguments(step, args, &allowed, available_vars)?;
+    let clip_id = resolved
+        .get("clip_id")
+        .cloned()
+        .unwrap_or_else(|| json!("main_clip"));
+    match (resolved.get("db"), resolved.get("gain")) {
+        (Some(_), Some(_)) => Err(argument_error(
+            step,
+            "db",
+            "step 'gain' accepts either 'db' or 'gain', not both",
+            json!({ "conflict": ["db", "gain"] }),
+        )),
+        (None, None) => Err(argument_error(
+            step,
+            "db",
+            "step 'gain' requires one of 'db' or 'gain'",
+            json!({ "expected": ["db", "gain"] }),
+        )),
+        (Some(db), None) => {
+            let db_expr = expression_operand(step, "db", db)?;
+            let value_name = format!("__gain_{step_index}_value");
+            let placeholder = json!(format!("{{{{vars.{value_name}}}}}"));
+            Ok(CompiledStep {
+                operations: vec![json!({
+                    "kind": "patch_clip",
+                    "clip_id": clip_id,
+                    "patch": { "item_gain": placeholder },
+                })],
+                vars: vec![FlowVar {
+                    name: value_name,
+                    expr: format!("pow(10, ({db_expr}) / 20)"),
+                }],
+            })
+        }
+        (None, Some(gain)) => Ok(CompiledStep::single(json!({
+            "kind": "patch_clip",
+            "clip_id": clip_id,
+            "patch": { "item_gain": gain },
+        }))),
+    }
 }
 
 pub fn compile_step(
@@ -624,6 +976,7 @@ pub fn compile_step(
     args: &Map<String, Value>,
     available_vars: &HashSet<String>,
     step_index: usize,
+    context: &StepContext,
 ) -> Result<CompiledStep, FlowError> {
     let Some(def) = find(name) else {
         let available = step_names();
@@ -634,8 +987,11 @@ pub fn compile_step(
         ));
     };
     match name {
-        "time-stretch" => compile_time_stretch(name, args, def, available_vars, step_index),
-        _ => compile_transform(name, args, def, available_vars).map(CompiledStep::single),
+        "time-stretch" => compile_time_stretch(name, args, def, available_vars, step_index, context),
+        "trim" => compile_trim(name, args, def, available_vars, step_index, context),
+        "fade" => compile_fade(name, args, def, available_vars),
+        "gain" => compile_gain(name, args, def, available_vars, step_index),
+        _ => compile_transform(name, args, def, available_vars, context).map(CompiledStep::single),
     }
 }
 
@@ -698,7 +1054,14 @@ mod tests {
 
     #[test]
     fn time_stretch_step_compiles_to_two_operations_and_vars() {
-        let compiled = compile_step("time-stretch", &args(&[("factor", json!(2))]), &HashSet::new(), 0).unwrap();
+        let compiled = compile_step(
+            "time-stretch",
+            &args(&[("factor", json!(2))]),
+            &HashSet::new(),
+            0,
+            &StepContext::default(),
+        )
+        .unwrap();
         assert_eq!(compiled.operations.len(), 2);
         assert_eq!(
             compiled.operations[0],
@@ -730,6 +1093,7 @@ mod tests {
             &args(&[("factor", json!("$stretch_factor")), ("clip_id", json!("main_clip"))]),
             &available,
             3,
+            &StepContext::default(),
         )
         .unwrap();
         assert_eq!(compiled.vars[0].name, "__ts_3_len");
@@ -740,10 +1104,180 @@ mod tests {
 
     #[test]
     fn time_stretch_requires_factor() {
-        let error = compile_step("time-stretch", &Map::new(), &HashSet::new(), 0).unwrap_err();
+        let error = compile_step("time-stretch", &Map::new(), &HashSet::new(), 0, &StepContext::default()).unwrap_err();
         assert_eq!(error.details["reason"], "flow_step_argument");
         assert_eq!(error.details["argument"], "factor");
         assert_eq!(error.details["reason"], "flow_step_argument");
+    }
+
+    #[test]
+    fn trim_step_compiles_to_patch_clip_and_set_project_length() {
+        let compiled = compile_step(
+            "trim",
+            &args(&[("source_start_sec", json!(1.0)), ("source_end_sec", json!(3.0))]),
+            &HashSet::new(),
+            0,
+            &StepContext::default(),
+        )
+        .unwrap();
+        assert_eq!(compiled.operations.len(), 2);
+        assert_eq!(
+            compiled.operations[0],
+            json!({
+                "kind": "patch_clip",
+                "clip_id": "main_clip",
+                "patch": {
+                    "source_start_sec": 1,
+                    "length_sec": "{{vars.__trim_0_len}}",
+                },
+            })
+        );
+        assert_eq!(
+            compiled.operations[1],
+            json!({"kind": "set_project_length", "seconds": "{{vars.__trim_0_len}}"})
+        );
+        assert_eq!(compiled.vars[0].name, "__trim_0_len");
+        assert_eq!(compiled.vars[0].expr, "(3) - (1)");
+    }
+
+    #[test]
+    fn trim_step_defaults_to_the_whole_input() {
+        let compiled = compile_step(
+            "trim",
+            &args(&[("source_start_sec", json!(0.5))]),
+            &HashSet::new(),
+            0,
+            &StepContext::default(),
+        )
+        .unwrap();
+        assert_eq!(compiled.vars[0].expr, "(input.duration_sec) - (0.5)");
+    }
+
+    #[test]
+    fn trim_step_rejects_a_non_positive_source_range() {
+        let error = compile_step(
+            "trim",
+            &args(&[("source_start_sec", json!(2.0)), ("source_end_sec", json!(2.0))]),
+            &HashSet::new(),
+            0,
+            &StepContext::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.details["reason"], "flow_step_argument");
+        assert_eq!(error.details["argument"], "source_end_sec");
+    }
+
+    #[test]
+    fn trim_step_divides_by_the_current_playback_rate() {
+        let context = StepContext {
+            clip_rate_expr: "vars.__ts_0_rate".to_string(),
+            ..StepContext::default()
+        };
+        let compiled = compile_step(
+            "trim",
+            &args(&[("source_start_sec", json!(0.0)), ("source_end_sec", json!(1.0))]),
+            &HashSet::new(),
+            1,
+            &context,
+        )
+        .unwrap();
+        assert_eq!(compiled.vars[0].expr, "((1) - (0)) / (vars.__ts_0_rate)");
+    }
+
+    #[test]
+    fn fade_step_sets_fade_lengths_and_optional_shapes() {
+        let compiled = compile_step(
+            "fade",
+            &args(&[("in_sec", json!(0.05)), ("out_sec", json!(0.1)), ("in_shape", json!(3.0))]),
+            &HashSet::new(),
+            0,
+            &StepContext::default(),
+        )
+        .unwrap();
+        assert_eq!(compiled.operations.len(), 1);
+        let patch = &compiled.operations[0]["patch"];
+        assert_eq!(patch["fade_in_sec"], json!(0.05));
+        assert_eq!(patch["fade_out_sec"], json!(0.1));
+        assert_eq!(patch["fade_in_shape"], json!(3));
+        assert!(patch.get("fade_out_shape").is_none());
+    }
+
+    #[test]
+    fn gain_step_accepts_decibels_through_a_pow_expression() {
+        let compiled = compile_step(
+            "gain",
+            &args(&[("db", json!(-3))]),
+            &HashSet::new(),
+            0,
+            &StepContext::default(),
+        )
+        .unwrap();
+        assert_eq!(compiled.operations[0]["patch"]["item_gain"], "{{vars.__gain_0_value}}");
+        assert_eq!(compiled.vars[0].name, "__gain_0_value");
+        assert_eq!(compiled.vars[0].expr, "pow(10, (-3) / 20)");
+    }
+
+    #[test]
+    fn gain_step_accepts_a_linear_multiplier() {
+        let compiled = compile_step(
+            "gain",
+            &args(&[("gain", json!(0.5))]),
+            &HashSet::new(),
+            0,
+            &StepContext::default(),
+        )
+        .unwrap();
+        assert_eq!(compiled.operations[0]["patch"]["item_gain"], json!(0.5));
+        assert!(compiled.vars.is_empty());
+    }
+
+    #[test]
+    fn gain_step_requires_exactly_one_of_db_or_gain() {
+        let error = compile_step("gain", &Map::new(), &HashSet::new(), 0, &StepContext::default()).unwrap_err();
+        assert_eq!(error.details["reason"], "flow_step_argument");
+        let both = compile_step(
+            "gain",
+            &args(&[("db", json!(-3)), ("gain", json!(0.5))]),
+            &HashSet::new(),
+            0,
+            &StepContext::default(),
+        )
+        .unwrap_err();
+        assert_eq!(both.details["reason"], "flow_step_argument");
+    }
+
+    #[test]
+    fn transform_end_sec_defaults_to_the_context_project_length() {
+        let context = StepContext {
+            default_end_sec: json!("{{vars.__ts_0_len}}"),
+            ..StepContext::default()
+        };
+        let compiled = compile_step(
+            "flatten-to-note",
+            &args(&[("target_midi", json!(60))]),
+            &HashSet::new(),
+            1,
+            &context,
+        )
+        .unwrap();
+        assert_eq!(compiled.operations[0]["end_sec"], "{{vars.__ts_0_len}}");
+    }
+
+    #[test]
+    fn observe_operation_follows_set_project_length_and_playback_rate() {
+        let mut context = StepContext::default();
+        observe_operation(
+            &mut context,
+            &json!({"kind": "set_project_length", "seconds": "{{vars.out_sec}}"}),
+        );
+        assert_eq!(context.default_end_sec, json!("{{vars.out_sec}}"));
+        assert_eq!(context.clip_length_expr, "vars.out_sec");
+        observe_operation(
+            &mut context,
+            &json!({"kind": "patch_clip", "clip_id": "main_clip", "patch": {"playback_rate": 0.5, "length_sec": 2.0}}),
+        );
+        assert_eq!(context.clip_rate_expr, "0.5");
+        assert_eq!(context.clip_length_expr, "2");
     }
 
     #[test]

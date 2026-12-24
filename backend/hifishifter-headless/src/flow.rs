@@ -1279,16 +1279,20 @@ pub fn validate_flow_definition(definition: &FlowDefinition) -> Result<(), FlowE
         }
     }
     let available: HashSet<String> = names.into_iter().chain(var_names).collect();
+    let mut context = flow_steps::StepContext::default();
     for (index, step) in definition.steps.iter().enumerate() {
         match step {
             FlowStep::Call { name, arguments } => {
                 let arguments: Map<String, Value> = arguments.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                let _ = flow_steps::compile_step(name, &arguments, &available, index).map_err(|mut error| {
+                let compiled = flow_steps::compile_step(name, &arguments, &available, index, &context).map_err(|mut error| {
                     if let Some(object) = error.details.as_object_mut() {
                         object.insert("step_index".to_string(), json!(index));
                     }
                     error
                 })?;
+                for operation in &compiled.operations {
+                    flow_steps::observe_operation(&mut context, operation);
+                }
             }
             FlowStep::Raw { operation } => {
                 if !operation.is_object() || !operation.get("kind").and_then(Value::as_str).is_some() {
@@ -1298,12 +1302,13 @@ pub fn validate_flow_definition(definition: &FlowDefinition) -> Result<(), FlowE
                         json!({ "step_index": index }),
                     ));
                 }
-                let _ = substitute_dollar_refs(operation, &available).map_err(|mut error| {
+                let operation = substitute_dollar_refs(operation, &available).map_err(|mut error| {
                     if let Some(object) = error.details.as_object_mut() {
                         object.insert("step_index".to_string(), json!(index));
                     }
                     error
                 })?;
+                flow_steps::observe_operation(&mut context, &operation);
             }
         }
     }
@@ -1737,16 +1742,22 @@ fn compile_flow_operations(
 ) -> Result<(Vec<Value>, Vec<FlowVar>), FlowError> {
     let mut operations = Vec::new();
     let mut vars = Vec::new();
+    let mut context = flow_steps::StepContext::default();
     for (step_index, step) in definition.steps.iter().enumerate() {
         match step {
             FlowStep::Call { name, arguments } => {
                 let args: Map<String, Value> = arguments.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                let compiled = flow_steps::compile_step(name, &args, available, step_index)?;
+                let compiled = flow_steps::compile_step(name, &args, available, step_index, &context)?;
+                for operation in &compiled.operations {
+                    flow_steps::observe_operation(&mut context, operation);
+                }
                 operations.extend(compiled.operations);
                 vars.extend(compiled.vars);
             }
             FlowStep::Raw { operation } => {
-                operations.push(substitute_dollar_refs(operation, available)?);
+                let operation = substitute_dollar_refs(operation, available)?;
+                flow_steps::observe_operation(&mut context, &operation);
+                operations.push(operation);
             }
         }
     }
@@ -2973,6 +2984,69 @@ output peak_guard_dbfs=-1
         assert_eq!(error.details["reason"], "flow_syntax");
         assert_eq!(error.details["bare_reference"], "out_sec");
         assert!(error.message.contains("quote $name"), "{}", error.message);
+    }
+
+    #[test]
+    fn flow_step_default_end_sec_follows_time_stretch() {
+        let flow = parse_flow_text("step time-stretch factor=2\nstep flatten-to-note target_midi=60\n", "stretch.hifs").unwrap();
+        let params = resolve_flow_params(&flow, &[]).unwrap();
+        let manifest = compile_flow_preview(&flow, &params, Path::new(".")).unwrap();
+        let operations = manifest["jobs"][0]["steps"][0]["arguments"]["operations"].as_array().unwrap();
+        let transform = operations
+            .iter()
+            .find(|operation| operation["kind"] == "transform_curve")
+            .unwrap();
+        assert_eq!(transform["end_sec"], "{{vars.__ts_0_len}}");
+    }
+
+    #[test]
+    fn flow_step_default_end_sec_still_follows_input_without_length_changes() {
+        let flow = parse_flow_text("step flatten-to-note target_midi=60\n", "flat.hifs").unwrap();
+        let params = resolve_flow_params(&flow, &[]).unwrap();
+        let manifest = compile_flow_preview(&flow, &params, Path::new(".")).unwrap();
+        let operations = manifest["jobs"][0]["steps"][0]["arguments"]["operations"].as_array().unwrap();
+        let transform = operations
+            .iter()
+            .find(|operation| operation["kind"] == "transform_curve")
+            .unwrap();
+        assert_eq!(transform["end_sec"], "{{input.duration_sec}}");
+    }
+
+    #[test]
+    fn flow_trim_step_sets_the_export_end_and_composes_with_time_stretch() {
+        let flow = parse_flow_text("step trim source_start_sec=1 source_end_sec=2\n", "trim.hifs").unwrap();
+        let params = resolve_flow_params(&flow, &[]).unwrap();
+        let manifest = compile_flow_preview(&flow, &params, Path::new(".")).unwrap();
+        let job = &manifest["jobs"][0];
+        assert_eq!(job["steps"][2]["arguments"]["end_sec"], "{{vars.__trim_0_len}}");
+        assert_eq!(job["steps"][2]["export_end_sec_source"], "set_project_length");
+
+        let after_stretch = parse_flow_text(
+            "step time-stretch factor=2\nstep trim source_start_sec=0 source_end_sec=1\n",
+            "stretch-trim.hifs",
+        )
+        .unwrap();
+        let params = resolve_flow_params(&after_stretch, &[]).unwrap();
+        let manifest = compile_flow_preview(&after_stretch, &params, Path::new(".")).unwrap();
+        let vars = manifest["jobs"][0]["vars"].as_array().unwrap();
+        assert!(vars
+            .iter()
+            .any(|var| var["name"] == "__trim_1_len" && var["expr"] == "((1) - (0)) / (vars.__ts_0_rate)"));
+
+        let before_stretch = parse_flow_text(
+            "step trim source_start_sec=0 source_end_sec=1\nstep time-stretch factor=2\n",
+            "trim-stretch.hifs",
+        )
+        .unwrap();
+        let params = resolve_flow_params(&before_stretch, &[]).unwrap();
+        let manifest = compile_flow_preview(&before_stretch, &params, Path::new(".")).unwrap();
+        let vars = manifest["jobs"][0]["vars"].as_array().unwrap();
+        assert!(vars
+            .iter()
+            .any(|var| var["name"] == "__ts_1_len" && var["expr"] == "vars.__trim_0_len * 2"));
+        assert!(vars
+            .iter()
+            .any(|var| var["name"] == "__ts_1_rate" && var["expr"] == "1 / 2"));
     }
 
     #[test]

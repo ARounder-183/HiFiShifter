@@ -4591,6 +4591,214 @@ fn flow_time_stretch_step_doubles_the_audio() {
 }
 
 #[test]
+fn flow_trim_step_trims_the_audio_and_the_project_length() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 2.0);
+    let flow = fx.write("trim.hifs", "step trim source_start_sec=0.5 source_end_sec=1.5\n");
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    let value = check.json();
+    assert_eq!(value["result"]["preflight"]["verdict"], "passed", "{}", value);
+    let job = &value["result"]["jobs"][0];
+    assert_eq!(job["export_coverage"]["end_sec_source"], "set_project_length");
+    assert!((job["export_coverage"]["end_sec"].as_f64().unwrap() - 1.0).abs() < 1e-6, "{job}");
+    assert!((job["resolved_vars"]["__trim_0_len"].as_f64().unwrap() - 1.0).abs() < 1e-6);
+
+    let run = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+    ]);
+    assert_eq!(run.status, 0, "{}", run.stdout);
+    let probe = fx.run(&["probe", &fx.s("out.wav")]).json();
+    let duration = probe["result"]["duration_sec"].as_f64().unwrap();
+    assert!((duration - 1.0).abs() < 0.01, "probe: {probe}");
+
+    let compiled = fx.run(&["flow", "show", &flow, "--compiled"]).json();
+    let operations = compiled["result"]["jobs"][0]["steps"][0]["arguments"]["operations"]
+        .as_array()
+        .unwrap();
+    let patch = operations
+        .iter()
+        .find(|operation| operation["kind"] == "patch_clip")
+        .unwrap();
+    assert_eq!(patch["patch"]["source_start_sec"], json!(0.5));
+    assert_eq!(patch["patch"]["length_sec"], "{{vars.__trim_0_len}}");
+}
+
+#[test]
+fn flow_trim_step_accepts_variables() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let flow = fx.write(
+        "trim-vars.hifs",
+        "var trim_start = input.duration_sec * 0.25\nvar trim_end = input.duration_sec * 0.75\nstep trim source_start_sec=$trim_start source_end_sec=$trim_end\n",
+    );
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    let value = check.json();
+    assert_eq!(value["result"]["preflight"]["verdict"], "passed", "{}", value);
+    assert!((value["result"]["jobs"][0]["resolved_vars"]["__trim_0_len"].as_f64().unwrap() - 0.5).abs() < 1e-6);
+
+    let run = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+    ]);
+    assert_eq!(run.status, 0, "{}", run.stdout);
+    let probe = fx.run(&["probe", &fx.s("out.wav")]).json();
+    let duration = probe["result"]["duration_sec"].as_f64().unwrap();
+    assert!((duration - 0.5).abs() < 0.01, "probe: {probe}");
+}
+
+#[test]
+fn flow_trim_and_time_stretch_compose_in_both_orders() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("two.wav"), 2.0);
+    let trim_then_stretch = fx.write(
+        "trim-stretch.hifs",
+        "step trim source_start_sec=0 source_end_sec=1\nstep time-stretch factor=2\n",
+    );
+    let run = fx.run(&[
+        "flow", "run", &trim_then_stretch,
+        "--input", &fx.s("two.wav"),
+        "--output", &fx.s("out1.wav"),
+    ]);
+    assert_eq!(run.status, 0, "{}", run.stdout);
+    assert!((run.json()["result"]["jobs"][0]["resolved_vars"]["__ts_1_len"].as_f64().unwrap() - 2.0).abs() < 1e-6);
+    let probe = fx.run(&["probe", &fx.s("out1.wav")]).json();
+    let duration = probe["result"]["duration_sec"].as_f64().unwrap();
+    assert!((duration - 2.0).abs() < 0.01, "probe: {probe}");
+
+    write_sine_wav(&fx.p("one.wav"), 1.0);
+    let stretch_then_trim = fx.write(
+        "stretch-trim.hifs",
+        "step time-stretch factor=2\nstep trim source_start_sec=0 source_end_sec=0.5\n",
+    );
+    let run = fx.run(&[
+        "flow", "run", &stretch_then_trim,
+        "--input", &fx.s("one.wav"),
+        "--output", &fx.s("out2.wav"),
+    ]);
+    assert_eq!(run.status, 0, "{}", run.stdout);
+    assert!((run.json()["result"]["jobs"][0]["resolved_vars"]["__trim_1_len"].as_f64().unwrap() - 1.0).abs() < 1e-6);
+    let probe = fx.run(&["probe", &fx.s("out2.wav")]).json();
+    let duration = probe["result"]["duration_sec"].as_f64().unwrap();
+    assert!((duration - 1.0).abs() < 0.01, "probe: {probe}");
+}
+
+#[test]
+fn flow_fade_step_sets_the_fade_fields() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let flow = fx.write("fade.hifs", "step fade in_sec=0.1 out_sec=0.2 in_shape=3\n");
+    let compiled = fx.run(&["flow", "show", &flow, "--compiled"]).json();
+    let operations = compiled["result"]["jobs"][0]["steps"][0]["arguments"]["operations"]
+        .as_array()
+        .unwrap();
+    let patch = operations
+        .iter()
+        .find(|operation| operation["kind"] == "patch_clip")
+        .unwrap();
+    assert_eq!(patch["patch"]["fade_in_sec"], json!(0.1));
+    assert_eq!(patch["patch"]["fade_out_sec"], json!(0.2));
+    assert_eq!(patch["patch"]["fade_in_shape"], json!(3));
+    assert!(patch["patch"].get("fade_out_shape").is_none());
+
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    assert_eq!(check.json()["result"]["preflight"]["verdict"], "passed");
+}
+
+#[test]
+fn flow_gain_step_scales_the_audio() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let flow = fx.write("gain.hifs", "step gain db=-6\n");
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    let value = check.json();
+    assert_eq!(value["result"]["preflight"]["verdict"], "passed", "{}", value);
+    let gain = value["result"]["jobs"][0]["resolved_vars"]["__gain_0_value"].as_f64().unwrap();
+    assert!((gain - 0.501187).abs() < 1e-4, "gain {gain}");
+
+    let run = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+    ]);
+    assert_eq!(run.status, 0, "{}", run.stdout);
+    let peak = run.json()["result"]["jobs"][0]["outputs"][0]["peak"].as_f64().unwrap();
+    assert!((peak - 0.1).abs() < 0.02, "peak {peak}");
+}
+
+#[test]
+fn flow_step_default_end_sec_follows_time_stretch() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let flow = fx.write(
+        "stretch-default-end.hifs",
+        "step time-stretch factor=2\nstep flatten-to-note target_midi=60\n",
+    );
+    let compiled = fx.run(&["flow", "show", &flow, "--compiled"]).json();
+    let operations = compiled["result"]["jobs"][0]["steps"][0]["arguments"]["operations"]
+        .as_array()
+        .unwrap();
+    let transform = operations
+        .iter()
+        .find(|operation| operation["kind"] == "transform_curve")
+        .unwrap();
+    assert_eq!(transform["end_sec"], "{{vars.__ts_0_len}}");
+
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    assert_eq!(check.json()["result"]["preflight"]["verdict"], "passed");
+}
+
+#[test]
+fn flow_show_step_catalog_lists_the_new_audio_steps() {
+    let fx = Fx::new();
+    let shown = fx.run(&["flow", "show", "flatten-to-note"]).json();
+    let catalog = shown["result"]["step_catalog"].as_array().unwrap();
+    for name in ["trim", "fade", "gain"] {
+        assert!(catalog.iter().any(|step| step["name"] == name), "missing {name}: {catalog:?}");
+    }
+    let trim = catalog.iter().find(|step| step["name"] == "trim").unwrap();
+    let params: Vec<&str> = trim["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|param| param["name"].as_str())
+        .collect();
+    assert_eq!(params, vec!["source_start_sec", "source_end_sec", "clip_id"]);
+}
+
+#[test]
 fn flow_output_end_sec_var_makes_two_times_audio() {
     let fx = Fx::new();
     write_sine_wav(&fx.p("in.wav"), 1.0);

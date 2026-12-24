@@ -280,6 +280,7 @@ enum Function {
     Floor,
     Ceil,
     Round,
+    Pow,
     If,
 }
 
@@ -293,6 +294,7 @@ impl Function {
             "floor" => Self::Floor,
             "ceil" => Self::Ceil,
             "round" => Self::Round,
+            "pow" => Self::Pow,
             "if" => Self::If,
             _ => return None,
         })
@@ -485,6 +487,16 @@ fn eval_call(function: Function, args: &[Expr], context: &Map<String, Value>) ->
                 Function::Round => value.round(),
                 _ => unreachable!(),
             })
+        }
+        Function::Pow => {
+            if values.len() != 2 {
+                return Err(VarError::new(VarErrorKind::Syntax, "pow expects exactly 2 arguments"));
+            }
+            let mut numbers = Vec::with_capacity(2);
+            for value in values {
+                numbers.push(eval_number(value, "pow")?);
+            }
+            number(numbers[0].powf(numbers[1]))
         }
         Function::If => unreachable!(),
     }
@@ -815,6 +827,7 @@ impl<'a> Parser<'a> {
             Function::Min | Function::Max => !args.is_empty(),
             Function::Clamp | Function::If => args.len() == 3,
             Function::Abs | Function::Floor | Function::Ceil | Function::Round => args.len() == 1,
+            Function::Pow => args.len() == 2,
         };
         if ok {
             Ok(())
@@ -881,6 +894,16 @@ mod tests {
         assert_eq!(evaluate_expression("max(2, 5, 3)", &ctx).unwrap(), json!(5.0));
         assert_eq!(evaluate_expression("abs(-2) + floor(2.9) + ceil(2.1) + round(2.5)", &ctx).unwrap(), json!(10.0));
         assert_eq!(evaluate_expression("if(input.channels == 2, 10, 20)", &ctx).unwrap(), json!(10.0));
+    }
+
+    #[test]
+    fn pow_converts_decibels_to_a_linear_multiplier() {
+        let value = evaluate_expression("pow(10, -3 / 20)", &context()).unwrap();
+        let value = value.as_f64().unwrap();
+        assert!((value - 0.7079457843841379).abs() < 1e-12, "{value}");
+        assert_eq!(evaluate_expression("pow(2, 3)", &context()).unwrap(), json!(8.0));
+        assert_eq!(evaluate_expression("pow(1, 2, 3)", &context()).unwrap_err().kind, VarErrorKind::Syntax);
+        assert_eq!(evaluate_expression("pow(10, 1000)", &context()).unwrap_err().kind, VarErrorKind::Eval);
     }
 
     #[test]
