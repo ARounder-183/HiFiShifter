@@ -78,23 +78,29 @@ step 词汇（由同一张 `StepDef` 表校验并生成 `step_catalog`）：
 | `pitch-shift` | `transform_curve` / `shift` | `semitones` |
 | `shift-to-note` | `transform_curve` / `shift_to_note` | `target_midi` |
 | `smooth` | `transform_curve` / `smooth` | `window_frames` |
-| `time-stretch` | `patch_clip` + `set_project_length`（`playback_rate = 1 / factor`、`length_sec = input.duration_sec * factor`） | `factor`, `clip_id` |
+| `time-stretch` | `patch_clip` + `set_project_length`（`playback_rate = 1 / factor`、`length_sec = 当前长度 * factor`） | `factor`, `clip_id` |
+| `trim` | `patch_clip`（`source_start_sec` + `length_sec`）+ `set_project_length` | `source_start_sec`, `source_end_sec`, `clip_id` |
+| `fade` | `patch_clip`（`fade_in_sec` / `fade_out_sec` / `fade_*_shape` / `fade_*_dir`） | `in_sec`, `out_sec`, `in_shape`, `out_shape`, `in_dir`, `out_dir`, `clip_id` |
+| `gain` | `patch_clip`（`item_gain`，clip gain） | `db` 或 `gain`, `clip_id` |
 | `raw` | 任意 `hfs_edit` operation 对象 | 无 |
 
-音高曲线 step（`flatten-to-note` / `vibrato` / `pitch-shift` / `shift-to-note` / `smooth`）的公共参数：`start_sec`（默认 0）、`end_sec`（默认 `{{input.duration_sec}}`，即整个输入）、`track_id`（默认 `main`）、`include_unvoiced`（默认 true）。`time-stretch` 不接受这些公共参数，只有 `factor`（必填，0.1..10）与 `clip_id`（默认 `main_clip`）。需要完整字段时看 `hifs flow show <FLOW>` 的 `step_catalog`，不要背表。
+音高曲线 step（`flatten-to-note` / `vibrato` / `pitch-shift` / `shift-to-note` / `smooth`）的公共参数：`start_sec`（默认 0）、`end_sec`（默认**当前工程长度**——最后一个 `set_project_length` 的请求值；没有改过长度时就是 `{{input.duration_sec}}`）、`track_id`（默认 `main`）、`include_unvoiced`（默认 true）。`time-stretch` / `trim` / `fade` / `gain` 不接受这些公共参数，各自参数见 `step_catalog`。需要完整字段时看 `hifs flow show <FLOW>` 的 `step_catalog`，不要背表。
 
-当前 step 词汇只覆盖音高曲线（`transform_curve`）与 `time-stretch`；裁剪、淡入淡出、增益、倒放、循环、去静音等常见操作仍写 `raw`（字段真值用 `hifs describe --operation <KIND>`）：
+当前 step 词汇覆盖音高曲线（`transform_curve`）、`time-stretch`、`trim`、`fade` 与 `gain`；倒放、循环、去静音等其余常见操作仍写 `raw`（字段真值用 `hifs describe --operation <KIND>`）：
 
 ```text illustrative
-# 保留源文件 1.0–3.0 秒，并让工程/导出跟着变短
-raw {"kind":"patch_clip","clip_id":"main_clip","patch":{"source_start_sec":1.0,"length_sec":2.0}}
-raw {"kind":"set_project_length","seconds":2.0}
+# 倒放
+raw {"kind":"patch_clip","clip_id":"main_clip","patch":{"reversed":true}}
 
-# 两端各 50 ms 淡入淡出
-raw {"kind":"patch_clip","clip_id":"main_clip","patch":{"fade_in_sec":0.05,"fade_out_sec":0.05}}
+# 循环（配合 time-stretch / trim 控制长度）
+raw {"kind":"patch_clip","clip_id":"main_clip","patch":{"loop_enabled":true}}
 
-# 整段降低约 3 dB（线性增益 0.7079）
-raw {"kind":"patch_clip","clip_id":"main_clip","patch":{"gain":0.7079}}
+# 去静音（detector 参数见 hifs describe --operation remove_clip_silence）
+raw {"kind":"remove_clip_silence","clip_ids":["main_clip"],"options":{"threshold_db":-40.0,"min_silence_ms":300.0}}
+
+# 静音 / 独奏
+raw {"kind":"patch_clip","clip_id":"main_clip","patch":{"muted":true}}
+raw {"kind":"patch_track","track_id":"main","patch":{"solo":true}}
 ```
 
 `output start_sec` / `end_sec` 只裁导出窗口，不是裁剪；`output quality` 是对象字面量（`quality={"channel_mode":"mono","bit_depth":"i16"}`），没有顶层 `channels` 字段。
@@ -115,7 +121,7 @@ hifs flow new my-flow.hifs --from vibrato --set depth=0.3
 
 ## 4. 变速与输出时长
 
-`time-stretch` 把 flow 自动导入的 `main_clip` 拉长（或缩短）并把工程长度设成同一值：`playback_rate = 1 / factor`、`length_sec = input.duration_sec * factor`。它必须在音高曲线 step 之前，否则曲线窗口会超出已有的音高数据。
+`time-stretch` 把 flow 自动导入的 `main_clip` 拉长（或缩短）并把工程长度设成同一值：`playback_rate = 1 / factor`、`length_sec = 当前长度 * factor`。它必须在音高曲线 step 之前，否则曲线窗口会超出已有的音高数据。
 
 ```text illustrative
 var out_sec = input.duration_sec * 2
@@ -132,7 +138,44 @@ output end_sec=$out_sec peak_guard_dbfs=-1
 - 先改时长、再变换曲线。若曲线窗口超出已有音高数据，`--check` 报 `curve_value_out_of_range`，`details` 带 `range_sec` / `project_length_sec`，并给出“先 time-stretch（或 set_project_length）再变换”的 remedy。
 - 没有 `time-stretch` 时也可以写 `raw`：`patch_clip` 的 `playback_rate` / `length_sec` 加 `set_project_length`，两个 `length_sec` / `seconds` 都写 `"{{vars.out_sec}}"`。
 
-## 5. `vars`：只写必要的变量
+## 5. 裁剪、淡入淡出与增益
+
+`trim` 按**媒体文件秒**裁剪 `main_clip`，并把工程长度与导出窗口一起设成裁剪后的时长：
+
+```text illustrative
+# 保留源文件 0.5–1.5 秒
+step trim source_start_sec=0.5 source_end_sec=1.5
+
+# 参数可以来自变量（源文件秒）
+var cut_from = input.duration_sec * 0.25
+var cut_to = input.duration_sec * 0.75
+step trim source_start_sec=$cut_from source_end_sec=$cut_to
+```
+
+- `source_start_sec`（默认 0）与 `source_end_sec`（默认 `input.duration_sec`）都是**源文件秒**；`length_sec = (source_end_sec − source_start_sec) / playback_rate`，且 `source_end_sec` 必须大于 `source_start_sec`。
+- 未写 `output.end_sec` 时，导出窗口跟着 `trim` 设的 `set_project_length` 走。
+- 可与 `time-stretch` 任意顺序组合：`time-stretch` 把当前长度乘 `factor` 并把 `playback_rate` 除以 `factor`；`trim` 按当前 `playback_rate` 换算长度。例：`step time-stretch factor=2` 之后 `step trim source_start_sec=0 source_end_sec=1` 得到 `1 / 0.5 = 2` 秒。
+
+`fade` 设 `main_clip` 的淡入淡出（`patch_clip` 的 fade 字段）：
+
+```text illustrative
+step fade in_sec=0.05 out_sec=0.05
+step fade in_sec=0.1 out_sec=0.2 in_shape=3 out_shape=3
+```
+
+- `in_sec` / `out_sec` 默认 0；`in_shape` / `out_shape`（0 = 线性，1..6 预设，小数可透传）；`in_dir` / `out_dir`（-1..1）。不写 shape / dir 时不改该字段。
+
+`gain` 设 `main_clip` 的 clip gain（`patch_clip.item_gain`）：
+
+```text illustrative
+step gain db=-3
+step gain gain=0.7079
+```
+
+- `db` 是分贝（负值衰减）；`gain` 是线性倍数（1 = 不变，0 = 静音）。两个参数二选一。
+- `db` 用 `pow(10, db / 20)` 换算，可来自 `$var`；`gain` 原样写入 `item_gain`。
+
+## 6. `vars`：只写必要的变量
 
 flow 的 `var` 指令沿用现有 vars 表达式求值器（`input.duration_sec` 等），不增加新运算符：
 
@@ -160,7 +203,7 @@ flow 的 `var` 指令沿用现有 vars 表达式求值器（`input.duration_sec`
 - 名字只允许 `[A-Za-z_][A-Za-z0-9_]*`，同一 flow 内必须唯一。
 - `hifs flow run --check` 的每个 job 给出 `resolved_vars`（与 `hifs batch` 的 `jobs[].resolved_vars` 同形）。
 
-## 6. 常用公式
+## 7. 常用公式
 
 | 目的 | 可直接复制的表达式 | 说明 |
 | --- | --- | --- |
@@ -170,7 +213,7 @@ flow 的 `var` 指令沿用现有 vars 表达式求值器（`input.duration_sec`
 | 按淡入淡出生成 start/end | `start = min(vars.fade_sec, input.duration_sec * 0.20)`；`end = max(vars.start, input.duration_sec * 0.80)` | 先定义 `fade_sec`，再定义 `start` 和 `end` |
 | 保护短素材 | `min(vars.fade_sec, input.duration_sec * 0.20)` | 素材短于淡入淡出时自动缩短 |
 
-## 7. 多输入、目录与输出命名
+## 8. 多输入、目录与输出命名
 
 `hifs flow run` 同时接受单文件、重复 `--input` 与 `--input-dir`；N 个输入在同一个进程里成为 N 个 job，共享模型会话与渲染缓存。顺序始终按输入顺序 / 目录相对路径排序。
 
@@ -190,7 +233,7 @@ hifs flow run [FLOW] --input FILE... [--input-dir DIR [--recursive]] (--output F
 hifs flow run my-flow.hifs --input-dir D:/in --output-dir D:/work/flatten-out --recursive --jobs 4 --name "{stem}_c4.{ext}" --check
 ```
 
-## 8. 包装脚本
+## 9. 包装脚本
 
 需要自定义时才写 `.hifs` 或 `--step`；常见处理直接用内置 flow。
 
@@ -223,7 +266,7 @@ output="${2:-${input%.*}_C4.wav}"
 hifs flow run flatten-to-note --input "$input" --output "$output" --set target_midi=62
 ```
 
-## 9. 常见故障
+## 10. 常见故障
 
 | 现象 | 处理 |
 | --- | --- |
@@ -238,13 +281,15 @@ hifs flow run flatten-to-note --input "$input" --output "$output" --set target_m
 | `output` 时间字段引用错 | `flow_output_var_unknown`（未知变量，看 `details.available`）或 `flow_output_value_invalid`（不是完整引用）；改成 `$name` 或字面量 |
 | `--check` 报 `flow_export_truncated` | 默认导出窗口盖不住内容：加 `set_project_length`，或写 `output end_sec=$<长度>` |
 | `--check` 报 `curve_value_out_of_range` | 曲线窗口超出已有音高数据：把 `time-stretch` / `set_project_length` 移到曲线 step 之前，或缩小 `end_sec` |
+| `trim` 报 `flow_step_argument` | `source_end_sec` 必须大于 `source_start_sec`；看 `details.source_start_sec` / `details.source_end_sec` |
+| `gain` 报 `flow_step_argument` | `db` 与 `gain` 二选一：给 `db=-3`（分贝）或 `gain=0.7079`（线性倍数） |
 | `raw` 报 `flow_syntax` 且消息带 `quote $name` | `raw` 是 JSON：变量引用要放进字符串，写 `"length_sec":"$out_sec"` |
 | `--check` 的 `incomplete` | 读 `result.preflight.action` 与 `unverified_steps`；这不是失败，按清单执行后核对 |
 | 输出削波 | 读 `jobs[].outputs[].clipped` 与 `.peak`；可设 `output.peak_guard_dbfs`（-60.0..=0.0），回执在 `jobs[].outputs[].peak_guard` |
 | 表达式失败 | 看 `details.reason` 的 `batch_var_*` 与 `details.field` 的 JSON Pointer；`details.remedies` 给可执行修复 |
 | PATH 没刷新 | 重开终端；脚本可用 `where hifs`（Windows）或 `command -v hifs`（bash）先检查 |
 
-## 10. 语法与错误参考
+## 11. 语法与错误参考
 
 `hifs-headless-batch/1` 的每个 job 可以带可选 `vars` 数组；flow 的 `var` 与 `param` 编译成同一形状：
 
@@ -255,11 +300,11 @@ expr := literal | var | '(' expr ')' | ('-' | '!') expr
       | expr ('&&' | '||') expr
       | fn '(' expr (',' expr)* ')'
 var  := input.<field> | job.id | job.index | workspace | vars.<name>
-fn   := min | max | clamp | abs | floor | ceil | round | if
+fn   := min | max | clamp | abs | floor | ceil | round | pow | if
 ```
 
 - `input.*` 可取 `path`、`duration_sec`、`sample_rate`、`channels`、`stem`；`job.*` 可取 `id`、`index`。
-- `min` / `max` 至少 1 个数字；`clamp(x, lo, hi)` 要求 `lo <= hi`；`if(cond, a, b)` 的 `cond` 必须是布尔。
+- `min` / `max` 至少 1 个数字；`clamp(x, lo, hi)` 要求 `lo <= hi`；`if(cond, a, b)` 的 `cond` 必须是布尔；`pow(x, y)` 是 x 的 y 次方。
 - 所有算术用 f64，结果必须是有限值；除零、`NaN`、无穷、类型不匹配都是求值错误，不做隐式字符串转数字。
 - `round(x)` 采用 Rust `f64::round` 语义（半值远离零），不接受第二参数。
 - 不支持数组、对象、索引、成员访问、变量赋值、循环、函数定义或任何宿主访问。
