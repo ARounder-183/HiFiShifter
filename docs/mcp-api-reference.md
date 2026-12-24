@@ -544,7 +544,7 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `topic` | string | 是 | `start`、`project-edit`、`midi`、`beat-transcription`、`audition-delivery`、`voicebank`、`voicebank-production`、`computer-use`、`headless` |
+| `topic` | string | 是 | `agent`、`start`、`project-edit`、`midi`、`beat-transcription`、`audition-delivery`、`voicebank`、`voicebank-production`、`computer-use`、`headless`、`cli`、`scripting`（完整清单见 `details.available_topics` / `guide_topics`） |
 | `format` | string | 否 | 只支持 `markdown`（也接受 `md`），默认 markdown |
 
 返回：`ok`、`topic`、`title`、`format: "markdown"`、`guide_version`、`guide_root`、`resource_uri`（`hifishifter://guide/<topic>`）、`markdown`、`script_note`。未知 topic 返回 `INVALID_ARGUMENT`（`details.available_topics`）。指南与脚本随 App 安装包分发；相对脚本路径以 `guide_root` 为根。

@@ -165,7 +165,7 @@ def check_flow(flow_id: str, path: Path, catalogs: dict[str, dict[str, str]]) ->
                 fail(f"{path.name}:{number}: duplicate var {name}")
             for referenced in re.findall(r"\$([A-Za-z_][A-Za-z0-9_]*)", expr):
                 if referenced not in available:
-                    fail(f"{path.name}:{number}: var {name} references unknown [object Set]")
+                    fail(f"{path.name}:{number}: var {name} references unknown ${referenced}")
             variables.append(name)
             available.add(name)
         elif directive == "step":
@@ -187,7 +187,7 @@ def check_flow(flow_id: str, path: Path, catalogs: dict[str, dict[str, str]]) ->
                 _, value = token.split("=", 1)
                 for referenced in re.findall(r"\$([A-Za-z_][A-Za-z0-9_]*)", value):
                     if referenced not in available:
-                        fail(f"{path.name}:{number}: step references unknown [object Set]")
+                        fail(f"{path.name}:{number}: step references unknown ${referenced}")
         elif directive == "raw":
             try:
                 operation = json.loads(rest)

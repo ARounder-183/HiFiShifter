@@ -12,6 +12,11 @@ pub const RESOURCE_REFERENCE_MCP: &str = "hifishifter://reference/mcp";
 pub const RESOURCE_REFERENCE_API: &str = "hifishifter://reference/mcp-api";
 pub const GUIDE_RESOURCE_PREFIX: &str = "hifishifter://guide/";
 
+/// Comma-separated topic list for MCP tool descriptions (rmcp `#[tool]`
+/// requires a string literal). Asserted against `guide_topics()` by the
+/// registry test below.
+pub const GUIDE_TOPICS_CSV: &str = "agent, start, project-edit, midi, beat-transcription, audition-delivery, voicebank, voicebank-production, computer-use, headless, cli, scripting";
+
 pub struct GuideDoc {
     pub topic: &'static str,
     pub title: &'static str,
@@ -267,6 +272,7 @@ mod tests {
         let topics = guide_topics();
         assert!(topics.contains(&"computer-use"));
         assert_eq!(topics.len(), GUIDES.len());
+        assert_eq!(GUIDE_TOPICS_CSV, topics.join(", "));
         for topic in &topics {
             let document = guide_document(topic).expect("registry topic must resolve");
             assert_eq!(document.topic, *topic);
@@ -299,7 +305,7 @@ mod tests {
         assert!(document.title.contains("flows"));
         assert!(document.markdown.contains("hifs flow list"));
         assert!(document.markdown.contains("hifs-flow/1"));
-        assert!(document.markdown.contains("## 4. `vars`"));
+        assert!(document.markdown.contains("## 6. `vars`"));
         assert!(document.markdown.contains("batch_var_syntax"));
     }
     #[test]

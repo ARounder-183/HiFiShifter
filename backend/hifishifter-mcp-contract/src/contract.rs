@@ -1913,7 +1913,7 @@ pub struct VoicebankReviewRequest {
     pub offset: Option<usize>,
 }
 
-/// Request for the read-only `hfs_validate` tool (26th shared tool).
+/// Request for the read-only `hfs_validate` tool (27th shared tool).
 ///
 /// Validates the active project (or an explicit path) without mutating anything.
 /// `path` is omitted for the current active project; App and headless both
@@ -2069,7 +2069,7 @@ pub struct ContextRequest {}
 #[serde(deny_unknown_fields)]
 pub struct GuideRequest {
     /// One of: agent, start, project-edit, midi, beat-transcription, audition-delivery,
-    /// voicebank, voicebank-production, computer-use, headless, cli.
+    /// voicebank, voicebank-production, computer-use, headless, cli, scripting.
     pub topic: String,
     /// Optional output format; only "markdown" (the default) is supported.
     #[serde(default)]

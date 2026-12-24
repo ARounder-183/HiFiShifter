@@ -7169,7 +7169,7 @@
           ]
         },
         "topic": {
-          "description": "One of: agent, start, project-edit, midi, beat-transcription, audition-delivery,\nvoicebank, voicebank-production, computer-use, headless, cli.",
+          "description": "One of: agent, start, project-edit, midi, beat-transcription, audition-delivery,\nvoicebank, voicebank-production, computer-use, headless, cli, scripting.",
           "type": "string"
         }
       },
@@ -9232,7 +9232,7 @@
     "hfs_validate": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
-      "description": "Request for the read-only `hfs_validate` tool (26th shared tool).\n\nValidates the active project (or an explicit path) without mutating anything.\n`path` is omitted for the current active project; App and headless both\nresolve it through their own read authorization.",
+      "description": "Request for the read-only `hfs_validate` tool (27th shared tool).\n\nValidates the active project (or an explicit path) without mutating anything.\n`path` is omitted for the current active project; App and headless both\nresolve it through their own read authorization.",
       "properties": {
         "check_hashes": {
           "default": null,
