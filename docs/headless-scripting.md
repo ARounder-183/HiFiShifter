@@ -92,6 +92,9 @@ raw {"kind":"set_project_length","seconds":2.0}
 
 # 两端各 50 ms 淡入淡出
 raw {"kind":"patch_clip","clip_id":"main_clip","patch":{"fade_in_sec":0.05,"fade_out_sec":0.05}}
+
+# 整段降低约 3 dB（线性增益 0.7079）
+raw {"kind":"patch_clip","clip_id":"main_clip","patch":{"gain":0.7079}}
 ```
 
 `output start_sec` / `end_sec` 只裁导出窗口，不是裁剪；`output quality` 是对象字面量（`quality={"channel_mode":"mono","bit_depth":"i16"}`），没有顶层 `channels` 字段。
