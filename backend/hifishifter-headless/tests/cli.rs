@@ -4434,6 +4434,40 @@ fn flow_run_default_text_reports_jobs_and_summary() {
 }
 
 #[test]
+fn flow_run_check_and_run_agree_on_end_sec() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let flow = fx.write(
+        "double-stretch.hifs",
+        "var out_sec = input.duration_sec * 2\nstep time-stretch factor=2\noutput end_sec=$out_sec\n",
+    );
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    let checked = check.json();
+    let plan_end = checked["result"]["jobs"][0]["steps"][2]["plan"]["end_sec"]
+        .as_f64()
+        .unwrap();
+
+    let run = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+    ]);
+    assert_eq!(run.status, 0, "{}", run.stdout);
+    let probe = fx.run(&["probe", &fx.s("out.wav")]).json();
+    let duration = probe["result"]["duration_sec"].as_f64().unwrap();
+    assert!(
+        (duration - plan_end).abs() <= 1.0 / 44_100.0 + 1e-9,
+        "check plan end_sec {plan_end} vs probe duration {duration}"
+    );
+}
+
+#[test]
 fn flow_curve_window_past_analyzed_audio_is_actionable() {
     let fx = Fx::new();
     write_sine_wav(&fx.p("in.wav"), 1.0);
