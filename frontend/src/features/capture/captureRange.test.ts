@@ -192,6 +192,34 @@ test("没有捕获 / 采样率非法时没有额外长度", () => {
     expect(captureScrollExtentSec(status({ sampleRate: 0 }))).toBe(0);
 });
 
+test("捕获带起点留在工程内容域：0 秒或 7.25 秒都不含 UI 播放头 offset", () => {
+    // VEGAS 现场曾报 `ui_offset=16822` @ 48 kHz = 0.350458 s。捕获状态现在逐值
+    // 保留 Recorder 的工程帧，所以派生结果必须从 0 开始，而不是从 −0.35 秒开始。
+    const fromZero = deriveCaptureBands(
+        status({ runs: [{ startFrame: 0, endFrame: 48_000 }], positionFrame: 48_000 }),
+    );
+    expect(fromZero?.bands[0].startSec).toBe(0);
+
+    // 7.25 s = 348000 帧 @ 48 kHz，任意历史 offset 都不参与派生。
+    const fromSeven = deriveCaptureBands(
+        status({ runs: [{ startFrame: 348_000, endFrame: 396_000 }], positionFrame: 396_000 }),
+    );
+    expect(fromSeven?.bands[0]).toEqual({ startSec: 7.25, endSec: 8.25 });
+});
+
+test("损坏的负帧被夹到 0，不生成负 UI 坐标", () => {
+    const derived = deriveCaptureBands(
+        status({
+            runs: [{ startFrame: -16_822, endFrame: 48_000 }],
+            positionFrame: -16_822,
+            startFrame: -16_822,
+            endFrame: 48_000,
+        }),
+    );
+    expect(derived?.bands).toEqual([{ startSec: 0, endSec: 1 }]);
+    expect(derived?.positionSec).toBe(0);
+});
+
 test("采样率不可用时返回 null（不猜一个率去画）", () => {
     expect(
         deriveCaptureBands(

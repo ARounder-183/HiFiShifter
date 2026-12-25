@@ -1,10 +1,11 @@
 /**
  * 捕获中的工程秒区间 —— 时间轴与参数编辑器**共用的唯一来源**。
  *
- * 【域】这里的所有帧号/秒数都是**宿主光标域**：后端在 `capture_status` 里已经把
- * 喂入域（磁带记账）减掉了 UI 播放头修正量（VEGAS 渲染缓存造成的领先量），与
- * `visualPlayheadBus` 的视觉播放头是同一把尺子。前端**不要**再减一次，否则带子会
- * 整体左偏。
+ * 【域】这里的所有帧号/秒数都是**工程内容帧域**：与最终 Clip 的 `start_sec`、
+ * `length_sec` 同源。后端 `capture_status` 不再用 UI 播放头修正量改写它们
+ * （VEGAS 的 `ui_playhead_offset` 只属于 `visualPlayheadBus` 的实时播放头）。前端
+ * **不要**再减任何 offset；`visualPlayheadSec` 只允许延长最后一段的右缘，绝不参与
+ * 带子起点。
  *
  * 【为什么它必须与"某一层组件"解耦】捕获范围在插件里是**主工作面**（参数编辑器）
  * 也要看到的信息，而两个面板可能不在同一时刻可见（并列标签页）。把这段换算藏在
@@ -20,6 +21,7 @@ import { useSyncExternalStore } from "react";
 
 import { frameToSec, type CaptureStatus } from "./captureApi";
 import { POLL_MS, getCaptureSnapshot, subscribeCapture } from "./captureStore";
+import { frontendLog } from "../../services/frontendLog";
 
 export { subscribeCapture };
 
@@ -53,6 +55,16 @@ export interface CaptureBands {
 export const MAX_LEAD_SEC = Math.max(0.3, (2.5 * POLL_MS) / 1000);
 
 /**
+ * 损坏载荷的防御：工程内容帧不可能是负数。夹到 0 只是最后一道显示安全网，
+ * 不承担任何坐标修正 —— 正确性来自后端不再做第二次 offset 减法。
+ */
+function sanitizeProjectFrame(frame: number): number {
+    if (Number.isFinite(frame) && frame >= 0) return frame;
+    frontendLog("warn", "[capture] invalid project-domain frame clamped to 0", { frame });
+    return 0;
+}
+
+/**
  * 从一次状态快照里取出捕获区间列表。
  *
  * 【为什么 `positionSec` 只延长**最后一段**】后端报的 `endFrame` 是"已封口段的右端"，
@@ -77,14 +89,14 @@ export function deriveCaptureBands(
 
     const bands: CaptureBand[] = [];
     for (const run of source) {
-        const startSec = frameToSec(run.startFrame, rate);
-        const endSec = frameToSec(run.endFrame, rate);
+        const startSec = frameToSec(sanitizeProjectFrame(run.startFrame), rate);
+        const endSec = frameToSec(sanitizeProjectFrame(run.endFrame), rate);
         if (!(endSec > startSec)) continue;
         bands.push({ startSec, endSec });
     }
     bands.sort((a, b) => a.startSec - b.startSec);
 
-    const positionSec = frameToSec(capture.positionFrame, rate);
+    const positionSec = frameToSec(sanitizeProjectFrame(capture.positionFrame), rate);
     const blockFrames =
         typeof capture.blockFrames === "number" && capture.blockFrames > 0
             ? capture.blockFrames

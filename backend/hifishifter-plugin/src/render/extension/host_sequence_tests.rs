@@ -707,8 +707,8 @@ fn a_stop_measures_the_host_render_lead_and_the_next_rise_uses_it() {
         "UI 播放头修正量必须等于实测渲染领先量"
     );
 
-    // 捕获状态里的几何是**展示值**：red 捕获带与参数编辑器标尺都用它，必须和
-    // 播放头同域。磁带记账仍是喂入域 —— 这里只核对发布出来的 JSON，不碰存储。
+    // 捕获状态里的几何留在**工程内容帧域**：它与最终 Clip 同源，不能借播放头
+    // 的 UI 修正量。实时播放头仍按 `lead` 修正（见上面的 view 断言）。
     let status = crate::capture::commands::handle(&owner, "capture_status", &serde_json::json!({}))
         .expect("capture_status");
     let published = &status["capture"];
@@ -719,24 +719,24 @@ fn a_stop_measures_the_host_render_lead_and_the_next_rise_uses_it() {
         .expect("armed capture must expose a span");
     assert_eq!(
         published["positionFrame"].as_i64(),
-        Some(stored.position_frame - lead),
-        "捕获当前位置必须平移到宿主光标域"
+        Some(stored.position_frame),
+        "捕获当前位置必须保持工程内容帧"
     );
     assert_eq!(
         published["startFrame"].as_i64(),
-        Some(stored.start_frame - lead),
-        "捕获带起点必须平移到宿主光标域"
+        Some(stored.start_frame),
+        "捕获带起点必须保持工程内容帧"
     );
     for (index, run) in stored.runs.iter().enumerate() {
         assert_eq!(
             published["runs"][index]["startFrame"].as_i64(),
-            Some(run.start - lead),
-            "第 {index} 段捕获带起点必须平移到宿主光标域"
+            Some(run.start),
+            "第 {index} 段捕获带起点必须保持工程内容帧"
         );
         assert_eq!(
             published["runs"][index]["endFrame"].as_i64(),
-            Some(run.end - lead),
-            "第 {index} 段捕获带终点必须平移到宿主光标域"
+            Some(run.end),
+            "第 {index} 段捕获带终点必须保持工程内容帧"
         );
     }
 

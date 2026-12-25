@@ -8,7 +8,7 @@
  * 联系。因此**两个入口都必须有**，且必须给出同一组选项（同一个构建器）。
  */
 import { configureStore } from "@reduxjs/toolkit";
-import { act } from "react";
+import { act, createRef, type RefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Provider } from "react-redux";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -41,7 +41,7 @@ afterEach(() => {
 });
 
 /** 文案用恒等 `t`：断言直接对着 i18n 键，不依赖当前语言。 */
-function renderRuler(): void {
+function renderRuler(captureBandsRef?: RefObject<HTMLDivElement | null>): void {
     const store = configureStore({
         reducer: { session: sessionReducer, keybindings: keybindingsReducer },
     });
@@ -55,6 +55,7 @@ function renderRuler(): void {
                         pxPerSec={100}
                         playheadSec={0}
                         onMouseDown={() => undefined}
+                        captureBandsRef={captureBandsRef}
                         timeContext={{ bpm: 120, beatsPerBar: 4, grid: "1/4", tempoMap: null }}
                         primaryUnit="barBeats"
                         secondaryUnit="clock"
@@ -78,6 +79,28 @@ function openRulerMenu(): HTMLElement {
     expect(menu).toBeTruthy();
     return menu as HTMLElement;
 }
+
+test("捕获带容器是 TimeRuler 内部裁剪层，层级在刻度内容与播放头之下", () => {
+    const captureBandsRef = createRef<HTMLDivElement>();
+    renderRuler(captureBandsRef);
+    const ruler = host.querySelector<HTMLElement>("[data-hs-time-ruler]");
+    const bands = ruler?.querySelector<HTMLElement>("[data-time-ruler-capture-bands]");
+    const content = ruler?.querySelector<HTMLElement>("[data-time-ruler-content]");
+    expect(ruler).toBeTruthy();
+    expect(bands).toBeTruthy();
+    expect(bands, "捕获带必须在标尺内部，不能是外部的绝对定位兄弟").toBe(
+        ruler?.querySelector("[data-time-ruler-capture-bands]"),
+    );
+    expect(captureBandsRef.current).toBe(bands);
+    expect(bands?.getAttribute("data-capture-bands")).not.toBeNull();
+    expect(bands?.getAttribute("aria-hidden")).toBe("true");
+    expect(bands?.className).toContain("pointer-events-none");
+    expect(bands?.style.zIndex).toBe("1");
+    expect(content?.style.zIndex).toBe("2");
+    expect(Number(bands?.style.zIndex)).toBeLessThan(Number(content?.style.zIndex));
+    expect(ruler?.className).toContain("overflow-hidden");
+    expect(ruler?.className).toContain("isolate");
+});
 
 test("标尺菜单同时给出速度映射与时间显示两组", () => {
     renderRuler();

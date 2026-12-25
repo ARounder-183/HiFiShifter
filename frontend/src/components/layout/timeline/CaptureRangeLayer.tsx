@@ -28,6 +28,7 @@ import { readVisualPlayheadSec } from "../../../features/capture/visualPlayheadB
 import { useDevicePixelRatio } from "../../../hooks/useDevicePixelRatio";
 import { verticalHairlineGeometry } from "../../../utils/devicePixelLine";
 import { CLIP_BODY_PADDING_Y } from "./constants";
+import { captureBandGeometry } from "../pianoRoll/kernel/scene/captureBandGeometry";
 
 /** 单行高度里留给带子的竖直内缩（与 clip 主体同一内缩，视觉上对齐）。 */
 const BAND_INSET_Y = CLIP_BODY_PADDING_Y;
@@ -65,8 +66,23 @@ export const CaptureRangeLayer: React.FC<{
 
     const captureActive = capture !== null;
     const bands = capture?.bands ?? [];
-    const lastIndex = bands.length - 1;
-    const lastBand = lastIndex >= 0 ? bands[lastIndex] : null;
+    // 【几何只算一次】时间轴的带子在**内容坐标**里，所以视口是从 0 开始的整个
+    // 内容宽。与参数编辑器标尺共用同一个纯函数：裁剪、DPR 吸附、最小宽度都不会分叉。
+    const visible = bands
+        .map((band) => ({
+            band,
+            rect: captureBandGeometry({
+                startSec: band.startSec,
+                endSec: band.endSec,
+                pxPerSec,
+                scrollLeftPx: 0,
+                viewportWidthPx: contentWidth,
+                dpr,
+            }),
+        }))
+        .filter((entry) => entry.rect.visible);
+    const lastIndex = visible.length - 1;
+    const lastBand = lastIndex >= 0 ? visible[lastIndex].band : null;
     const lastBandRef = React.useRef<HTMLDivElement | null>(null);
     const headRef = React.useRef<HTMLDivElement | null>(null);
 
@@ -95,15 +111,24 @@ export const CaptureRangeLayer: React.FC<{
                 // 空洞，等于撒谎。
                 const endSec =
                     visual > lastEndSec && visual <= lastEndSec + leadSec ? visual : lastEndSec;
-                const left = Math.round(lastStartSec * pxPerSec * dpr) / dpr;
-                const right = Math.round(endSec * pxPerSec * dpr) / dpr;
-                lastBandRef.current.style.width = `${Math.max(1 / dpr, right - left)}px`;
+                const rect = captureBandGeometry({
+                    startSec: lastStartSec,
+                    endSec,
+                    pxPerSec,
+                    scrollLeftPx: 0,
+                    viewportWidthPx: contentWidth,
+                    dpr,
+                });
+                if (rect.visible) {
+                    lastBandRef.current.style.left = `${rect.left}px`;
+                    lastBandRef.current.style.width = `${rect.width}px`;
+                }
             }
             frame = requestAnimationFrame(tick);
         };
         frame = requestAnimationFrame(tick);
         return () => cancelAnimationFrame(frame);
-    }, [captureActive, pxPerSec, dpr, lastStartSec, lastEndSec, leadSec]);
+    }, [captureActive, pxPerSec, dpr, lastStartSec, lastEndSec, leadSec, contentWidth]);
 
     if (!captureActive) return null;
     if (!(pxPerSec > 0)) return null;
@@ -113,13 +138,7 @@ export const CaptureRangeLayer: React.FC<{
     const top = rowIndex * safeRowHeight + BAND_INSET_Y;
     const height = Math.max(2, safeRowHeight - BAND_INSET_Y * 2);
 
-    // 实心带的两端都要落在**设备像素边界**上：只对齐起点、宽度仍是小数时，右缘会跨在
-    // 两个物理像素之间被抗锯齿（与 `keyboardInstances` 里"白键铺满轴宽"同一条纪律）。
-    const geometry = bands.map((band) => {
-        const left = Math.round(band.startSec * pxPerSec * dpr) / dpr;
-        const right = Math.round(band.endSec * pxPerSec * dpr) / dpr;
-        return { left, width: Math.max(1 / dpr, right - left), right };
-    });
+    // 实心带的两端都走捕获带共享几何，已按设备像素吸附并裁到内容宽。
 
     // 当前位置线：位置吸附 + 整数物理像素宽，成对做才恒为整数物理像素。
     const head = verticalHairlineGeometry(capture.positionSec * pxPerSec, HEAD_PHYSICAL_PX, dpr);
@@ -132,20 +151,20 @@ export const CaptureRangeLayer: React.FC<{
         >
             {/* 已捕获区间：逐段实心带。它表达"这一段已经有素材了"。
                 圆角在分数 dpr 下会多出两条抗锯齿边缘，而它是进度指示不是按钮 —— 直角。 */}
-            {geometry.map((band, index) => (
+            {visible.map(({ rect }, index) => (
                 <div
                     key={index}
                     ref={index === lastIndex ? lastBandRef : undefined}
                     data-capture-range-band
                     style={{
                         position: "absolute",
-                        left: band.left,
+                        left: rect.left,
                         top,
                         // 【最后一段的宽度只由 rAF 写】React 在每次轮询后重渲染时会把
                         // inline `width` 写回**新快照**的右缘（≈ 旧值 + 0.2 s），而 rAF
                         // 刚刚把它拉到了 +0.3 s —— 于是每 200 ms **后退 0.1 s 再重新长**。
                         // 用户看到的"一顿一顿"里有一半是这道锯齿，不是 5 Hz 的台阶。
-                        ...(index === lastIndex ? {} : { width: band.width }),
+                        ...(index === lastIndex ? {} : { width: rect.width }),
                         height,
                         background: "var(--qt-danger-border)",
                         opacity: 0.45,

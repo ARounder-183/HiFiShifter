@@ -21,7 +21,7 @@ export interface CaptureRecording {
     spares: number;
 }
 
-/** 一段已经录到的工程区间（帧）。 */
+/** 一段已经录到的工程内容区间（帧，与最终 Clip 同域；不是 UI 光标帧）。 */
 export interface CaptureRun {
     startFrame: number;
     endFrame: number;
@@ -29,7 +29,7 @@ export interface CaptureRun {
 
 /** 录制中正在长出来的工程区间（时间轴据此画实时录制带）。 */
 export interface CaptureCapture {
-    /** 已覆盖区间的**并集**（首段起点 .. 末段终点）。 */
+    /** 已覆盖区间的**并集**（工程内容帧；首段起点 .. 末段终点）。 */
     startFrame: number;
     endFrame: number;
     positionFrame: number;
