@@ -1875,7 +1875,7 @@ impl WindowsPort {
             return;
         };
         let script = wide(
-            "window.hfsFocus && typeof window.hfsFocus.restore === 'function' ? window.hfsFocus.restore() : (function () { var a = document.getElementById('hs-app-focus-anchor'); if (a) { a.focus({ preventScroll: true }); return true; } return false; })()",
+            "window.hfsFocus && typeof window.hfsFocus.restore === 'function' ? window.hfsFocus.restore() : (function () { var attempts = 40; function attempt() { if (window.hfsFocus && typeof window.hfsFocus.restore === 'function') { window.hfsFocus.restore(); return true; } var anchor = document.getElementById('hs-app-focus-anchor'); if (anchor) { anchor.focus({ preventScroll: true }); return true; } return false; } if (attempt()) { return true; } var timer = setInterval(function () { attempts -= 1; if (attempt() || attempts <= 0) { clearInterval(timer); } }, 50); return true; })()",
         );
         let handler = ExecuteScriptCompletedHandler::create(Box::new(|result, _| {
             if let Err(error) = result {
