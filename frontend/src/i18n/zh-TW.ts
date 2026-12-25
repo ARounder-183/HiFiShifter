@@ -2372,7 +2372,7 @@ export const zhTW = {
         "這個宿主給了外掛播放位置，但沒有把音訊送到外掛的輸入總線 —— 請把外掛放在你要處理的軌道上，並確認宿主把那條軌道的音訊路由進了本外掛。",
     capture_unsupported_precision:
         "這個宿主以 64 位元浮點精度處理本外掛，外掛目前讀不了這種樣本，因此保持靜音。請把宿主的處理精度切換為 32 位元浮點。",
-    capture_recording_elapsed: "{seconds}秒",
+    capture_recording_elapsed: "已捕獲 {elapsed}",
     capture_field_takes: "錄音數",
     capture_option_monitor: "錄製時監聽輸入",
     capture_option_monitor_hint: "你會聽到正在錄的內容。關掉則錄製期間靜音。",

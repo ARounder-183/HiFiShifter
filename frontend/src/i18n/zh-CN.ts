@@ -2368,7 +2368,7 @@ export const zhCN = {
         "这个宿主给了插件播放位置，但没有把音频送到插件的输入总线 —— 请把插件放在你要处理的轨道上，并确认宿主把那条轨道的音频路由进了本插件。",
     capture_unsupported_precision:
         "这个宿主以 64 位浮点精度处理本插件，插件目前读不了这种样本，因此保持静音。请把宿主的处理精度切换为 32 位浮点。",
-    capture_recording_elapsed: "{seconds}s",
+    capture_recording_elapsed: "已捕获 {elapsed}",
     capture_field_takes: "录音数",
     capture_option_monitor: "录制时监听输入",
     capture_option_monitor_hint: "你能听到正在录的内容。关掉则录制期间静音。",

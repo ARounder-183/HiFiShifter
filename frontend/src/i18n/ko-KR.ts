@@ -2429,7 +2429,7 @@ export const koKR = {
         "이 호스트는 재생 위치는 주지만 입력 버스로 오디오를 보내지 않습니다 — 처리할 트랙에 플러그인을 두고, 그 트랙의 오디오가 플러그인으로 라우팅되는지 확인하세요.",
     capture_unsupported_precision:
         "이 호스트는 플러그인을 64비트 정밀도로 처리합니다. 플러그인이 그 샘플을 읽을 수 없어 무음으로 남습니다. 호스트의 처리 정밀도를 32비트 부동소수점으로 바꾸세요.",
-    capture_recording_elapsed: "{seconds}초",
+    capture_recording_elapsed: "캡처됨 {elapsed}",
     capture_field_takes: "테이크 수",
     capture_option_monitor: "녹음 중 입력 모니터",
     capture_option_monitor_hint: "녹음 중인 소리가 들립니다. 끄면 녹음 중에는 무음이 됩니다.",

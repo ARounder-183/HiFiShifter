@@ -2458,7 +2458,7 @@ export const jaJP = {
         "このホストは再生位置は渡しますが、入力バスに音声を送っていません — 処理したいトラックにプラグインを挿し、そのトラックの音声がプラグインにルーティングされているか確認してください。",
     capture_unsupported_precision:
         "このホストはプラグインを 64 ビット精度で処理しています。プラグインはそのサンプルを読めないため無音のままです。ホストの処理精度を 32 ビット浮動小数点に切り替えてください。",
-    capture_recording_elapsed: "{seconds}秒",
+    capture_recording_elapsed: "キャプチャ済み {elapsed}",
     capture_field_takes: "テイク数",
     capture_option_monitor: "録音中に入力をモニター",
     capture_option_monitor_hint: "録音中の音が聞こえます。オフにすると録音中は無音になります。",

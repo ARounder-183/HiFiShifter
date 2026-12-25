@@ -2451,7 +2451,7 @@ export const enUS = {
         "This host gives the plug-in a playhead but no audio on its input bus — put the plug-in on the track whose audio you want, and check that the host routes that track into it.",
     capture_unsupported_precision:
         "This host processes the plug-in at 64-bit sample precision, which the plug-in cannot read yet, so it stays silent. Switch the host's processing precision to 32-bit float.",
-    capture_recording_elapsed: "{seconds}s",
+    capture_recording_elapsed: "Captured {elapsed}",
     capture_field_takes: "Takes",
     plugin_apply_analyzing: "Analysing pitch...",
     plugin_apply_analyzing_hint:

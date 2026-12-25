@@ -298,19 +298,27 @@ test("ARA 宿主里如实说明不需要捕获", async () => {
 });
 
 /** 捕获中必须有一个"在动"的读数：没有它，用户无法判断插件到底有没有在收音频。 */
-test("捕获中显示已捕获时长，并按 1800s 预留固定宽度", async () => {
+test("捕获中显示固定的 mm:ss.t 读数，内联网格真正居中且没有隐藏测量节点", async () => {
     invokeMock.mockResolvedValue(recording());
     await render();
-    expect(text()).toContain("1.0");
+    expect(text()).toContain("00:01.0");
     const elapsed = container.querySelector<HTMLElement>("[data-testid='capture-elapsed']");
-    expect(elapsed).toBeTruthy();
-    expect(elapsed?.querySelector("[data-reserve-text]")?.getAttribute("data-reserve-text")).toBe(
-        "1800.0s",
-    );
+    expect(elapsed, "计时器必须存在").toBeTruthy();
+    expect(elapsed?.getAttribute("role")).toBe("timer");
+    expect(elapsed?.getAttribute("aria-live")).toBe("off");
+    expect(elapsed?.textContent).toBe("00:01.0");
+    expect(elapsed?.style.display).toBe("inline-grid");
+    expect(elapsed?.style.placeItems).toBe("center");
+    expect(elapsed?.style.justifyContent).toBe("center");
+    expect(elapsed?.style.textAlign).toBe("center");
+    expect(elapsed?.style.fontVariantNumeric).toBe("tabular-nums");
+    expect(elapsed?.style.minWidth).toBe("calc(7ch + 16px)");
+    expect(elapsed?.querySelector("[data-reserve-text]"), "不得再为旧槽位留隐藏探针").toBeNull();
+    expect(elapsed?.getAttribute("data-capture-elapsed-tone")).toBe("accent");
     expect(iconButton(enUS.capture_stop), "捕获中键的语义是停止").toBeTruthy();
 });
 
-test("捕获到 100s 时 reserveText 与槽位结构不变", async () => {
+test("捕获到 100s 时读数为 mm:ss.t，宽度槽不靠 reserveText 维持", async () => {
     invokeMock.mockResolvedValue(
         recording({
             recording: {
@@ -324,11 +332,26 @@ test("捕获到 100s 时 reserveText 与槽位结构不变", async () => {
         }),
     );
     await render();
-    expect(text()).toContain("100.0");
+    expect(text()).toContain("01:40.0");
     const elapsed = container.querySelector<HTMLElement>("[data-testid='capture-elapsed']");
-    expect(elapsed?.querySelector("[data-reserve-text]")?.getAttribute("data-reserve-text")).toBe(
-        "1800.0s",
-    );
+    expect(elapsed?.textContent).toBe("01:40.0");
+    expect(elapsed?.style.width).toBe("");
+    expect(elapsed?.querySelector("[data-reserve-text]")).toBeNull();
+});
+
+test("普通录制读数不用 warning 色", async () => {
+    invokeMock.mockResolvedValue(recording());
+    await render();
+    const elapsed = container.querySelector<HTMLElement>("[data-testid='capture-elapsed']");
+    expect(elapsed?.getAttribute("data-capture-elapsed-tone")).toBe("accent");
+    expect(elapsed?.style.background).not.toContain("amber");
+});
+
+test("只有 limitWarning 才把计时器切到 danger", async () => {
+    invokeMock.mockResolvedValue(recording({ limitWarning: true }));
+    await render();
+    const elapsed = container.querySelector<HTMLElement>("[data-testid='capture-elapsed']");
+    expect(elapsed?.getAttribute("data-capture-elapsed-tone")).toBe("danger");
 });
 
 test("捕获中给出取消的退路", async () => {
