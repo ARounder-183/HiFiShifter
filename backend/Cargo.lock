@@ -2465,6 +2465,8 @@ version = "0.2.0-beta"
 dependencies = [
  "log",
  "serde_json",
+ "tempfile",
+ "windows",
 ]
 
 [[package]]

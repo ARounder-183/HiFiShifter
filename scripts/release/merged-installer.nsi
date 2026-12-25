@@ -1,4 +1,4 @@
-﻿; HiFiShifter merged installer (NSIS): standalone App + VST3/ARA plugins + shared model library.
+; HiFiShifter merged installer (NSIS): standalone App + VST3/ARA plugins + shared model library.
 ;
 ; [Why a hand-written script instead of Tauri's NSIS template or installerHooks]
 ;
@@ -454,6 +454,8 @@ Var HfsPathDir
 Var HfsPathMode
 ; Plugin resource directory (recorded at install time, deleted against it at uninstall): the
 ; new layout keeps it in %ProgramData%, sharing the root with the shared model library.
+; This variable is the **single runtime expansion** of ${HFS_CLAP_RES_DIR}; SetOutPath,
+; File and WriteRegStr must all consume exactly this value, never the context-dependent macro.
 !ifndef HFS_APP_ONLY
 Var HfsClapResDir
 !endif
@@ -1821,12 +1823,18 @@ Section "$(HFS_COMPONENT_CLAP)"
   ; directory. Otherwise both copies coexist and "sibling first" keeps reading the old one —
   ; the new frontend would never take effect.
   RMDir /r "$HfsClapDir\${CLAP_RESOURCES}"
+  ; [Expand the context-dependent macro exactly once] ${HFS_CLAP_RES_DIR} contains
+  ; ${APPDATA}; its value changes when SetShellVarContext switches from all to current.
+  ; Expanding it again in WriteRegStr wrote a Roaming path that did not exist, while File
+  ; had installed to ProgramData. Store the value in $HfsClapResDir under the install
+  ; context first, then use that variable for SetOutPath, File and the registry entry.
   SetShellVarContext ${HFS_CLAP_RES_CONTEXT}
-  SetOutPath "${HFS_CLAP_RES_DIR}"
+  StrCpy $HfsClapResDir "${HFS_CLAP_RES_DIR}"
+  SetOutPath "$HfsClapResDir"
   File /r "${CLAP_RES_DIR}\*.*"
   SetShellVarContext current
   WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "ClapDir" "$HfsClapDir"
-  WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "ClapResDir" "${HFS_CLAP_RES_DIR}"
+  WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "ClapResDir" "$HfsClapResDir"
 SectionEnd
 SectionGroupEnd
 !endif

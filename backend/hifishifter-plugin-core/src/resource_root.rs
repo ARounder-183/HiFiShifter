@@ -4,6 +4,11 @@
 //! （同级 `HiFiShifter-resources`）。Windows 安装器版是**例外**：CLAP 公共插件目录
 //! 只放 `.clap` 一个文件，资源改放全机共享目录（`%PROGRAMDATA%\HiFiShifter\plugin-resources`），
 //! 见 `shared_plugin_resources`。模型目录统一再交给 `model_store`，本模块只回答路径。
+//!
+//! 【资源根要判完整根，不是前端目录】`resources_dir()` 返回的是 `<root>`，前端入口在
+//! `<root>/frontend/plugin.html`；`crate::has_frontend_entry(dir)` 接受的却是前端目录
+//! （`dir.join("plugin.html")`）。此前把前者传给后者，候选永远无效，安装版 CLAP 只能
+//! 落到不存在的 sibling —— 这就是 `plugin frontend assets missing` 的根因。
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -35,6 +40,9 @@ impl ResourceLayout {
 
 static LAYOUT: OnceLock<ResourceLayout> = OnceLock::new();
 static MODULE_PATH: OnceLock<PathBuf> = OnceLock::new();
+/// 只缓存**成功**解析的资源根：失败不写入，测试宿主 / 用户补装资源后同一进程还能重试。
+static FRONTEND_ROOT: OnceLock<PathBuf> = OnceLock::new();
+static MODELS_ROOT: OnceLock<PathBuf> = OnceLock::new();
 
 /// 登记本模块的资源布局；重复登记不同值返回错误，避免两个格式在同一进程里互相覆盖。
 pub fn set_layout(layout: ResourceLayout) -> Result<(), String> {
@@ -82,10 +90,13 @@ pub fn editor_override(path: &Path) -> Result<PathBuf, String> {
 
 /// `HIFISHIFTER_PLUGIN_EDITOR_ASSETS` 覆盖优先于模块布局。
 pub fn frontend_dir() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os("HIFISHIFTER_PLUGIN_EDITOR_ASSETS") {
+    if let Some(path) =
+        std::env::var_os("HIFISHIFTER_PLUGIN_EDITOR_ASSETS").filter(|value| !value.is_empty())
+    {
         return editor_override(Path::new(&path));
     }
-    let folder = resources_dir()?.join("frontend");
+    let root = resources_dir()?;
+    let folder = root.join("frontend");
     if !crate::has_frontend_entry(&folder) {
         return Err(format!(
             "plugin frontend assets missing: {}",
@@ -97,7 +108,16 @@ pub fn frontend_dir() -> Result<PathBuf, String> {
 
 /// 模型清单目录（包内只带 `models.json`，权重由共享模型库提供）。
 pub fn models_dir() -> Result<PathBuf, String> {
-    Ok(resources_dir()?.join("models"))
+    if let Some(root) = MODELS_ROOT.get() {
+        return Ok(root.join("models"));
+    }
+    let module = MODULE_PATH
+        .get()
+        .ok_or_else(|| "module path is not registered".to_string())?;
+    let candidates = resource_candidates(module, layout());
+    let root = resolve_models_root(&candidates)?;
+    let _ = MODELS_ROOT.set(root.clone());
+    Ok(root.join("models"))
 }
 
 /// 由模块路径与布局解析资源根；不触碰进程级状态。
@@ -134,17 +154,40 @@ fn shared_plugin_resources_at(programdata: &Path) -> PathBuf {
     programdata.join(crate::CLASS_NAME).join("plugin-resources")
 }
 
+/// 系统 Known Folder → `ProgramData`。不读环境变量：被精简的环境块（测试宿主、
+/// 服务进程）里 `PROGRAMDATA` 可以缺失或为空，而 Known Folder 仍是真的。
+#[cfg(windows)]
+fn programdata_from_known_folder() -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::{SHGetFolderPathW, CSIDL_COMMON_APPDATA};
+    let mut buffer = [0u16; 260];
+    // SAFETY: SHGetFolderPathW 只向这个栈数组写入至多 MAX_PATH 个 UTF-16 单元。
+    let result =
+        unsafe { SHGetFolderPathW(None, CSIDL_COMMON_APPDATA as i32, None, 0, &mut buffer) };
+    if result.is_err() {
+        return None;
+    }
+    let len = buffer.iter().position(|&unit| unit == 0)?;
+    if len == 0 {
+        return None;
+    }
+    let path = PathBuf::from(String::from_utf16_lossy(&buffer[..len]));
+    path.is_absolute().then_some(path)
+}
+
+#[cfg(windows)]
+fn non_empty_env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
 #[cfg(windows)]
 fn shared_programdata_root() -> PathBuf {
-    // PROGRAMDATA 在正常 Windows 上一定存在，但极简环境（测试宿主 /  stripped env）
-    // 可能没有环境块。内核的 shared_data_dirs() 对同一场景有 SystemDrive 兜底；插件
-    // 必须与之逐字一致，否则安装到共享目录的 CLAP 会在这种环境下找不到 frontend/
-    // 而给宿主一片空白窗口。
-    std::env::var_os("PROGRAMDATA")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("SystemDrive").map(|drive| PathBuf::from(drive).join("ProgramData"))
-        })
+    // Known Folder 优先；只有 API 不可用时才退回环境。`SystemDrive` 也可能是空串，
+    // 同样按缺失处理 —— 绝不能让空路径拼成相对目录。
+    programdata_from_known_folder()
+        .or_else(|| non_empty_env_path("PROGRAMDATA").filter(|path| path.is_absolute()))
+        .or_else(|| non_empty_env_path("SystemDrive").map(|drive| drive.join("ProgramData")))
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
 }
 
@@ -153,31 +196,155 @@ fn shared_plugin_resources() -> Option<PathBuf> {
     Some(shared_plugin_resources_at(&shared_programdata_root()))
 }
 
-/// 当前进程登记后的资源根。
+/// 一个资源根候选。`source` 只用于错误/诊断文本，不参与能力判断。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResourceCandidate {
+    /// 候选资源根（`frontend/` 与 `models/` 的父目录）。
+    pub root: PathBuf,
+    /// 候选来源（仅用于诊断）。
+    pub source: &'static str,
+}
+
+/// 候选顺序：先本地自包含根，再 Windows 全机共享根。
+///
+/// 纯函数（`shared` 由调用方给）便于临时目录测试；真实入口只调用
+/// `resource_candidates()`，它从系统 Known Folder 取得 shared。
+fn resource_candidates_with_shared(
+    module_path: &Path,
+    layout: ResourceLayout,
+    shared: Option<PathBuf>,
+) -> Vec<ResourceCandidate> {
+    let mut candidates = Vec::new();
+    if let Ok(root) = resources_dir_for(module_path, layout) {
+        candidates.push(ResourceCandidate {
+            root,
+            source: match layout {
+                ResourceLayout::BundleContents => "bundle Contents/Resources",
+                ResourceLayout::Sibling => "module-relative resources",
+            },
+        });
+    }
+    if layout == ResourceLayout::Sibling {
+        if let Some(root) = shared {
+            candidates.push(ResourceCandidate {
+                root,
+                source: "machine-wide ProgramData",
+            });
+        }
+    }
+    candidates
+}
+
+/// 当前平台下这个模块的全部资源根候选。
+pub fn resource_candidates(module_path: &Path, layout: ResourceLayout) -> Vec<ResourceCandidate> {
+    #[cfg(windows)]
+    let shared = shared_plugin_resources();
+    #[cfg(not(windows))]
+    let shared = None;
+    resource_candidates_with_shared(module_path, layout, shared)
+}
+
+/// `crate::has_frontend_entry` 接受的是**前端目录**；资源根要再向下找一层。
+pub fn resource_root_has_frontend(root: &Path) -> bool {
+    crate::has_frontend_entry(&root.join("frontend"))
+}
+
+fn candidate_failure(root: &Path, entry_relative: &Path) -> Option<String> {
+    match std::fs::metadata(root) {
+        Ok(meta) if !meta.is_dir() => {
+            return Some(format!("{} is not a directory", root.display()))
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Some(format!("{} does not exist", root.display()));
+        }
+        Err(error) => return Some(format!("{}: {error}", root.display())),
+    }
+    let entry = root.join(entry_relative);
+    match std::fs::metadata(&entry) {
+        Ok(meta) if meta.is_file() => None,
+        Ok(_) => Some(format!("{} is not a file", entry.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Some(format!("{} is missing", entry.display()))
+        }
+        Err(error) => Some(format!("{}: {error}", entry.display())),
+    }
+}
+
+fn resolve_required_root(
+    candidates: &[ResourceCandidate],
+    kind: &str,
+    entry_relative: &Path,
+) -> Result<PathBuf, String> {
+    let mut failures = Vec::new();
+    for candidate in candidates {
+        match candidate_failure(&candidate.root, entry_relative) {
+            None => return Ok(candidate.root.clone()),
+            Some(reason) => failures.push(format!(
+                "{} [{}]: {reason}",
+                candidate.root.display(),
+                candidate.source
+            )),
+        }
+    }
+    let detail = if failures.is_empty() {
+        "no candidates were produced by the module layout".to_string()
+    } else {
+        failures.join("; ")
+    };
+    Err(format!(
+        "plugin {kind} assets missing: no usable resource root ({} candidate(s)): {detail}",
+        candidates.len()
+    ))
+}
+
+/// 从候选里选出带有 `frontend/plugin.html` 的第一个**完整资源根**。
+fn resolve_frontend_root(candidates: &[ResourceCandidate]) -> Result<PathBuf, String> {
+    resolve_required_root(
+        candidates,
+        "frontend",
+        &Path::new("frontend").join("plugin.html"),
+    )
+}
+
+/// 从候选里选出带有 `models/models.json` 的第一个**完整资源根**。
+///
+/// 与前端分开判断：允许前端在本地、模型清单在共享目录，或反之。缺少一种资源
+/// 不能把另一种也判死。
+fn resolve_models_root(candidates: &[ResourceCandidate]) -> Result<PathBuf, String> {
+    resolve_required_root(
+        candidates,
+        "models",
+        &Path::new("models").join("models.json"),
+    )
+}
+
+/// 当前进程登记后的资源根（前端入口所在的那个根）。
 ///
 /// 顺序：同级 `<stem>-resources`（bundle / 便携 / 手动拷贝）> Windows 全机共享目录。
 pub fn resources_dir() -> Result<PathBuf, String> {
+    if let Some(root) = FRONTEND_ROOT.get() {
+        return Ok(root.clone());
+    }
     let module = MODULE_PATH
         .get()
         .ok_or_else(|| "module path is not registered".to_string())?;
-    let sibling = resources_dir_for(module, layout())?;
-    if crate::has_frontend_entry(&sibling) {
-        return Ok(sibling);
-    }
-    #[cfg(windows)]
-    {
-        if let Some(shared) = shared_plugin_resources() {
-            if crate::has_frontend_entry(&shared) {
-                return Ok(shared);
-            }
-        }
-    }
-    Ok(sibling)
+    let candidates = resource_candidates(module, layout());
+    let root = resolve_frontend_root(&candidates)?;
+    let _ = FRONTEND_ROOT.set(root.clone());
+    Ok(root)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn touch(path: &Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, b"ok").unwrap();
+    }
 
     #[test]
     fn bundle_layout_resolves_contents_resources_frontend() {
@@ -230,8 +397,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn shared_programdata_root_falls_back_when_env_is_missing() {
-        // 不依赖真实环境：只锁定与 app_paths::shared_data_dirs() 相同的兜底顺序。
-        // 真机有 PROGRAMDATA 时走它；否则至少落在系统盘的 ProgramData，而不是空路径。
         let root = shared_programdata_root();
         assert!(root.is_absolute(), "{root:?}");
         assert!(
@@ -253,5 +418,81 @@ mod tests {
     #[test]
     fn relative_module_path_is_rejected() {
         assert!(set_module_path("relative/HiFiShifter.clap").is_err());
+    }
+
+    #[test]
+    fn resource_root_requires_frontend_entry_under_frontend_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("resources");
+        std::fs::create_dir_all(root.join("frontend")).unwrap();
+        assert!(!resource_root_has_frontend(&root));
+        touch(&root.join("frontend").join("plugin.html"));
+        assert!(resource_root_has_frontend(&root));
+    }
+
+    #[test]
+    fn an_incomplete_sibling_is_skipped_for_the_shared_frontend_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let module = temp.path().join("HiFiShifter.clap");
+        std::fs::write(&module, b"").unwrap();
+        let sibling = temp.path().join("HiFiShifter-resources");
+        std::fs::create_dir_all(sibling.join("frontend")).unwrap(); // 目录在，入口不在
+        let shared = temp.path().join("ProgramData/HiFiShifter/plugin-resources");
+        touch(&shared.join("frontend").join("plugin.html"));
+
+        let candidates =
+            resource_candidates_with_shared(&module, ResourceLayout::Sibling, Some(shared.clone()));
+        assert_eq!(candidates[0].root, sibling);
+        assert_eq!(candidates[1].root, shared);
+        assert_eq!(resolve_frontend_root(&candidates).unwrap(), shared);
+    }
+
+    #[test]
+    fn missing_frontend_lists_every_candidate_and_reason() {
+        let temp = tempfile::tempdir().unwrap();
+        let module = temp.path().join("HiFiShifter.clap");
+        std::fs::write(&module, b"").unwrap();
+        let sibling = temp.path().join("HiFiShifter-resources");
+        let shared = temp.path().join("ProgramData/HiFiShifter/plugin-resources");
+        std::fs::create_dir_all(&sibling).unwrap();
+
+        let candidates =
+            resource_candidates_with_shared(&module, ResourceLayout::Sibling, Some(shared.clone()));
+        let error = resolve_frontend_root(&candidates).unwrap_err();
+        assert!(error.contains("plugin frontend assets missing"), "{error}");
+        assert!(error.contains(&sibling.display().to_string()), "{error}");
+        assert!(error.contains(&shared.display().to_string()), "{error}");
+        assert!(error.contains("plugin.html"), "{error}");
+        assert!(error.contains("2 candidate(s)"), "{error}");
+    }
+
+    #[test]
+    fn frontend_and_models_are_resolved_independently() {
+        let temp = tempfile::tempdir().unwrap();
+        let module = temp.path().join("HiFiShifter.clap");
+        std::fs::write(&module, b"").unwrap();
+        let sibling = temp.path().join("HiFiShifter-resources");
+        touch(&sibling.join("frontend").join("plugin.html"));
+        let shared = temp.path().join("ProgramData/HiFiShifter/plugin-resources");
+        touch(&shared.join("models").join("models.json"));
+
+        let candidates =
+            resource_candidates_with_shared(&module, ResourceLayout::Sibling, Some(shared.clone()));
+        assert_eq!(resolve_frontend_root(&candidates).unwrap(), sibling);
+        assert_eq!(resolve_models_root(&candidates).unwrap(), shared);
+    }
+
+    #[test]
+    fn a_candidate_that_is_a_file_is_reported_as_not_a_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let not_a_dir = temp.path().join("resource-file");
+        std::fs::write(&not_a_dir, b"").unwrap();
+        let candidate = ResourceCandidate {
+            root: not_a_dir.clone(),
+            source: "test",
+        };
+        let error = resolve_frontend_root(&[candidate]).unwrap_err();
+        assert!(error.contains("not a directory"), "{error}");
+        assert!(error.contains(&not_a_dir.display().to_string()), "{error}");
     }
 }

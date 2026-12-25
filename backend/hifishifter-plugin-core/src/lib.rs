@@ -113,7 +113,11 @@ pub fn ensure_layout_v2_once() {
     });
 }
 
-/// 判断资源目录里是否带齐前端入口。用于打包自检，与平台无关。
+/// 判断一个**前端目录**里是否带齐入口（`<dir>/plugin.html`）。用于打包自检，与平台无关。
+///
+/// 【参数不是资源根】资源根要把 `frontend` 这一层加回来；资源根的判据是
+/// `resource_root::resource_root_has_frontend(root)`。此前 `resources_dir()` 直接把
+/// 资源根传进来，两个候选都恒假，Windows 安装版 CLAP 因此找不到共享资源。
 pub fn has_frontend_entry(dir: &Path) -> bool {
     dir.join("plugin.html").is_file()
 }

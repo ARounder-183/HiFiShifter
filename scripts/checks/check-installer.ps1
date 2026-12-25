@@ -1,4 +1,4 @@
-﻿# Installer closed-loop gate: install → inspect → uninstall → inspect.
+# Installer closed-loop gate: install → inspect → uninstall → inspect.
 #
 # [Why CI must run a real install] Almost none of the installer's failure modes raise an error: the
 # model bundle is missing a file (the runtime just reports "inference unavailable"), a copy of the
@@ -206,6 +206,26 @@ Assert-That 'license page embeds LICENSE verbatim as UTF-16 (not one character l
 # [Why an argument array instead of line continuations] PowerShell's continuation character is a
 # backtick; the more of them a script contains, the easier it is for an editor / formatter to eat
 # one space and turn it into "the command silently ends at end of line".
+# [Why statically pin the release-context CLAP resource path] HFS_TEST_MODE makes
+# HFS_CLAP_RES_CONTEXT "current", so the test install cannot reproduce the original defect:
+# ${HFS_CLAP_RES_DIR} expands to one path under SetShellVarContext all (actual File destination)
+# and to another after switching back to current (registry value). Pin the single-expansion
+# contract at the source level, in addition to checking the installed registry below.
+$nsiSource = [IO.File]::ReadAllText((Join-Path $root 'scripts\release\merged-installer.nsi'),
+    (New-Object Text.UTF8Encoding($false)))
+Assert-That 'NSIS expands the CLAP resource path once and uses the same value for files and ClapResDir' {
+    if ($nsiSource -notmatch '(?s)SetShellVarContext \$\{HFS_CLAP_RES_CONTEXT\}\s+StrCpy \$HfsClapResDir "\$\{HFS_CLAP_RES_DIR\}"\s+SetOutPath "\$HfsClapResDir"\s+File /r') {
+        throw 'CLAP resources are not installed from the single $HfsClapResDir runtime expansion'
+    }
+    if ($nsiSource -notmatch 'WriteRegStr \$\{HFS_ARP_ROOT\} "\$\{ARP_KEY\}" "ClapResDir" "\$HfsClapResDir"') {
+        throw 'ClapResDir is not written from $HfsClapResDir (context-dependent macro re-expanded?)'
+    }
+    if ($nsiSource -match 'WriteRegStr[^\r\n]+"ClapResDir"[^\r\n]+\$\{HFS_CLAP_RES_DIR\}') {
+        throw 'ClapResDir still re-expands context-dependent HFS_CLAP_RES_DIR'
+    }
+    'single runtime expansion unites SetOutPath, File and WriteRegStr'
+}
+
 $nsisArgs = @(
     '/INPUTCHARSET', 'UTF8', '/DHFS_TEST_MODE',
     "/DAPP_DIR=$(Join-Path $stage 'app')",
@@ -511,6 +531,13 @@ try {
         $clapManifest = Join-Path $clapResDir 'models\models.json'
         if (!(Test-Path $clapManifest)) { throw "CLAP model manifest missing: $clapManifest" }
         'frontend + manifest in shared dir'
+    }
+    Assert-That 'ClapResDir registry value equals the actual installed resource directory' {
+        $registered = Get-RegValue $arpKey 'ClapResDir'
+        if ($registered -ne $clapResDir) {
+            throw "ClapResDir points at '$registered' but resources were installed to '$clapResDir'"
+        }
+        'ClapResDir matches actual resource directory'
     }
     # If the installer really shipped other platforms' binaries, this catches it too (staging checked
     # before compile, installed location checked after).
