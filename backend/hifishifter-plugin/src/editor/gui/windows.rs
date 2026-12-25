@@ -21,9 +21,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoTaskMemPWSTR,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
-    WebMessageReceivedEventHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler,
 };
 use windows::core::{w, Interface, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -1575,8 +1575,9 @@ unsafe extern "system" fn window_proc(
                 let client = (*pointer).client.clone();
                 try_update(&client, |client| client.note_previous_focus(wparam.0));
             } else if message == WM_SETFOCUS {
-                // 宿主 Tab/onFocus 进入自有 HWND 后，使用标准 WebView2 接口进入 HTML 控件。
-                // MoveFocus 可能同步通知宿主；调用前不持任何借用。
+                // 宿主 Tab/onFocus 进入自有 HWND 后，由页面焦点管理器归还到上次编辑
+                // 表面或中性锚点；绝不 MoveFocus(NEXT) 选中第一个 tabbable（文件菜单）。
+                // ExecuteScript 可能同步通知宿主；调用前不持任何借用。
                 //
                 // 【为什么在这里清"宿主自己处理这个键"的记账】用户从别的窗口回到插件的
                 // 这一刻，是"我接下来想让插件处理这些键"最明确的一刻。那条记账来自一次
@@ -1859,11 +1860,31 @@ impl WindowsPort {
         }
     }
 
-    /// 宿主把焦点交给本窗口后，让 WebView2 把焦点放进 HTML 控件。
+    /// 宿主把焦点交给本窗口后，让页面自己的焦点管理器决定 DOM 焦点落点。
+    ///
+    /// 【为什么不再 MoveFocus(NEXT)】那是「Tab 到下一个控件」的语义，页面没有
+    /// activeElement 时会选中第一个 tabbable —— 应用菜单的「文件」按钮。紧接着的
+    /// Space 就会被它消费成打开菜单（VEGAS 现场）。这里只执行 restore：它优先
+    /// 还回上次真实编辑元素，其次活动编辑表面，最后是 AppChrome 的中性锚点。
     fn focus_page(&self) {
         let controller = self.controller.borrow().clone();
-        if let Some(controller) = controller {
-            let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT) };
+        let Some(controller) = controller else {
+            return;
+        };
+        let Ok(browser) = (unsafe { controller.CoreWebView2() }) else {
+            return;
+        };
+        let script = wide(
+            "window.hfsFocus && typeof window.hfsFocus.restore === 'function' ? window.hfsFocus.restore() : (function () { var a = document.getElementById('hs-app-focus-anchor'); if (a) { a.focus({ preventScroll: true }); return true; } return false; })()",
+        );
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(|result, _| {
+            if let Err(error) = result {
+                log::warn!("[gui] focus restore script failed: {error}");
+            }
+            Ok(())
+        }));
+        if let Err(error) = unsafe { browser.ExecuteScript(PCWSTR(script.as_ptr()), &handler) } {
+            log::warn!("[gui] focus restore script could not be started: {error}");
         }
     }
 
@@ -2034,12 +2055,9 @@ fn configure_browser(
             controller.SetIsVisible(true)?;
         }
     }
-    // 异步创建完成时仅延续宿主已交给本窗口的焦点，不能抢另一个 FX/应用的焦点。
-    if unsafe { GetFocus() } == hwnd {
-        unsafe {
-            controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT)?;
-        }
-    }
+    // 【异步创建完成时不能 MoveFocus(NEXT)】那会把焦点送给页面第一个 tabbable。
+    // 焦点若已属于本窗口，等导航完成后再调用 `focus_page()`（由页面焦点管理器
+    // 归还到编辑表面/中性锚点）；此刻页面尚未加载，ExecuteScript 还无从执行。
     let browser = unsafe { controller.CoreWebView2()? };
     // 真实文件拖入由 WebView2 原生 OLE 接收，再通过 AdditionalObjects/File.Path 交给宿主。
     if let Ok(external) = controller.cast::<ICoreWebView2Controller4>() {
@@ -2148,6 +2166,7 @@ fn configure_browser(
             &mut token,
         )?;
     }
+    let focus_port = port.clone();
     let weak = Rc::downgrade(state);
     unsafe {
         browser.add_NavigationCompleted(
@@ -2162,6 +2181,11 @@ fn configure_browser(
                     PAGE_REBUILDS.with(|count| count.set(0));
                     if let Some(state) = weak.upgrade() {
                         state.borrow_mut().on_page_ready();
+                    }
+                    // 页面已加载：若键盘焦点一开始就在本窗口，用它自己的焦点管理器
+                    // 把 DOM 焦点放到编辑表面/中性锚点，而不是页面第一个按钮。
+                    if GetFocus() == focus_port.hwnd.get() {
+                        focus_port.focus_page();
                     }
                 } else {
                     // 【为什么失败也要落一行】导航失败此前完全静默：界面停在上一帧，

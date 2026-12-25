@@ -214,6 +214,7 @@ import {
     getActiveSurface,
     type EditSurfaceId,
 } from "./features/uiFocus/focusSurface";
+import { installFocusManager } from "./features/uiFocus/focusManager";
 import {
     installWindowEventBridge,
     KEYBINDING_ACTION_EVENT,
@@ -3103,6 +3104,10 @@ function AppInner() {
     // 无法逃过解析（时间轴正是靠 preventDefault 自管焦点的）。
     useEffect(() => installWindowEventBridge(), []);
     useEffect(() => installTimelineViewportBridge(), []);
+    // `window.hfsFocus.restore()` 是 Windows WM_SETFOCUS 的页面侧入口（见
+    // editor/gui/windows.rs）；它只把焦点交给上次编辑表面或中性锚点，绝不再
+    // 用 MoveFocus(NEXT) 选中第一个「文件」菜单按钮。
+    useEffect(() => installFocusManager(), []);
     useEffect(
         () =>
             installFocusSurfaceTracking(() => {

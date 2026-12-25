@@ -144,6 +144,7 @@ import {
 } from "../../ui";
 import { copyTextToClipboard } from "../../utils/copyText";
 import { logFolderNotice } from "./logFolderNotice";
+import { installMenuKeyboardModeGuards } from "../../ui/menuKeyboardMode";
 // import type { VibratoParams } from "../editDialogs/EditDialogs"; // 已移除无效导入
 
 interface MenuBarProps {
@@ -428,6 +429,10 @@ export const MenuBar: React.FC<MenuBarProps> = ({
 
     /** 当前展开的菜单栏下拉。同一时刻只有一个 —— 见 `ui/AppMenuBarItem` 的说明。 */
     const [openMenu, setOpenMenu] = useState<string | null>(null);
+
+    // Alt 点按进入菜单键盘模式；焦点离开菜单或指针落下时自动退出。监听只在
+    // 一个 MenuBar 实例上安装（App 的菜单栏节点在桌面/移动间复用同一实例）。
+    useEffect(() => installMenuKeyboardModeGuards(), []);
 
     /** 「视图」里的两个停靠二级菜单（停靠状态的订阅收在 DockLayoutMenu 模块内部）。 */
     const dockLayoutItems = useDockLayoutMenuItems({ withCheck });
@@ -1655,6 +1660,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         <Flex
             role="navigation"
             aria-label={t("a11y_app_menu")}
+            data-hs-menu-bar=""
             align="center"
             /* 【为什么也换行】菜单栏此前是 flex-nowrap + overflow-x-auto，与主工具栏
                同一形态：窄窗口下出现横向滚动条，而 ui/Toolbar 已经把「滚动条吃高度、

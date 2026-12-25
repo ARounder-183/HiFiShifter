@@ -30,6 +30,11 @@ import {
     resetActiveSurfaceForTests,
     setActiveSurfaceExplicit,
 } from "../uiFocus/focusSurface";
+import {
+    enterMenuKeyboardMode,
+    isMenuKeyboardMode,
+    resetMenuKeyboardModeForTests,
+} from "../../ui/menuKeyboardMode";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -53,6 +58,7 @@ const mounted: Array<() => Promise<void>> = [];
 afterEach(async () => {
     fired.length = 0;
     resetActiveSurfaceForTests();
+    resetMenuKeyboardModeForTests();
     while (mounted.length) await mounted.pop()?.();
 });
 
@@ -597,6 +603,60 @@ test("无障碍语义树不是复合控件：焦点在内时方向键仍走全�
     press(layer, "ArrowLeft");
     press(layer, "ArrowDown");
     expect(fired).toEqual(["playback.seekLeft", "track.selectDown"]);
+});
+
+function buildMenuBar(): { bar: HTMLElement; trigger: HTMLButtonElement } {
+    const bar = document.createElement("div");
+    bar.setAttribute("data-hs-menu-bar", "");
+    const trigger = document.createElement("button");
+    trigger.setAttribute("data-hs-menu-trigger", "");
+    trigger.textContent = "File";
+    bar.append(trigger);
+    document.body.append(bar);
+    mounted.push(async () => {
+        bar.remove();
+    });
+    return { bar, trigger };
+}
+
+test("焦点在菜单触发器上、未进入菜单模式时，Space 仍归 playback.toggle", async () => {
+    await mount();
+    const { trigger } = buildMenuBar();
+    trigger.focus();
+    expect(isMenuKeyboardMode()).toBe(false);
+
+    const result = press(trigger, " ");
+    expect(fired).toEqual(["playback.toggle"]);
+    expect(result.defaultPrevented, "传输键在捕获阶段被消费，不能落到菜单按钮").toBe(true);
+});
+
+test("显式进入菜单模式后，Space 让给菜单、不再触发播放", async () => {
+    await mount();
+    const { trigger } = buildMenuBar();
+    expect(enterMenuKeyboardMode(), "Alt/显式进入应把焦点放到第一个菜单触发器").toBe(true);
+    expect(document.activeElement).toBe(trigger);
+
+    const result = press(trigger, " ");
+    expect(fired).toEqual([]);
+    expect(result.defaultPrevented).toBe(false);
+});
+
+test("菜单模式下 Escape 退出并把焦点交回中性锚点", async () => {
+    await mount();
+    const { trigger } = buildMenuBar();
+    const anchor = document.createElement("main");
+    anchor.id = "hs-app-focus-anchor";
+    anchor.tabIndex = -1;
+    document.body.append(anchor);
+    mounted.push(async () => {
+        anchor.remove();
+    });
+    enterMenuKeyboardMode();
+    expect(document.activeElement).toBe(trigger);
+
+    expect(press(trigger, "Escape").defaultPrevented).toBe(true);
+    expect(isMenuKeyboardMode()).toBe(false);
+    expect(document.activeElement).toBe(anchor);
 });
 
 test("常驻的无障碍 listbox 不会抢走 Space / Enter / Escape", async () => {
