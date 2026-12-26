@@ -68,11 +68,12 @@ impl ProjectMapSegment {
 /// 【为什么这是一个可切换的判据】锚点是本轮唯一改变声音位置的决定，而三种答案在产物上
 /// **完全同形**（都是"某段音频出现在错误的时间上"）：
 ///
-///   * `Auto`（默认）：首块宿主读数落在片段的工程窗口内 ⇒ 它就是播放头（VEGAS 的预卷
-///     从播放头开始喂）；否则退回片段起点（Render As 把 `projectTimeSamples` 留在上一次
-///     的播放头，那个值既不是起点也不是范围起点）。
+///   * `Auto`（默认）：**有证据才定锚**。首块宿主读数落在片段的工程窗口内 ⇒ 它就是
+///     播放头（VEGAS 的预卷从播放头开始喂）；内容探测判出位置 ⇒ `Content`；两者都
+///     没有 ⇒ **没有锚点**（输出直通）。**不再退回片段起点** —— 「渲染从片段起点开始」
+///     只是猜测，而预览可以从片段外起播、Render As 也可以从片段外开始。
 ///   * `Playhead`：强制播放头（现场对照：渲染也会"跟着播放头跑"）。
-///   * `Clip`：强制片段起点（= 第五轮行为，用来一键复现"预览起播读片段起点"）。
+///   * `Clip`：强制片段起点（现场 A/B 对照；不再是 Auto 的回退）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AnchorPolicy {
     #[default]
@@ -106,7 +107,7 @@ impl AnchorPolicy {
 pub enum AnchorSource {
     /// 宿主在喂入流首块报的位置落在片段的工程窗口里 ⇒ 它就是播放头。
     Playhead,
-    /// 退回片段起点（渲染 / 宿主读数在窗口之外 / 强制）。
+    /// **强制**片段起点（`HFS_CAPTURE_ANCHOR=clip` 的现场 A/B 对照；`Auto` 不再回退到它）。
     Clip,
     /// **内容判定**：把这一块与素材本身逐点比过，`project_zero` 就是实测的那个位置。
     ///
@@ -264,8 +265,9 @@ impl ProjectMapCell {
     ///   * Render As：它被留在**上一次的播放头**上，既不是片段起点，也不是渲染范围起点。
     ///
     /// 于是判据只能问一个可观测的问题：**它落在片段的工程窗口里吗**。落在里面 ⇒ 它是
-    /// 一个合法的播放头；落在外面 ⇒ 它显然不是"这一段内容现在的位置"，退回片段起点
-    /// （那是 Render As 唯一有证据的答案：渲染的范围起点通常正是片段起点）。
+    /// 一个合法的播放头；落在外面 ⇒ 没有位置证据 —— `Auto` 返回 `None`（输出直通），
+    /// 等下一块的内容判定。**不退回片段起点**：那是从未被验证的猜测（预览可以从片段
+    /// 外起播、Render As 也可以从片段外开始）。
     ///
     /// 读方撞上写方、或表为空时返回 `None` —— 调用方据此退回直通，而不是猜一个位置。
     pub fn anchor(&self, hint: i64, policy: AnchorPolicy) -> Option<FeedAnchor> {
@@ -392,9 +394,14 @@ pub struct AnchorOutcome {
     pub probe: Option<ProbeVerdict>,
 }
 
-/// 「位置规则」的锚点：宿主读数落在片段的工程窗口里 ⇒ 播放头，否则片段起点。
+/// 「位置规则」的锚点：宿主读数落在片段的工程窗口里 ⇒ 播放头，否则**没有锚点**。
 ///
-/// 这是第七轮的全部逻辑，现在只是**内容探测不可用时的回退**（见 `AnchorOutcome`）。
+/// 【为什么 Auto 不再退回片段起点】`earliest` 回答的是「渲染大概从片段起点开始」——
+/// 一个从未被验证的假设。VEGAS 的预览可以从片段外起播、Render As 也可以从片段外
+/// 开始：那时 `hint` 是合法的播放头但落在窗口外，旧判据把它判成噪声、再退回
+/// `earliest`，于是 0.683 s 的预卷被读成片段开头、整段渲染被平移。没有证据时唯一
+/// 诚实的答案是没有锚点（输出直通）—— 内容探测会在后面的块上继续试（`anchor_source
+/// == 0` 时每块都试），直到某一块对上素材。
 fn position_anchor(
     segments: &[ProjectMapSegment],
     hint: i64,
@@ -407,8 +414,8 @@ fn position_anchor(
         if frames <= 0 {
             continue;
         }
-        // 【工程上最早的一片】就是「渲染从片段起点开始」那一条。多 take 时它是唯一
-        // 确定的退路（不能按表里的顺序挑：那是写入顺序，不是工程顺序）。
+        // 【工程上最早的一片】是 `Clip` 强制策略的答案，也是内容探测的「片段起点」假设。
+        // 多 take 时它是唯一确定的答案（不能按表里的顺序挑：那是写入顺序，不是工程顺序）。
         if earliest.is_none_or(|current| {
             (segment.project_start, segment.take) < (current.project_zero, current.take)
         }) {
@@ -446,7 +453,9 @@ fn position_anchor(
                 source: AnchorSource::Playhead,
             })
         }),
-        AnchorPolicy::Playhead | AnchorPolicy::Auto => containing.or(earliest),
+        // 【没有证据不猜锚点】`Auto` 只接受 `containing`（宿主读数落在片段窗口内）。
+        // 落在窗口外 ⇒ 没有锚点（直通）；内容判定由 `anchor_probed` 另行给出。
+        AnchorPolicy::Playhead | AnchorPolicy::Auto => containing,
         // 【只接受内容判定】探测未决时宁可直接通，也不猜一个位置。
         AnchorPolicy::Content => None,
     }
@@ -509,25 +518,29 @@ mod tests {
         }
     }
 
-    /// **不变量：宿主读数落在片段之外时，工程位置跟着片段走。**
+    /// **不变量：宿主读数在片段窗口外、又没有内容证据 ⇒ Auto 没有锚点（直通）。**
     ///
     /// 【现场原形】片段起点 28.000 s（= 1 344 000 帧），宿主 `projectTimeSamples` 被
-    /// VEGAS 留在 893 720（18.62 s）。锚点必须答 1 344 000，而不是 893 720，也不是 0。
+    /// VEGAS 留在 893 720（18.62 s）。旧实现把「窗口外」当成「不是播放头」，再退回
+    /// 片段起点 —— 那是猜的：同样形状的现场（预览从片段外起播 / Render As 从片段外
+    /// 开始）里，这个猜测把 0.683 s 的预卷读成片段开头、把整段渲染平移。
+    /// 现在 Auto 不猜：没有锚点 → 直通。要强制对照时 `Clip` 仍给片段起点。
     #[test]
-    fn project_position_follows_the_clip_when_the_playhead_is_outside_it() {
+    fn a_playhead_outside_every_clip_gets_no_anchor_unless_clip_is_forced() {
         const RATE: i64 = 48_000;
         let cell = cell(&[segment(0, 1_581_056, 28 * RATE, 1)]);
-        let anchor = cell
-            .anchor(893_720, AnchorPolicy::Auto)
-            .expect("必须有锚点");
-        assert_eq!(anchor.source, AnchorSource::Clip);
-        assert_eq!(anchor.project(0), Some(28 * RATE));
-        assert_eq!(anchor.project(RATE), Some(29 * RATE));
-        // 宿主读数在窗口之外时只是一个无用的数：不参与换算。
-        assert_eq!(
-            cell.anchor(0, AnchorPolicy::Auto).map(|a| a.project(0)),
-            Some(Some(28 * RATE))
+        assert!(
+            cell.anchor(893_720, AnchorPolicy::Auto).is_none(),
+            "窗口外 + 没有内容证据 ⇒ 没有锚点"
         );
+        assert!(cell.anchor(0, AnchorPolicy::Auto).is_none());
+        // 现场 A/B 对照：Clip 策略仍然按片段起点建锚。
+        let clip = cell
+            .anchor(893_720, AnchorPolicy::Clip)
+            .expect("Clip 仍给片段起点");
+        assert_eq!(clip.source, AnchorSource::Clip);
+        assert_eq!(clip.project(0), Some(28 * RATE));
+        assert_eq!(clip.project(RATE), Some(29 * RATE));
     }
 
     /// **不变量：宿主读数是片段内的播放头时，锚点跟着播放头。**
@@ -593,7 +606,10 @@ mod tests {
         let anchor = cell.anchor(5_000, AnchorPolicy::Auto).expect("必须有锚点");
         assert!(anchor.project(960).is_none(), "片段末尾之外没有映射");
         assert!(anchor.project(-1).is_none(), "负的喂入帧没有意义");
-        let before = cell.anchor(-1, AnchorPolicy::Auto).expect("必须有锚点");
+        // 宿主读数在窗口外 ⇒ Auto 没有锚点（不再退回片段起点）。
+        assert!(cell.anchor(-1, AnchorPolicy::Auto).is_none());
+        // 显式 Clip 策略仍可强制片段起点。
+        let before = cell.anchor(-1, AnchorPolicy::Clip).expect("Clip 仍给片段起点");
         assert_eq!(before.source, AnchorSource::Clip);
         assert!(before.project(-1).is_none());
     }
@@ -612,8 +628,11 @@ mod tests {
         assert_eq!(first.take, 1);
         assert_eq!(first.project(0), Some(10_500));
 
-        let fallback = cell.anchor(0, AnchorPolicy::Auto).unwrap();
-        assert_eq!(fallback.take, 1, "读数落在两片之外时按工程顺序取最早的一片");
+        // 读数落在两片之外 ⇒ Auto 不猜（不再按工程顺序取最早的一片）。
+        assert!(cell.anchor(0, AnchorPolicy::Auto).is_none());
+        // 现场 A/B 对照：Clip 策略仍按工程顺序取最早的一片。
+        let fallback = cell.anchor(0, AnchorPolicy::Clip).unwrap();
+        assert_eq!(fallback.take, 1);
         assert_eq!(fallback.source, AnchorSource::Clip);
         assert_eq!(fallback.project(0), Some(10_000));
     }

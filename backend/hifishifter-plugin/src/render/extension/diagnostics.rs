@@ -272,6 +272,13 @@ impl ExtensionOwner {
                 "last_jump": self.streams[index].last_jump.load(Ordering::Acquire),
                 "rewinds": self.streams[index].clock_rewinds.load(Ordering::Acquire),
                 "passes": self.streams[index].pass.load(Ordering::Acquire),
+                // 锚点探测：这一条喂入流试了几次、最近一次的 frames_before。
+                "anchor_probe_attempts": self.streams[index]
+                    .anchor_probe_attempts
+                    .load(Ordering::Acquire),
+                "anchor_probe_frames_before": self.streams[index]
+                    .anchor_probe_frames_before
+                    .load(Ordering::Acquire),
             })
         };
         // 【位置记账的汇总读数】三条流加起来：位置由计数器推进的块数、宿主纠正的次数、

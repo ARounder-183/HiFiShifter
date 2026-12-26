@@ -118,8 +118,9 @@ impl PassReason {
 ///
 ///   * **我们还没算出来**（映射表为空 / 正在重建 / 内容对上了但表里没有那一片）——
 ///     那是缺陷，该报警；
-///   * **按设计就不该有**（这一块是数字静音，或只有 128 帧）—— 此时直通宿主原声是
-///     唯一正确的输出，连日志都不该是 WARN。
+///   * **按设计就不该有**（这一块是数字静音，或只有 128 帧，或内容探测还没定稿 ——
+///     `Auto` 不再拿「片段起点」当没有证据时的猜测）—— 此时直通宿主原声是唯一正确
+///     的输出，连日志都不该是 WARN。
 ///
 /// 混成一个 `Option::None`，现场就只能看见一串长得像老缺陷的 WARN：渲染开头 1~4 条
 /// `no project mapping`，而它们对应的正是「前 1088 帧是 −102 dBFS 的数字静音」。
@@ -135,18 +136,19 @@ pub(super) enum AnchorAbsence {
     Silent = 2,
     /// 这一块太短（折不出足够的包络格），同上。
     Short = 3,
-    /// 素材在这一段没有覆盖（洞），或整段比一块还短。
-    NoMaterial = 4,
-    /// 周期性素材：对上了不止一处，不猜。
-    Ambiguous = 5,
-    /// 这一块超了探测的乘加预算。
-    Busy = 6,
     /// 内容说得出位置，但映射表里没有那一片（表与素材不同代）。
     Unmapped = 7,
     /// 映射模式是 raw，而宿主还没给过 raw 起点。
     NoRaw = 8,
     /// 喂入帧已经越过这一片能覆盖的末尾（片尾之后的预取块）。
     PastEnd = 9,
+    /// **还在等证据**：内容探测未决（no-material / ambiguous / busy）。
+    ///
+    /// 【为什么与 Mapping 分开】Auto 不再把「宿主读数在片段外」当成「按片段起点」
+    /// 之后，渲染从片段之前开始的每一块都会落到这里：没有锚点 ⇒ 输出直通 ⇒ 下一块
+    /// 继续试。这是**按设计**的等待，不是「映射表没到」那种缺陷；WARN 会把两者打成
+    /// 同一个形状。具体是哪种未决由 `anchor probe:` 行给出（本枚举只回答「是不是在等」）。
+    Unconfirmed = 10,
 }
 
 impl AnchorAbsence {
@@ -159,12 +161,10 @@ impl AnchorAbsence {
             1 => Self::Mapping,
             2 => Self::Silent,
             3 => Self::Short,
-            4 => Self::NoMaterial,
-            5 => Self::Ambiguous,
-            6 => Self::Busy,
             7 => Self::Unmapped,
             8 => Self::NoRaw,
             9 => Self::PastEnd,
+            10 => Self::Unconfirmed,
             _ => Self::None,
         }
     }
@@ -175,12 +175,10 @@ impl AnchorAbsence {
             Self::Mapping => "mapping",
             Self::Silent => "silent",
             Self::Short => "short",
-            Self::NoMaterial => "no-material",
-            Self::Ambiguous => "ambiguous",
-            Self::Busy => "busy",
             Self::Unmapped => "unmapped",
             Self::NoRaw => "no-raw",
             Self::PastEnd => "past-end",
+            Self::Unconfirmed => "unconfirmed",
         }
     }
 
@@ -188,23 +186,27 @@ impl AnchorAbsence {
     ///
     /// 【为什么是映射而不是重新判一次】探测已经回答过「为什么没定稿」，这里再判一次
     /// 就多了一份会漂移的判据。两边共用同一个词表，`silent` 在日志里就只有一个含义。
+    ///
+    /// 【为什么其余三种合成 `Unconfirmed`】`Auto` 不再回退片段起点之后，`no-material`
+    /// / `ambiguous` / `busy` 都是同一件事：还在等证据（输出直通，下一块再试）。
+    /// 具体原因由 `anchor probe:` 行给出 —— 这里只回答「是不是按设计的等待」。
     pub(super) fn from_reason(reason: hifishifter_capture::anchor_probe::ProbeReason) -> Self {
         use hifishifter_capture::anchor_probe::ProbeReason;
         match reason {
             ProbeReason::Silent => Self::Silent,
             ProbeReason::Short => Self::Short,
-            ProbeReason::NoMaterial => Self::NoMaterial,
-            ProbeReason::Ambiguous => Self::Ambiguous,
-            ProbeReason::Busy => Self::Busy,
+            ProbeReason::NoMaterial | ProbeReason::Ambiguous | ProbeReason::Busy => {
+                Self::Unconfirmed
+            }
         }
     }
     /// 这个原因是否**按设计**（输出直通就是正确答案，不是故障）。
     ///
-    /// 【只有两个】静音与过短：两者都让「内容定位」无从下手，而两者的输出本来
-    /// 就是静音 —— 直通不会改变任何一个样本。其余原因都意味着**我们本该知道**
-    /// 这一块在哪却没有答案，那才是需要人看一眼的事。
+    /// 【三个】静音、过短、以及「还在等证据」（`Unconfirmed`）：前两个的输出本来就
+    /// 是静音；第三个是 `Auto` 不再猜片段起点之后的正常等待 —— 下一块内容对上素材
+    /// 时自然定稿。其余原因（映射表没到 / 表与素材不同代）才是需要人看一眼的事。
     pub(super) fn is_expected(self) -> bool {
-        matches!(self, Self::Silent | Self::Short)
+        matches!(self, Self::Silent | Self::Short | Self::Unconfirmed)
     }
 }
 #[derive(Default)]
@@ -389,6 +391,14 @@ pub(super) struct StreamGeometry {
     /// 一行 `silent` 与一行最终结论。按结论分桶，既不会把重复的刷屏，也不会把「为什么
     /// 没按内容判」吞掉。
     pub(super) anchor_probe_logged: AtomicU32,
+    /// 本喂入流里内容探测**一共跑了几次**（`feed_anchor` 每次真正求解时 +1）。
+    ///
+    /// 【为什么值得一个数】「锚点一直没定稿」时，第一件事是问「探测到底跑了没有」。
+    /// 只有 `anchor probe:` 日志行（按结论分桶、每种只打一次）回答不了这个；一个计数
+    /// 能。`feed begin ... attempts=1` 说明首块就试过；0 说明探测被策略 / 开关挡掉了。
+    pub(super) anchor_probe_attempts: AtomicU32,
+    /// 最近一次探测的 `frames_before`（喂入域起点）。用来核对 `offset` 的域。
+    pub(super) anchor_probe_frames_before: AtomicI64,
     /// 第一块的宿主 raw（只用于诊断；`NO_POSITION` = 未知）。
     pub(super) feed_first_raw: NoPosition,
     /// 这条喂入流是否已经完成 0.5 s 提级。

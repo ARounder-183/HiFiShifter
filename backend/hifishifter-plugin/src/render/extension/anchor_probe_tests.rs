@@ -76,7 +76,9 @@ fn project(owner: &ExtensionOwner, tape_frame: i64, hint: i64, block: &[f32]) ->
     let block = ProbeBlock {
         left: block,
         right: &[],
-        frames_before: 0,
+        // 【必须带上】`frames_before` 是这一块在喂入域里的起点（`TapeCursor` 的计数）。
+        // 内容判定的 `offset` 是「喂入域第 0 帧在工程哪里」= 实测位置 − frames_before。
+        frames_before: tape_frame,
     };
     owner.project_position_for_stream_probed(
         ProcessStream::Realtime,
@@ -264,12 +266,10 @@ fn every_absence_round_trips_and_only_the_expected_ones_are_quiet() {
         AnchorAbsence::Mapping,
         AnchorAbsence::Silent,
         AnchorAbsence::Short,
-        AnchorAbsence::NoMaterial,
-        AnchorAbsence::Ambiguous,
-        AnchorAbsence::Busy,
         AnchorAbsence::Unmapped,
         AnchorAbsence::NoRaw,
         AnchorAbsence::PastEnd,
+        AnchorAbsence::Unconfirmed,
     ];
     for absence in all {
         assert_eq!(
@@ -278,10 +278,90 @@ fn every_absence_round_trips_and_only_the_expected_ones_are_quiet() {
             "{} 的编码必须能还原",
             absence.as_str()
         );
-        let expected = matches!(absence, AnchorAbsence::Silent | AnchorAbsence::Short);
+        let expected = matches!(
+            absence,
+            AnchorAbsence::Silent | AnchorAbsence::Short | AnchorAbsence::Unconfirmed
+        );
         assert_eq!(absence.is_expected(), expected, "{}", absence.as_str());
     }
     let names: Vec<&str> = all.iter().map(|absence| absence.as_str()).collect();
     let unique: std::collections::BTreeSet<&str> = names.iter().copied().collect();
     assert_eq!(unique.len(), names.len(), "每个原因都必须有自己的名字");
+}
+
+/// **本轮的主用例：预览从片段之前起播 —— 没有锚点（直通），不再读片段开头。**
+///
+/// 【现场原形】13:01:14.649：`hint=0`，片段在 16.000 s，宿主预卷 32 768 帧（0.683 s）。
+/// 旧实现把「窗口外」当成「不是播放头」→ 退回片段起点 → 预卷读成片段 16.000 s 开头，
+/// `kPlaying` 升起回传输域后才恢复。内容对不上素材（`no-material`）时没有别的证据：
+/// 唯一诚实的答案是**没有锚点** → 直通，下一块继续试。
+#[test]
+fn a_preview_from_before_the_item_gets_no_anchor() {
+    let (owner, _samples) = fixture();
+    // 非静音、但与素材对不上的一段内容（现场预卷里的宿主原声）。
+    let block = noise(BLOCK, 101);
+    assert_eq!(project(&owner, 0, 0, &block), NO_POSITION);
+    assert_eq!(anchor_source(&owner), None, "没有证据 ⇒ 不定稿");
+    assert_eq!(absence(&owner), AnchorAbsence::Unconfirmed);
+    // 诊断：这一条喂入流真的试过内容探测（不是被策略 / 开关挡掉了）。
+    assert_eq!(
+        owner.streams[ProcessStream::Realtime.index()]
+            .anchor_probe_attempts
+            .load(Ordering::Acquire),
+        1
+    );
+    assert!(
+        absence(&owner).is_expected(),
+        "等证据是按设计（输出直通），不是「映射表没到」那种缺陷"
+    );
+}
+
+/// **序列级：重放 13:01 的现场（hint 0，32 768 帧预卷）—— 没有任何一块拿到映射。**
+#[test]
+fn a_preview_from_before_the_item_never_maps_its_pre_roll() {
+    let (owner, _samples) = fixture();
+    let mut tape_frame = 0_i64;
+    // 现场：`feed end blocks=9 frames=9040` + 23 728 帧 = 32 768 帧（0.683 s）。
+    while tape_frame < 32_768 {
+        let block = noise(BLOCK, 200 + tape_frame as u64);
+        assert_eq!(
+            project(&owner, tape_frame, 0, &block),
+            NO_POSITION,
+            "预卷的第 {tape_frame} 帧不得有工程位置（旧实现在这里读片段开头）"
+        );
+        tape_frame += BLOCK as i64;
+    }
+    assert_eq!(anchor_source(&owner), None, "整条预卷流都不得定稿");
+}
+
+/// **序列级：Render As 从 0 起 —— 前段无锚（直通），喂到片段内容时 `anchor=content`。**
+///
+/// 【现场原形】13:37:36.445 `anchor=clip` → 1 520 704 帧（31.68 s）被映射到 16.0..47.68，
+/// 片段 33.32 就结束 → 覆盖区错、之后直通。修好后：进入片段内容之前无锚，内容到位时
+/// 内容判定定稿，之后逐帧正确。
+#[test]
+fn a_render_from_zero_anchors_on_content_when_the_item_is_reached() {
+    let (owner, samples) = fixture();
+    let mut tape_frame = 0_i64;
+    while tape_frame < CLIP_START {
+        let block = noise(BLOCK, 500 + tape_frame as u64);
+        assert_eq!(
+            project(&owner, tape_frame, 0, &block),
+            NO_POSITION,
+            "片段之前的内容没有锚点"
+        );
+        tape_frame += BLOCK as i64;
+    }
+    assert_eq!(anchor_source(&owner), None, "前段一直没有定稿");
+    // 喂入域第 720000 帧 = 片段起点（15.000 s）：这一块的内容与素材对上了。
+    let block = samples[0..BLOCK].to_vec();
+    assert_eq!(project(&owner, tape_frame, 0, &block), CLIP_START);
+    assert_eq!(anchor_source(&owner), Some(AnchorSource::Content));
+    assert_eq!(absence(&owner), AnchorAbsence::None);
+    // 定稿之后逐帧跟随（锚点不变）。
+    let next = samples[BLOCK..2 * BLOCK].to_vec();
+    assert_eq!(
+        project(&owner, tape_frame + BLOCK as i64, 0, &next),
+        CLIP_START + BLOCK as i64
+    );
 }

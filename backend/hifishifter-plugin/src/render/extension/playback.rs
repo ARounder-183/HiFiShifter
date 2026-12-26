@@ -1061,7 +1061,7 @@ impl ExtensionOwner {
                     // —— 于是"这一块到底被当成工程哪一段"只能靠读者自己算。
                     log::info!(
                         "[capture] feed begin kind=pinned raw={} tape={} frames={} project={} \
-                         mapping={} anchor={} probe={} first_raw={}",
+                         mapping={} anchor={} probe={} first_raw={} attempts={} frames_before={}",
                         raw_start,
                         decision.tape_frames_before,
                         frames,
@@ -1075,6 +1075,11 @@ impl ExtensionOwner {
                             geometry.anchor_source.load(Ordering::Acquire),
                         ),
                         session.tape.first_raw,
+                        // 【为什么把「试了几次」报出来】锚点没定稿时先问「探测跑了没有」：
+                        // 1 = 首块就试过；0 = 被策略 / 开关挡掉了。frames_before 用来
+                        // 核对 verdict.offset 的域（它是「喂入域第 0 帧的工程帧」）。
+                        geometry.anchor_probe_attempts.load(Ordering::Acquire),
+                        geometry.anchor_probe_frames_before.load(Ordering::Acquire),
                     );
                 } else {
                     log::info!(
@@ -1096,6 +1101,10 @@ impl ExtensionOwner {
                     geometry.anchor_second.store(0, Ordering::Release);
                     geometry.anchor_probe_offset.store(0, Ordering::Release);
                     geometry.anchor_probe_logged.store(0, Ordering::Release);
+                    geometry.anchor_probe_attempts.store(0, Ordering::Release);
+                    geometry
+                        .anchor_probe_frames_before
+                        .store(0, Ordering::Release);
                 }
             } else if decision.feed == FeedKind::Pinned {
                 geometry.feed_blocks.fetch_add(1, Ordering::Relaxed);
@@ -1501,6 +1510,16 @@ impl ExtensionOwner {
             hifishifter_capture::transport::capture_anchor_mode(),
             probe,
         );
+        // 【诊断：这一条喂入流里探测到底跑了没有】只在**真正求解**的这一支计数 ——
+        // 已定稿的缓存命中不算（那是「不再试」，不是「又试了一次」）。
+        geometry
+            .anchor_probe_attempts
+            .fetch_add(1, Ordering::Relaxed);
+        if let Some(block) = probe {
+            geometry
+                .anchor_probe_frames_before
+                .store(block.frames_before, Ordering::Release);
+        }
         if let Some(verdict) = outcome.probe {
             self.note_anchor_probe(stream, verdict, hint);
             // 【静音 / 太短不消耗这次机会】见 `ProbeReason::Silent`：静音块在任何锚点下

@@ -99,26 +99,38 @@ fn record_at(owner: &Arc<ExtensionOwner>, start: i64, frames: usize) {
     owner.capture().stop().unwrap();
 }
 
-/// **不变量：读位置由片段在工程里的位置决定，不由宿主播放头决定。**
+/// **不变量：宿主读数在片段之外、又没有内容证据 ⇒ 没有锚点（直通），不是片段起点。**
 ///
 /// 【现场原形】VEGAS 把捕获片段放在 28.000 s，projectTimeSamples 却停在 18.62 s。
-/// 第三轮把 raw 当起点 ⇒ 整段平移 18.62 s；第四轮把 0 当起点 ⇒ 前 28 s 落在快照
-/// 窗口之外 ⇒ 直通。唯一有证据的答案是**片段自己**。
+/// 旧实现据此退回片段起点 —— 那是猜的：同样形状的现场（预览从片段外起播 /
+/// Render As 从片段外开始）里，这个猜测把预卷读成片段开头、把整段渲染平移。
+/// 现在没有证据就没有锚点；要强制按片段起点换算，得显式选 Clip（现场 A/B 对照）。
 #[test]
-fn project_position_follows_the_clip_not_the_playhead() {
+fn a_playhead_outside_the_clip_is_not_a_guess() {
     const RATE: i64 = 48_000;
     const START: i64 = 28 * RATE;
     let owner = insert_owner();
     record_at(&owner, START, RATE as usize);
-    // 宿主读数（893 720 = 18.62 s）只作消歧线索，绝不参与换算。
+    // 宿主读数（893 720 = 18.62 s）在片段窗口外；这一轮也没有样本可做内容判定。
     assert_eq!(
         owner.project_position_for_tape(0, 893_720, 893_720),
-        START,
-        "磁带第 0 帧在工程 28.000 s"
+        super::NO_POSITION,
+        "窗口外 + 没有内容证据 ⇒ 没有锚点（直通）"
     );
+    // 现场 A/B 对照：Clip 策略仍然按片段起点换算。
+    let forced = owner
+        .capture()
+        .feed_anchor_probed(
+            893_720,
+            hifishifter_capture::project_map::AnchorPolicy::Clip,
+            None,
+        )
+        .anchor
+        .expect("Clip 仍给片段起点");
+    assert_eq!(forced.project(0), Some(START), "磁带第 0 帧在工程 28.000 s");
     assert_eq!(
-        owner.project_position_for_tape(RATE / 2, 893_720, 893_720),
-        START + RATE / 2,
+        forced.project(RATE / 2),
+        Some(START + RATE / 2),
         "逐帧跟随，步长就是 1:1"
     );
 }
