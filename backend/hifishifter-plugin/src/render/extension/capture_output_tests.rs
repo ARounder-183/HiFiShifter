@@ -7,7 +7,7 @@
 use super::*;
 use crate::capture::InputBlock;
 use crate::render::extension::timebase::TimebaseKind;
-use hifishifter_capture::anchor_proof::{ProbeBlock, TapeSamples};
+use hifishifter_capture::tape_index::{ProbeBlock, TapeSamples};
 
 /// 一个"宿主把本插件当普通插入"的 owner：从未绑定、形态未定、窗口也没开过。
 ///
@@ -100,7 +100,7 @@ fn record_at(owner: &Arc<ExtensionOwner>, start: i64, frames: usize) {
     owner.capture().stop().unwrap();
 }
 
-/// 位置证明用例用的非周期素材（与 anchor_probe_tests 同一生成器）。
+/// 对齐用例用的非周期素材（与 anchor_probe_tests 同一生成器）。
 struct AnchorTape {
     origin: i64,
     left: Vec<f32>,
@@ -133,7 +133,7 @@ fn anchor_noise(frames: usize, seed: u64) -> Vec<f32> {
         .collect()
 }
 
-/// **不变量：宿主读数在片段之外、又没有位置证明 ⇒ 没有锚点（直通），不是片段起点。**
+/// **不变量：宿主读数在片段之外、又没有内容索引候选 ⇒ 没有锚点（直通），不是片段起点。**
 ///
 /// 【现场原形】VEGAS 把捕获片段放在 28.000 s，projectTimeSamples 却停在 18.62 s。
 /// 旧实现据此退回片段起点 —— 那是猜的：同样形状的现场（预览从片段外起播 /
@@ -145,22 +145,19 @@ fn a_playhead_outside_the_clip_is_not_a_guess() {
     const START: i64 = 28 * RATE;
     let owner = insert_owner();
     record_at(&owner, START, RATE as usize);
-    // 宿主读数（893 720 = 18.62 s）在片段窗口外；这一轮也没有样本可做位置证明。
+    // 宿主读数（893 720 = 18.62 s）在片段窗口外；这一轮也没有样本可做内容索引候选。
     assert_eq!(
         owner.project_position_for_tape(0, 893_720, 893_720),
         super::NO_POSITION,
-        "窗口外 + 没有位置证明 ⇒ 没有锚点（直通）"
+        "窗口外 + 没有内容索引候选 ⇒ 没有锚点（直通）"
     );
     // 现场 A/B 对照：Clip 策略仍然按片段起点换算。
     let forced = owner
         .capture()
-        .feed_anchor_probed(
+        .feed_anchor(
             893_720,
             hifishifter_capture::project_map::AnchorPolicy::Clip,
-            None,
-            hifishifter_capture::project_map::AnchorPositionDomain::Pinned,
         )
-        .anchor
         .expect("Clip 仍给片段起点");
     assert_eq!(forced.project(0), Some(START), "磁带第 0 帧在工程 28.000 s");
     assert_eq!(
@@ -170,7 +167,7 @@ fn a_playhead_outside_the_clip_is_not_a_guess() {
     );
 }
 
-/// **不变量：预览从播放头起播、没有位置证明 ⇒ 没有锚点；显式 Playhead 才回到旧行为。**
+/// **不变量：预览从播放头起播、没有内容索引候选 ⇒ 没有锚点；显式 Playhead 才回到旧行为。**
 ///
 /// 【现场原形】VEGAS 预览：片段在 15.000 s，播放头在 33.625 s（1 614 000），预卷从
 /// 播放头开始喂 9 040 帧。旧规则把 `hint ∈ 窗口` 当播放头；Render As 把同一个数
@@ -186,7 +183,7 @@ fn a_preview_that_starts_mid_item_has_no_anchor_without_position_evidence() {
     assert_eq!(
         owner.project_position_for_tape(0, playhead, playhead),
         super::NO_POSITION,
-        "没有位置证明的钉住域没有位置证据"
+        "没有内容索引候选的钉住域没有位置证据"
     );
     assert_eq!(
         owner.project_position_for_tape(9_040, playhead, playhead),
@@ -196,13 +193,10 @@ fn a_preview_that_starts_mid_item_has_no_anchor_without_position_evidence() {
     // 现场 A/B：强制 Playhead 仍能复现旧行为。
     let forced = owner
         .capture()
-        .feed_anchor_probed(
+        .feed_anchor(
             playhead,
             hifishifter_capture::project_map::AnchorPolicy::Playhead,
-            None,
-            hifishifter_capture::project_map::AnchorPositionDomain::Pinned,
         )
-        .anchor
         .expect("强制 Playhead 必须有锚点");
     assert_eq!(forced.project(0), Some(playhead));
     assert_eq!(forced.project(9_040), Some(playhead + 9_040));
@@ -222,13 +216,10 @@ fn an_anchor_never_runs_past_the_item_end() {
     let playhead = START + RATE / 2;
     let anchor = owner
         .capture()
-        .feed_anchor_probed(
+        .feed_anchor(
             playhead,
             hifishifter_capture::project_map::AnchorPolicy::Playhead,
-            None,
-            hifishifter_capture::project_map::AnchorPositionDomain::Pinned,
         )
-        .anchor
         .expect("强制 Playhead 必须有锚点");
     assert_eq!(anchor.project(RATE / 2 - 1), Some(playhead + RATE / 2 - 1));
     assert_eq!(anchor.project(RATE / 2), None, "片段末尾之后没有映射");

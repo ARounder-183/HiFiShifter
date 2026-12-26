@@ -461,7 +461,7 @@ impl ExtensionOwner {
             );
             return;
         }
-        // 【一次发布】证明样本必须与 raw tape 同代（见 `anchor_proof::TapeProbe`）。
+        // 【一次发布】内容索引必须与 raw tape 同代（见 `tape_index::TapeProbe`）。
         // `publish_shared` 是这里唯一能同时做到「发布」与「留下一个 Arc 给定位器」的
         // 入口；`raw_tape()` 已经 `compact_mono` 过，所以不走 `publish` 那条会原地改
         // 缓冲的路径。
@@ -469,7 +469,11 @@ impl ExtensionOwner {
         match self.raw_tape.publish_shared(snapshot.clone()) {
             Ok(()) => {
                 self.raw_tape_revision.store(revision, Ordering::Release);
-                self.capture.publish_tape_probe(snapshot);
+                if let Some(probe) = crate::capture::tape_probe_from_snapshot(snapshot) {
+                    self.capture.publish_tape_probe_object(probe);
+                } else {
+                    self.capture.clear_tape_probe();
+                }
             }
             Err(error) => log::warn!("[capture] raw tape publish failed: {error:?}"),
         }

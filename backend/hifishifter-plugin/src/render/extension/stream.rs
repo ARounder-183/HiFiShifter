@@ -118,7 +118,7 @@ impl PassReason {
 ///
 ///   * **我们还没算出来**（映射表为空 / 正在重建 / 内容对上了但表里没有那一片）——
 ///     那是缺陷，该报警；
-///   * **按设计就不该有**（这一块是数字静音，或只有 128 帧，或内容探测还没定稿 ——
+///   * **按设计就不该有**（这一块是数字静音，或只有 128 帧，或内容索引候选还没唯一 ——
 ///     `Auto` 不再拿「片段起点」当没有证据时的猜测）—— 此时直通宿主原声是唯一正确
 ///     的输出，连日志都不该是 WARN。
 ///
@@ -142,12 +142,12 @@ pub(super) enum AnchorAbsence {
     NoRaw = 8,
     /// 喂入帧已经越过这一片能覆盖的末尾（片尾之后的预取块）。
     PastEnd = 9,
-    /// **还在等证据**：内容探测未决（no-material / ambiguous / busy）。
+    /// **还在等证据**：磁带内容索引的候选尚未唯一（或索引尚不可用）。
     ///
     /// 【为什么与 Mapping 分开】Auto 不再把「宿主读数在片段外」当成「按片段起点」
     /// 之后，渲染从片段之前开始的每一块都会落到这里：没有锚点 ⇒ 输出直通 ⇒ 下一块
     /// 继续试。这是**按设计**的等待，不是「映射表没到」那种缺陷；WARN 会把两者打成
-    /// 同一个形状。具体是哪种未决由 `anchor probe:` 行给出（本枚举只回答「是不是在等」）。
+    /// 同一个形状。具体是哪种未决由 `tape alignment:` 行给出（本枚举只回答「是不是在等」）。
     Unconfirmed = 10,
 }
 
@@ -182,24 +182,6 @@ impl AnchorAbsence {
         }
     }
 
-    /// 从内容探测的「未决原因」映射过来。
-    ///
-    /// 【为什么是映射而不是重新判一次】探测已经回答过「为什么没定稿」，这里再判一次
-    /// 就多了一份会漂移的判据。两边共用同一个词表，`silent` 在日志里就只有一个含义。
-    ///
-    /// 【为什么其余三种合成 `Unconfirmed`】`Auto` 不再回退片段起点之后，`no-material`
-    /// / `ambiguous` / `busy` 都是同一件事：还在等证据（输出直通，下一块再试）。
-    /// 具体原因由 `anchor probe:` 行给出 —— 这里只回答「是不是按设计的等待」。
-    pub(super) fn from_proof_failure(
-        reason: hifishifter_capture::anchor_proof::AnchorProofFailure,
-    ) -> Self {
-        use hifishifter_capture::anchor_proof::AnchorProofFailure;
-        match reason {
-            AnchorProofFailure::Silent => Self::Silent,
-            AnchorProofFailure::Short => Self::Short,
-            AnchorProofFailure::NoProof => Self::Unconfirmed,
-        }
-    }
     /// 这个原因是否**按设计**（输出直通就是正确答案，不是故障）。
     ///
     /// 【三个】静音、过短、以及「还在等证据」（`Unconfirmed`）：前两个的输出本来就
@@ -365,8 +347,6 @@ pub(super) struct StreamGeometry {
     pub(super) anchor_take: AtomicU64,
     /// `AnchorSource` 的编码：0 = 没有锚点，1 = 播放头，2 = 片段起点，3 = 内容。
     pub(super) anchor_source: AtomicU8,
-    /// 内容锚点的证明种类（`AnchorProofKind::code`：0 = none，1 = hint，2 = boundary）。
-    pub(super) anchor_proof_kind: AtomicU8,
     /// 建锚时映射表的代次（投影重建 ⇒ 这条锚点可能指向已经不在的片段）。
     pub(super) anchor_revision: AtomicU64,
     /// 本喂入流最近一次求解锚点时**为什么没拿到**（`AnchorAbsence` 的编码；0 = 有）。
@@ -377,76 +357,45 @@ pub(super) struct StreamGeometry {
     pub(super) anchor_absent: AtomicU8,
     /// 建锚时这条流的首块 raw（换一条喂入流 ⇒ 重选）。
     pub(super) anchor_first_raw: AtomicI64,
-    /// 本喂入流最近一次**内容探测**的读数（f32 位模式）：主候选相关。
-    ///
-    /// 【为什么存在几何里】`feed begin` 那一行要报 `probe=0.997/0.121@720000`，而它
-    /// 只在 `anchor_source == Content` 时有意义。三者同一生命周期：首块算一次、跨块读、
-    /// `feed end` 清掉。
-    pub(super) anchor_score: AtomicU32,
-    /// 次优候选相关（f32 位模式）。
-    pub(super) anchor_second: AtomicU32,
-    /// 位置证明的 `project_zero`（喂入流第 0 帧的工程帧）。
-    pub(super) anchor_probe_offset: AtomicI64,
-    /// 已经写过日志的证明结论位（见 `playback::note_anchor_proof`）。
-    ///
-    /// 【为什么是位图】一次探测可能连着给出 `silent` 好几次才定稿，而每条喂入流只该留
-    /// 一行 `silent` 与一行最终结论。按结论分桶，既不会把重复的刷屏，也不会把「为什么
-    /// 没按内容判」吞掉。
-    pub(super) anchor_probe_logged: AtomicU32,
-    /// 本喂入流里内容探测**一共跑了几次**（`feed_anchor` 每次真正求解时 +1）。
-    ///
-    /// 【为什么值得一个数】「锚点一直没定稿」时，第一件事是问「探测到底跑了没有」。
-    /// 只有 `anchor probe:` 日志行（按结论分桶、每种只打一次）回答不了这个；一个计数
-    /// 能。`feed begin ... attempts=1` 说明首块就试过；0 说明探测被策略 / 开关挡掉了。
-    pub(super) anchor_probe_attempts: AtomicU32,
-    /// 最近一次探测的 `frames_before`（喂入域起点）。用来核对 `offset` 的域。
-    pub(super) anchor_probe_frames_before: AtomicI64,
-    /// 命中的 HintProof / ClipBoundaryProof 次数（诊断）。
-    pub(super) anchor_hint_proofs: AtomicU64,
-    pub(super) anchor_boundary_proofs: AtomicU64,
-    /// 最近一次位置证明的 NCC（f32 位模式）。
-    pub(super) anchor_proof_ncc: AtomicU32,
-    /// 被忽略的中间块相似匹配计数；当前实现不做全磁带搜索，因此恒为 0。
-    pub(super) anchor_ignored_interior_matches: AtomicU64,
-    /// **内容锚点的候选**：喂入域第 0 帧在工程哪里（清零时写 `NO_POSITION`）。
-    ///
-    /// 【候选只来自 Content】`Ambiguous` 是「这个位置不唯一」的告警，不是证据：
-    /// 重复素材的相邻块可以给出同一个假零点，所以它永远不能建候选或参与确认。
-    /// 候选跨 `NoMaterial` / `Ambiguous` / `Silent` / `Short` / `Busy` 保留；
-    /// 只有新的 `Content`（不同零点）才替换，`CANDIDATE_GRACE_FRAMES` 无证据才过期。
-    ///
-    /// 【为什么放在几何里】它是**这一条喂入流**的候选，与 `anchor_*` 同一生命周期
-    /// （`feed end` / `reset_transport_session` / 映射代次变化时一起清零）。
-    /// 放进 `ProjectMapCell` 会让三条流互相污染。
-    ///
-    /// 【有没有候选看 `anchor_candidate_blocks`，不看这一格】`StreamGeometry` 走
-    /// `Default`，原子初值是 0，而 0 是一个合法的工程零点 —— 不能拿 0 当「无候选」。
-    pub(super) anchor_candidate_zero: AtomicI64,
-    /// 候选证明种类 / take。
-    pub(super) anchor_candidate_kind: AtomicU8,
-    pub(super) anchor_candidate_take: AtomicU64,
-    /// 最近一次 `Content` 证据块的终点（喂入域帧）；候选的无证据年龄从它起算。
-    pub(super) anchor_candidate_last_end: AtomicI64,
-    /// 这个候选已经被几个独立 `Content` 块支持（`0` = 没有候选）。
-    pub(super) anchor_candidate_blocks: AtomicU32,
-    /// 支持块累计的帧数（与 `CONTENT_CONFIRM_FRAMES` 一起判确认）。
-    pub(super) anchor_candidate_support_frames: AtomicU32,
-    /// 第一块 `Content` 证据的 `frames_before`（确认延迟诊断）。
-    pub(super) anchor_candidate_first_before: AtomicI64,
-    /// 候选存活期间收到的无证据块数（诊断）。
-    pub(super) anchor_candidate_misses: AtomicU32,
-    /// 候选成立时的映射表代次（代次变了候选作废 —— 那几片可能已经不在）。
-    pub(super) anchor_candidate_revision: AtomicU64,
-    /// 候选所属喂入流的 `first_raw`（换一条流 ⇒ 候选作废）。
-    pub(super) anchor_candidate_first_raw: AtomicI64,
-    /// 被替换 / 过期 / 失效的候选计数（诊断：看假阳性还在不在）。
-    pub(super) anchor_candidate_rejected: AtomicU64,
-    /// 由 `Content` 建立的候选总数（不含 advance / confirm；诊断）。
-    pub(super) anchor_content_candidates: AtomicU64,
-    /// 看到的 `Ambiguous` verdict 数（只诊断，不参与锚点）。
-    pub(super) anchor_ambiguous_seen: AtomicU64,
-    /// 最近一次内容锚确认的延迟（确认块 `frames_before` − 首块证据 `frames_before`）。
-    pub(super) anchor_confirm_latency_frames: AtomicI64,
+
+    // ── 磁带索引对齐（AlignmentTracker 的原子快照）────────────────────
+    pub(super) alignment_candidate_count: AtomicU8,
+    pub(super) alignment_candidate_overflow: AtomicBool,
+    pub(super) alignment_candidate_revision: AtomicU64,
+    pub(super) alignment_candidate_first_raw: AtomicI64,
+    pub(super) alignment_candidate_zero:
+        [AtomicI64; hifishifter_capture::alignment_tracker::MAX_ALIGNMENT_CANDIDATES],
+    pub(super) alignment_candidate_take:
+        [AtomicU64; hifishifter_capture::alignment_tracker::MAX_ALIGNMENT_CANDIDATES],
+    pub(super) alignment_candidate_support_blocks:
+        [AtomicU32; hifishifter_capture::alignment_tracker::MAX_ALIGNMENT_CANDIDATES],
+    pub(super) alignment_candidate_support_frames:
+        [AtomicU32; hifishifter_capture::alignment_tracker::MAX_ALIGNMENT_CANDIDATES],
+    pub(super) alignment_candidate_first_before:
+        [AtomicI64; hifishifter_capture::alignment_tracker::MAX_ALIGNMENT_CANDIDATES],
+    pub(super) alignment_candidate_last_end:
+        [AtomicI64; hifishifter_capture::alignment_tracker::MAX_ALIGNMENT_CANDIDATES],
+    /// 本块是否拿到可用的磁带索引。
+    pub(super) alignment_index_ready: AtomicBool,
+    /// 做过索引查询的块数。
+    pub(super) alignment_lookup_blocks: AtomicU64,
+    /// 所有窗口命中的出现位置总数（诊断：重复度）。
+    pub(super) alignment_window_hits: AtomicU64,
+    /// 产出至少一个候选（或显式溢出）的块数。
+    pub(super) alignment_candidate_blocks: AtomicU64,
+    /// 产生歧义（>1 候选或溢出）的块数。
+    pub(super) alignment_ambiguous_blocks: AtomicU64,
+    /// 观测到的最大候选数（含溢出前的上界）。
+    pub(super) alignment_max_candidates: AtomicU64,
+    /// 产出候选的块累计帧数。
+    pub(super) alignment_evidence_frames: AtomicU64,
+    /// 最近一次由内容索引锁定的零点。
+    pub(super) alignment_locked_zero: NoPosition,
+    /// 从首块证据到锁定块的延迟（喂入帧）。
+    pub(super) alignment_lock_latency_frames: AtomicI64,
+    /// 锁定后逐块验证失败的次数（矛盾）。
+    pub(super) alignment_contradictions: AtomicU64,
+
     /// 被域规则压掉的位置锚**累计**计数（诊断：这一条流里 `hint` 本来会当播放头几次）。
     ///
     /// 【为什么单独计数】它回答的是「如果还是旧规则，这条流会不会锚在 hint 上」。
