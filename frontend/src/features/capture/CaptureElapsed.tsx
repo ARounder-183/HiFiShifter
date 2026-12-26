@@ -38,8 +38,10 @@ export function CaptureElapsed({
         paddingInline: 8,
         minWidth: "calc(7ch + 16px)",
         boxSizing: "border-box",
-        background: limitWarning ? "var(--red-3)" : "var(--accent-3)",
-        color: limitWarning ? "var(--red-11)" : "var(--accent-11)",
+        // 【为什么用语义令牌】--red-3 / --accent-11 是 Radix 的固定档位（主题切换不生效）：
+        // 底色 = danger-bg / accent-subtle，文字 = danger-text / accent-text。
+        background: limitWarning ? "var(--qt-danger-bg)" : "var(--qt-accent-subtle)",
+        color: limitWarning ? "var(--qt-danger-text)" : "var(--qt-accent-text)",
         fontVariantNumeric: "tabular-nums",
         fontFeatureSettings: '"tnum" 1',
         whiteSpace: "nowrap",
