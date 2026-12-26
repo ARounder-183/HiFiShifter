@@ -4348,13 +4348,19 @@ mod pitch_bridge_tests {
 
         // 【为什么要重试】与会话 actor 抢同一个参数 entry（见上一条用例的说明）：
         // 注入原线与命令执行之间被 actor 的整条重装打断时，这一轮会算成"没有原线"
-        // 而把 8 帧全跳过。真实环境里原线由分析发布、不会被这样抹掉。
+        // 而把 8 帧全跳过；它也可能把片段几何按宿主 D_LENGTH 重装回 1 帧（此时
+        // framesWritten=1，只有第 0 帧有声）。两种都要重来：几何与参数一起重新注入，
+        // 直到拿到完整的结果（5 帧有声 + 3 帧跳过）。
         let mut result = serde_json::Value::Null;
         for _ in 0..3 {
             {
                 let mut timeline = editor
                     .timeline
                     .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+                if let Some(clip) = timeline.clips.iter_mut().find(|clip| clip.id == clip_id) {
+                    clip.start_sec = 0.0;
+                    clip.length_sec = 0.04;
+                }
                 timeline.ensure_params_for_root(&root);
                 let params = timeline.params_by_root_track.get_mut(&root).unwrap();
                 params.frame_period_ms = 5.0;
@@ -4363,7 +4369,9 @@ mod pitch_bridge_tests {
             }
             result =
                 import_host_take_pitch(&editor, &json!({ "clipIds": [clip_id.clone()] })).unwrap();
-            if result["framesWritten"].as_u64().unwrap_or(0) > 0 {
+            if result["framesWritten"].as_u64() == Some(5)
+                && result["framesSkipped"].as_u64() == Some(3)
+            {
                 break;
             }
         }
