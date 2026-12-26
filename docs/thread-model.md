@@ -202,12 +202,16 @@ ARA 明说播放请求 "typically scheduled and executed with some delay"
 
 | 宿主在做什么 | 首块 `projectTimeSamples` 是什么 | 锚点 |
 |---|---|---|
-| 播放预览（VEGAS 的预卷：`kPlaying=0`、位置钉住、内容在流动） | **播放头** —— 它从当前光标开始喂，片段起点只是这段内容在工程里的落点 | 宿主读数 |
-| Render As | **上一次的播放头** —— 既不是片段起点，也不是渲染范围起点 | 片段起点 |
+| 播放预览（VEGAS 的预卷：`kPlaying=0`、位置钉住、内容在流动） | **播放头** —— 它从当前光标开始喂，片段起点只是这段内容在工程里的落点 | 宿主读数（落在片段窗口内时） |
+| Render As | **上一次的播放头** —— 既不是片段起点，也不是渲染范围起点 | 内容判定；没有内容证据 ⇒ **无锚**（直通） |
 | 从片段起点起播 | 两者相同 | 两者同值（逐帧相同） |
+| 从片段之前 / 之后起播 | 播放头在片段窗口之外 | 内容判定；没有内容证据 ⇒ **无锚**（直通） |
 
 判据只有一个可观测的问题：**它落在片段的工程窗口里吗**。落在里面 ⇒ 它是个合法的
-播放头；落在外面 ⇒ 它显然不是"这一段内容现在的位置"。
+播放头；落在外面 ⇒ **没有位置证据**。`Auto` 不再退回片段起点 —— 那是从未被验证的
+猜测（预览可以从片段外起播、Render As 也可以从片段外开始）；没有证据就没有锚点
+（输出直通），`anchor_source == 0` 时下一块继续试内容判定。`Clip` 仍可显式强制
+（现场 A/B 对照），但不再是 `Auto` 的回退。
 
 现场读数（VEGAS，片段在 15.000 s，播放头 33.625 s，预卷 9 040 帧）：
 
@@ -225,6 +229,37 @@ ARA 明说播放请求 "typically scheduled and executed with some delay"
 
 `HFS_CAPTURE_ANCHOR=auto|playhead|clip` 让现场一键对照三种答案；`feed begin` 的
 `anchor=` 是"这一块用了哪条证据"的读数。
+
+#### 捕获带的右缘：呈现前沿，不是内容写头
+
+捕获带的两端来自两个域，此前共用一个字段：
+
+| 名 | 定义 | 来源 | 用途 |
+|---|---|---|---|
+| **内容写头** `contentWriteHead` | 已经写进素材的最右端（工程帧） | `Recorder::last_position()` → `capture_status.capture.positionFrame` | 素材覆盖、可滚域、最终 Clip |
+| **呈现前沿** `presentedFrontier` | 宿主 UI 光标在工程帧域的位置 | 后端 `capture_status.capture.uiPlayheadFrame`（5 Hz 基线）；前端 `visualPlayheadSec`（60 Hz，与光标线同源） | **捕获带右缘** |
+
+VEGAS 的渲染缓存让写头领先它自己的 UI 光标 `ui_playhead_offset`（现场 0.43–0.67 s）。
+90d 把 offset 从 `capture_status` 的几何里删掉之后起点对了，但右缘仍是写头 —— 带子于是
+停在光标右侧。现在：
+
+```text
+band.start = runs.start（内容域，权威）
+band.end   = min(contentWriteHead, presentedFrontier)
+```
+
+`uiPlayheadFrame = max(0, positionFrame − ui_playhead_offset)` 是外壳在**同一份快照**上
+换算好的帧号（`StatusExtras.ui_playhead_frame`）；`StatusExtras` 里不再出现可减的 offset。
+旧载荷没有它 → 退回 `positionFrame` 并告警一次。`withinReach` / `leadSec` / `MAX_LEAD_SEC`
+三个「写头 ± 领先量」的概念已删除；`deriveCaptureBands` 只裁**当前段**（覆盖内容写头的
+那一段），已封口的段保持完整覆盖。
+
+逐帧的边由逐帧的源驱动：两个面板的内核宿主在**帧提交**里读同一个 `visualPlayheadSec`
+（时间轴 `syncDom` / 参数编辑器的 `drawFrame` → `syncDom`），共用
+`syncCaptureBandElements` 池化写 `transform + width`。React 不再写带子几何（此前 5 Hz
+的重渲染与 rAF 争同一个 inline style，是「一顿一顿」的另一半）。写者有一个单调闸
+（`gateCaptureBands`）：同一捕获代次内右缘只增不减；内容写头回退 / 离开 recording /
+没有捕获时清零。
 
 **这一节和 §9 是同一条纪律的两面**：位置和锁一样，都只能有一个权威，而且那个权威
 必须能被单独指认。
