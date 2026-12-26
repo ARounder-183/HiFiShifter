@@ -233,7 +233,7 @@ export function drawPianoRollFrame(deps: DrawFrameDeps): void {
         // 【为什么要读视觉播放头】快照是 5 Hz 的，而这里是逐帧绘制。只按快照画，
         // 带子每 200 ms 往前跳一格 —— 用户说的"捕获带一顿一顿"就是它。时间轴那条
         // 早就接了视觉值，参数编辑器这条一直没接，同一个量于是走成两种节奏。
-        captureBands: getCaptureBandsAt(visualPlayheadSecRef.current)?.bands ?? null,
+        captureBands: getCaptureBandsAt(visualPlayheadSecRef.current),
     };
     // 选区块镜像（每帧刷新）：选区是**拍**为单位，宿主只认秒，因此这里先换算。
     // 空选区时喂 null，宿主据此清空本帧的实例（否则旧带子会留在画布上）。

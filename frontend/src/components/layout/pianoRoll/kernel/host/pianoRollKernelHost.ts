@@ -111,7 +111,12 @@ import {
 import { createPlayheadElementWriter } from "../../../renderKernel/playheadElements";
 import type { FlatInstance } from "../../../renderKernel/instanceTypes";
 import { wholeDevicePxLength } from "../../../../../utils/devicePixelLine";
-import { captureBandGeometry } from "../scene/captureBandGeometry";
+import { syncCaptureBandElements } from "../../../../../features/capture/captureBandDom";
+import {
+    createCaptureBandFrontierGate,
+    gateCaptureBands,
+    type CaptureBands,
+} from "../../../../../features/capture/captureRange";
 import {
     buildPitchGridInstances,
     buildValueGridInstances,
@@ -2136,55 +2141,40 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
      * @param view 当前视口真值（原生坐标）。
      */
     /**
-     * 把捕获带写进容器：**逐段**一个 div，池化复用。
+     * 捕获带逐帧写者的**单调闸**（每个内核宿主各持一份）。
      *
-     * 【为什么要池化而不是每帧重建】这条路径在**每一帧提交**里都会跑（录制推进时带子
-     * 必须跟着走）。每帧 `innerHTML = ""` + 重建会让 DOM 抖动、也让浏览器反复分配。
-     * 池子只在段数变化时增删，稳定时只写 transform / width。
+     * 【为什么在宿主里】它是跨帧状态：视觉时钟纠偏时右缘会回退几毫秒，带子不该抖。
+     * 代次规则见 `gateCaptureBands`。
+     */
+    const captureBandGate = createCaptureBandFrontierGate();
+
+    /**
+     * 把捕获带写进容器：逐段一个 div，池化复用（实现在共享模块里，与时间轴同一份）。
      *
-     * 【为什么只写 transform】宽度与位移分开写（transform + width）与播放头线同一约定：
-     * 位移走合成层，不触发重排。
+     * 【为什么不再自己算】几何是「同一份视口 + 同一份派生」的函数；这份逻辑此前在两个
+     * 面板各写一遍，于是同一个量走成两种节奏。现在统一走 `syncCaptureBandElements`。
      */
     function syncCaptureBands(
         container: HTMLElement,
-        bands: readonly { readonly startSec: number; readonly endSec: number }[] | null,
+        bands: CaptureBands | null,
         view: TimelineViewportState,
         drawingScrollLeft: number,
     ): void {
-        const rects =
-            bands === null || viewportWidthPx <= 0
-                ? []
-                : bands
-                      .map((band) =>
-                          captureBandGeometry({
-                              startSec: band.startSec,
-                              endSec: band.endSec,
-                              pxPerSec: view.pxPerSec,
-                              scrollLeftPx: drawingScrollLeft,
-                              viewportWidthPx,
-                              dpr: readDevicePixelRatio(),
-                          }),
-                      )
-                      .filter((rect) => rect.visible);
-        const children = container.children;
-        while (children.length < rects.length) {
-            const band = document.createElement("div");
-            band.setAttribute("data-capture-band", "");
-            band.style.cssText =
-                "position:absolute;left:0;bottom:0;height:4px;background:var(--qt-danger-border);opacity:0.55;pointer-events:none;will-change:transform;";
-            container.appendChild(band);
-        }
-        while (children.length > rects.length) {
-            children[children.length - 1].remove();
-        }
-        for (let index = 0; index < rects.length; index += 1) {
-            const element = children[index] as HTMLElement;
-            const rect = rects[index];
-            const transform = "translateX(" + rect.left + "px)";
-            if (element.style.transform !== transform) element.style.transform = transform;
-            const width = rect.width + "px";
-            if (element.style.width !== width) element.style.width = width;
-        }
+        syncCaptureBandElements(
+            container,
+            gateCaptureBands(captureBandGate, bands)?.bands ?? null,
+            {
+                pxPerSec: view.pxPerSec,
+                scrollLeftPx: drawingScrollLeft,
+                viewportWidthPx,
+                dpr: readDevicePixelRatio(),
+            },
+            {
+                attribute: "data-capture-band",
+                baseStyle:
+                    "position:absolute;left:0;bottom:0;height:4px;background:var(--qt-danger-border);opacity:0.55;pointer-events:none;will-change:transform;",
+            },
+        );
     }
 
     function syncDom(view: TimelineViewportState): void {

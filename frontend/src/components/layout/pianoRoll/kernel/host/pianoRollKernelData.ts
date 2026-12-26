@@ -356,8 +356,7 @@ export interface PianoRollOverlaySpec {
      * 【为什么是列表】跳播会让捕获分成好几段；并集会把中间没录到的部分也画成"已录"。
      * 见 `features/capture/captureRange`。
      */
-    readonly captureBands?:
-        readonly { readonly startSec: number; readonly endSec: number }[] | null;
+    readonly captureBands?: CaptureBands | null;
 }
 
 /** 宿主每帧读取的数据镜像。 */
@@ -527,3 +526,4 @@ export interface PianoRollCurveLayer {
  */
 export type PianoRollCurveLayerList = readonly PianoRollCurveLayer[];
 import type { ParamEditorRenderFrame } from "../../paramEditorRenderFrame";
+import type { CaptureBands } from "../../../../../features/capture/captureRange";
