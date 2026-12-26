@@ -15,6 +15,8 @@ import type { AppMenuItemSpec } from "./Menu";
 import {
     enterMenuKeyboardMode,
     exitMenuKeyboardMode,
+    installMenuKeyboardModeGuards,
+    isMenuKeyboardMode,
     resetMenuKeyboardModeForTests,
 } from "./menuKeyboardMode";
 
@@ -190,6 +192,26 @@ test("未进入菜单键盘模式时，键盘合成的 click 与 Space 都不打
 
     await t.press(" ");
     expect(t.menu()).toBeNull();
+});
+
+test("Alt 点按进入菜单键盘模式并把焦点放到第一个菜单触发器", async () => {
+    const t = await render();
+    const dispose = installMenuKeyboardModeGuards();
+    try {
+        await act(async () => {
+            document.dispatchEvent(
+                new KeyboardEvent("keydown", { key: "Alt", bubbles: true, cancelable: true }),
+            );
+            document.dispatchEvent(
+                new KeyboardEvent("keyup", { key: "Alt", bubbles: true, cancelable: true }),
+            );
+        });
+        expect(isMenuKeyboardMode()).toBe(true);
+        expect(document.activeElement).toBe(t.trigger);
+    } finally {
+        dispose();
+        exitMenuKeyboardMode({ restoreFocus: false });
+    }
 });
 
 test("进入菜单键盘模式后 Space 才打开菜单", async () => {
