@@ -16,6 +16,18 @@ pub struct StatusExtras<'a> {
     pub output: &'a str,
     /// 块级诊断（计数 + 捕获侧 lookbehind 结果）。trace 本身走独立命令。
     pub block_diagnostics: Value,
+    /// 呈现前沿：宿主 UI 光标在工程帧域的位置。
+    ///
+    /// 定义是 `max(0, positionFrame − ui_playhead_offset)`：`positionFrame` 是**内容写头**
+    /// （已经写进素材的最右端），`ui_playhead_offset` 是宿主喂入位领先它自己光标的量。
+    /// 捕获带的右缘只认这个数（与 `positionFrame` 一起封顶），绝不拿写头冒充光标。
+    ///
+    /// 【为什么由外壳换算，而不是在这里减】只有格式外壳读得到宿主读数。把**已经换算好**
+    /// 的帧号交进来，本模块只负责发布；`StatusExtras` 里不出现「可减的数」—— 90d 之前
+    /// 的误用正是从把 `ui_playhead_offset` 交给前端开始的。
+    ///
+    /// `None` = 外壳没有提供（旧调用方）→ 发布 `positionFrame` 本身，等价于「没有修正」。
+    pub ui_playhead_frame: Option<i64>,
 }
 
 /// 把一段捕获区间渲染成前端读的 JSON。
@@ -24,7 +36,7 @@ pub struct StatusExtras<'a> {
 /// 其 `segment.origin` 已由 `StreamGeometry` 映射成工程位置，且 `covered_runs()` 已把
 /// 起点截到 0。`ui_playhead_offset` 只属于实时播放头（`StreamBlock::playhead_offset`）；
 /// 再在这里减一次会把 VEGAS 的 0..N 区间画到 0 之前，并且与最终 Clip 不同域。
-fn capture_json(capture: &CaptureSpan) -> Value {
+fn capture_json(capture: &CaptureSpan, ui_playhead_frame: Option<i64>) -> Value {
     // 【为什么给"区间列表"而不只是并集】并集会把"跳到 30 秒再继续录"画成一条
     // 0..33 秒的连续带子 —— 中间那 30 秒其实什么都没录到。
     let runs: Vec<Value> = capture
@@ -37,10 +49,21 @@ fn capture_json(capture: &CaptureSpan) -> Value {
             })
         })
         .collect();
+    // 【为什么它必须与 positionFrame 同域、同刻】`positionFrame` 是**内容写头**：已经写进
+    // 素材的最右端。VEGAS 的渲染缓存让这个数领先宿主自己的 UI 光标 `ui_playhead_offset`
+    // 帧 —— 拿它当光标画，捕获带就停在光标右侧。`uiPlayheadFrame` 是同一个快照里换算好
+    // 的光标（工程帧域，夹到 >= 0）：两者之差就是 `ui_playhead_offset`。
+    //
+    // 【为什么没有它时退回 positionFrame】旧载荷没有这个字段，退回「写头当光标」的旧
+    // 行为总好过不画 —— 前端会为此告警一次（见 captureRange.ts）。
+    let ui_playhead_frame = ui_playhead_frame
+        .unwrap_or(capture.position_frame)
+        .max(0);
     json!({
         "startFrame": capture.start_frame,
         "endFrame": capture.end_frame,
         "positionFrame": capture.position_frame,
+        "uiPlayheadFrame": ui_playhead_frame,
         "blockFrames": capture.block_frames,
         "sampleRate": capture.sample_rate,
         "runs": runs,
@@ -50,6 +73,21 @@ fn capture_json(capture: &CaptureSpan) -> Value {
 /// 把 [`CaptureStatus`] 渲染成前端读的那份 JSON。
 pub fn status_json(store: &CaptureStore, extras: StatusExtras<'_>) -> Value {
     let status: CaptureStatus = store.status();
+    status_json_from(store, &status, extras)
+}
+
+/// 用一份**已取好**的快照渲染 JSON。
+///
+/// 【为什么要把快照交给调用方】`uiPlayheadFrame` 必须与 `positionFrame` 来自同一份
+/// 快照（= `positionFrame − ui_playhead_offset`）。`status_json` 自己取快照时，外壳
+/// 没有机会在同一份快照上换算 —— 只能再取一次，而两次之间音频线程可以再写一块，
+/// 两个数于是错开一块（VEGAS 现场 848 帧）。把「取快照」与「渲染」分开，换算与
+/// `positionFrame` 就必然同刻。
+pub fn status_json_from(
+    store: &CaptureStore,
+    status: &CaptureStatus,
+    extras: StatusExtras<'_>,
+) -> Value {
     let recording = status.recording.map(|recording| {
         json!({
             "capturedFrames": recording.captured_frames,
@@ -63,7 +101,10 @@ pub fn status_json(store: &CaptureStore, extras: StatusExtras<'_>) -> Value {
     // 【为什么把"录制长到哪了"发出来】录制过程中界面上必须有东西在动。没有这一项，
     // 用户只能看到一个"已录 0.0 秒"的数字，而时间轴毫无变化 —— 这正是"不知道自己
     // 录了什么"的来源。带子由前端画，几何由这里给。
-    let capture = status.capture.as_ref().map(capture_json);
+    let capture = status
+        .capture
+        .as_ref()
+        .map(|capture| capture_json(capture, extras.ui_playhead_frame));
     // 【为什么把"录到了但没有内容"单独报出来】全静音的录制不产生片段，于是时间轴空白、
     // 面板却说"已录制"。把捕获帧数与片段数一起给出来，界面就能说"录到了 12.5 秒，
     // 但输入总线是静音"，而不是让用户面对三个互相矛盾的读数。
@@ -189,7 +230,7 @@ mod tests {
     #[test]
     fn capture_geometry_stays_in_the_project_content_domain() {
         let stored = span();
-        let published = capture_json(&stored);
+        let published = capture_json(&stored, None);
         assert_eq!(published["startFrame"].as_i64(), Some(stored.start_frame));
         assert_eq!(published["endFrame"].as_i64(), Some(stored.end_frame));
         assert_eq!(
@@ -228,10 +269,51 @@ mod tests {
             sample_rate: 48_000,
             runs: vec![348_000..396_000],
         };
-        let published = capture_json(&stored);
+        let published = capture_json(&stored, None);
         assert_eq!(published["startFrame"].as_i64(), Some(348_000));
         assert_eq!(published["positionFrame"].as_i64(), Some(396_000));
         assert_eq!(published["runs"][0]["startFrame"].as_i64(), Some(348_000));
         assert_eq!(published["runs"][0]["endFrame"].as_i64(), Some(396_000));
+    }
+
+    /// `uiPlayheadFrame` 是**同一份快照**里的呈现前沿：`positionFrame − ui_playhead_offset`。
+    ///
+    /// VEGAS 现场 `ui_offset=16822`：写头在 48000，宿主自己的光标在 31178。两个数必须
+    /// 一起发布；写头与 runs 一个字段都不改（起点仍留在工程内容帧域）。
+    #[test]
+    fn ui_playhead_frame_is_the_presented_frontier_of_the_same_snapshot() {
+        let stored = span();
+        let published = capture_json(&stored, Some(31_178));
+        assert_eq!(published["positionFrame"].as_i64(), Some(48_000));
+        assert_eq!(published["uiPlayheadFrame"].as_i64(), Some(31_178));
+        assert_eq!(
+            published["positionFrame"].as_i64().unwrap()
+                - published["uiPlayheadFrame"].as_i64().unwrap(),
+            16_822,
+            "两者之差就是宿主的 ui_playhead_offset"
+        );
+        assert_eq!(
+            published["runs"][0]["endFrame"].as_i64(),
+            Some(48_000),
+            "写头不是光标：runs 的右缘仍在内容帧域"
+        );
+    }
+
+    /// 没有宿主修正（offset = 0）时两个数相等；旧调用方不提供时也退回同一个数。
+    #[test]
+    fn ui_playhead_frame_equals_the_write_head_without_a_host_offset() {
+        let stored = span();
+        let corrected = capture_json(&stored, Some(stored.position_frame));
+        assert_eq!(corrected["uiPlayheadFrame"], corrected["positionFrame"]);
+        let legacy = capture_json(&stored, None);
+        assert_eq!(legacy["uiPlayheadFrame"], legacy["positionFrame"]);
+    }
+
+    /// 负的前沿被夹到 0：帧号不能为负。
+    #[test]
+    fn a_negative_ui_playhead_frame_is_clamped_to_zero() {
+        let published = capture_json(&span(), Some(-16_822));
+        assert_eq!(published["uiPlayheadFrame"].as_i64(), Some(0));
+        assert_eq!(published["positionFrame"].as_i64(), Some(48_000));
     }
 }

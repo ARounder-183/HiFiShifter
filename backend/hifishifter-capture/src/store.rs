@@ -163,9 +163,15 @@ pub struct CaptureSpan {
     /// 保留它是为了两件事：旧读数的兜底，以及"当前段还在往里写"时前端能算出右缘。
     pub start_frame: i64,
     pub end_frame: i64,
-    /// 当前块首（= 实时右边缘）。
+    /// **内容写头**（content write head）：已经写进素材的最右端（工程帧）。
+    ///
+    /// 【为什么它不是光标】VEGAS 的渲染缓存让喂入位领先宿主自己的 UI 光标
+    /// （`ui_playhead_offset` 帧）。这个数只回答「素材写到哪」；捕获带的右缘要的是
+    /// 「用户已经听到哪」—— 那个数与它同域、随 `capture_status.capture.uiPlayheadFrame`
+    /// 单独发布（见 `hifishifter_capture::status::StatusExtras::ui_playhead_frame`）。
+    /// 绝不能拿写头冒充光标（90d 之后右缘越过光标就是这条）。
     pub position_frame: i64,
-    /// 最近一块的帧数（前端据此自适应捕获带右缘）。
+    /// 最近一块的帧数（诊断；捕获带的几何不再依赖它 —— 旧的自适应「领先量」已删除）。
     pub block_frames: u32,
     pub sample_rate: u32,
     /// 已覆盖区间的**列表**（升序、互不相交、相邻已合并）。

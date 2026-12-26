@@ -727,6 +727,13 @@ fn a_stop_measures_the_host_render_lead_and_the_next_rise_uses_it() {
         Some(stored.start_frame),
         "捕获带起点必须保持工程内容帧"
     );
+    // 呈现前沿：与 positionFrame 同一份快照上的宿主 UI 光标（= 写头 − 实测领先量）。
+    // 写头一个字段都不动（起点 / runs 仍是内容域），只有这个新读数换到光标域。
+    assert_eq!(
+        published["uiPlayheadFrame"].as_i64(),
+        Some((stored.position_frame - lead).max(0)),
+        "uiPlayheadFrame 必须是内容写头减去实测 UI 修正量（同一份快照）"
+    );
     for (index, run) in stored.runs.iter().enumerate() {
         assert_eq!(
             published["runs"][index]["startFrame"].as_i64(),
