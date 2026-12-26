@@ -399,6 +399,28 @@ pub(super) struct StreamGeometry {
     pub(super) anchor_probe_attempts: AtomicU32,
     /// 最近一次探测的 `frames_before`（喂入域起点）。用来核对 `offset` 的域。
     pub(super) anchor_probe_frames_before: AtomicI64,
+    /// **内容锚点的候选**：喂入域第 0 帧在工程哪里（清零时写 `NO_POSITION`）。
+    ///
+    /// 【为什么必须有「候选」这一档】内容探测在自相似的素材上会给出 0.83–0.95 的
+    /// 假阳性（2026-12-26 现场 13 条 `feed begin` 里 11 条是假 `anchor=content`）。
+    /// 一块的比对只是「候选」；要**连续两块**、同一个 `project_zero`、`frames_before`
+    /// 首尾相接才把它写成锚（见 `playback::CONTENT_CONFIRM_BLOCKS`）。
+    ///
+    /// 【为什么放在几何里】它是**这一条喂入流**的候选，与 `anchor_*` 同一生命周期
+    /// （`feed end` / `reset_transport_session` / 映射代次变化时一起清零）。
+    /// 放进 `ProjectMapCell` 会让三条流互相污染。
+    ///
+    /// 【有没有候选看 `anchor_candidate_blocks`，不看这一格】`StreamGeometry` 走
+    /// `Default`，原子初值是 0，而 0 是一个合法的工程零点 —— 不能拿 0 当「无候选」。
+    pub(super) anchor_candidate_zero: AtomicI64,
+    /// 候选要求下一块的 `frames_before`（= 上一块 `frames_before` + 上一块帧数）。
+    pub(super) anchor_candidate_next: AtomicI64,
+    /// 这个候选已经被连续几块支持（`0` = 没有候选；`>= CONTENT_CONFIRM_BLOCKS` = 定稿）。
+    pub(super) anchor_candidate_blocks: AtomicU32,
+    /// 候选成立时的映射表代次（代次变了候选作废 —— 那几片可能已经不在）。
+    pub(super) anchor_candidate_revision: AtomicU64,
+    /// 被否掉的候选计数（诊断：看假阳性还在不在）。
+    pub(super) anchor_candidate_rejected: AtomicU64,
     /// 第一块的宿主 raw（只用于诊断；`NO_POSITION` = 未知）。
     pub(super) feed_first_raw: NoPosition,
     /// 这条喂入流是否已经完成 0.5 s 提级。

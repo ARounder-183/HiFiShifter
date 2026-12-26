@@ -3,6 +3,20 @@ use super::host_clock::{ClockDomain, ClockInput};
 use super::timebase::TimebaseKind;
 use super::transport_session::{FeedKind, SessionInput, SessionPhase, TransportSession};
 use super::*;
+
+/// 内容证据要**连续**这么多块才把候选写成锚。
+///
+/// 【为什么是 2】一块只是候选。2026-12-26 的 VEGAS 复测里，自相似素材把宿主原声
+/// 匹配成 `verdict=content`（score 0.83–0.95），13 条 `feed begin` 有 11 条是假
+/// `anchor=content` —— 单块 20–25 ms 的相关不是证据。真正的内容匹配会沿同一个
+/// `project_zero` 原样续上下一块（实测假匹配的下一块只剩 0.45），所以
+/// 「同零 + `frames_before` 首尾相接」的连续两块才是判据。
+///
+/// 【没有 exact-score 快路】`score ≥ 0.995 免确认` 只是又拿阈值当判据（与把
+/// `PROBE_MIN_SCORE` 提到 0.99 同类，已否决）。正确性只由确认承担；代价是常见真例
+/// 的 1 块延迟（≤ 25 ms，直通的是与磁带同值的宿主干声）。
+const CONTENT_CONFIRM_BLOCKS: u32 = 2;
+
 impl ExtensionOwner {
     /// 取走"该重新合成一次"的意图（非音频线程调用；见 [`Self::render_wanted`]）。
     pub(crate) fn take_render_wanted(&self) -> bool {
@@ -1105,6 +1119,12 @@ impl ExtensionOwner {
                     geometry
                         .anchor_probe_frames_before
                         .store(0, Ordering::Release);
+                    // 【内容候选也跟着作废】它属于上一条喂入流：留着会让下一条流的
+                    // 第一块把上一份的 `blocks` 接上（单块就确认）或把 `next` 当连续。
+                    clear_anchor_candidate(geometry);
+                    geometry
+                        .anchor_candidate_rejected
+                        .store(0, Ordering::Release);
                 }
             } else if decision.feed == FeedKind::Pinned {
                 geometry.feed_blocks.fetch_add(1, Ordering::Relaxed);
@@ -1112,6 +1132,13 @@ impl ExtensionOwner {
                     .feed_frames
                     .fetch_add(frames as u64, Ordering::Relaxed);
             }
+        }
+
+        // 【不在喂入域里的块不是候选的延续】候选的「下一块必须首尾相接」只在同一条
+        // 喂入流里成立。候选阶段（`decision.candidate`）结束不一定有 `feed end`
+        // （`decision.feed` 仍是 Transport）—— 只靠那条转换会把候选留到下一次起播。
+        if !feed_local && geometry.anchor_candidate_blocks.load(Ordering::Acquire) > 0 {
+            clear_anchor_candidate(geometry);
         }
 
         // ── UI 播放头修正量（`playhead_offset`）───────────────────────
@@ -1364,6 +1391,12 @@ impl ExtensionOwner {
             geometry
                 .anchor_first_raw
                 .store(NO_POSITION, Ordering::Release);
+            // 【内容候选同一生命周期】会话边界之后它也没有意义（候选的「下一块」属于
+            // 上一遍）；不清就会让下一遍的第一块把上一遍的 `blocks` 接上。
+            clear_anchor_candidate(geometry);
+            geometry
+                .anchor_candidate_rejected
+                .store(0, Ordering::Release);
             geometry
                 .timebase_kind
                 .store(TimebaseKind::Unknown.code(), Ordering::Release);
@@ -1520,14 +1553,60 @@ impl ExtensionOwner {
                 .anchor_probe_frames_before
                 .store(block.frames_before, Ordering::Release);
         }
+        // ── 内容证据：一块只是候选，连续两块才定稿 ─────────────────────
+        //
+        // 【为什么不能读到 Content 就写锚】`anchor_probed` 的 verdict 只是**一次比对
+        // 的结果**：自相似素材上，单块 20–25 ms 的相关的假阳性遍地（0.83–0.95）。
+        // 真正的内容匹配会沿同一个 `project_zero` 原样续上下一块；假的不会。所以
+        // Content 先进候选（不写任何 `anchor_*`，`project_position` 留 NO_POSITION
+        // → 直通），连续 `CONTENT_CONFIRM_BLOCKS` 块同零且 `frames_before` 首尾相接
+        // 才写成锚。
+        //
+        // 【候选期间不许读 `outcome.anchor`】那个字段是 `anchor.or_else(position_anchor)`
+        // 的结果 —— 读了就等于用位置锚把「还没确认的内容证据」顶掉。
+        if let Some(verdict) = outcome.probe {
+            if verdict.outcome == ProbeOutcome::Content {
+                if let (Some(anchor), Some(block)) = (
+                    outcome
+                        .anchor
+                        .filter(|anchor| anchor.source == AnchorSource::Content),
+                    probe,
+                ) {
+                    return self.observe_content_anchor(
+                        stream, anchor, block, verdict, hint, revision, first_raw,
+                    );
+                }
+                // 内容判出了位置、但 `anchor_at` 给不出锚点（offset 不在任何一片里）：
+                // 它不可能是「同一零点续上」的证据 → 候选作废，继续走原逻辑。
+                self.reject_content_candidate(stream);
+            }
+        }
         if let Some(verdict) = outcome.probe {
             self.note_anchor_probe(stream, verdict, hint);
             // 【静音 / 太短不消耗这次机会】见 `ProbeReason::Silent`：静音块在任何锚点下
             // 输出都是静音，它不是「这次机会用掉了」的证据。所以既不建锚、也不定稿，
             // 等下一个有信号的块再跑。输出这一块退回直通（本来就是静音）。
             if let ProbeOutcome::Undecided(reason) = verdict.outcome {
-                if matches!(reason, ProbeReason::Silent | ProbeReason::Short) {
-                    return (None, AnchorAbsence::from_reason(reason));
+                let pending = geometry.anchor_candidate_blocks.load(Ordering::Acquire) > 0;
+                match reason {
+                    ProbeReason::Silent | ProbeReason::Short => {
+                        if pending {
+                            self.advance_content_candidate(stream, probe);
+                        }
+                        return (None, AnchorAbsence::from_reason(reason));
+                    }
+                    // 【预算超了不是否证】`Busy` 是「这一块没比成」，与静音 / 过短同属
+                    // 「没有结论」：候选留着，只把预期下一块起点推过去。
+                    ProbeReason::Busy if pending => {
+                        self.advance_content_candidate(stream, probe);
+                        return (None, AnchorAbsence::from_reason(reason));
+                    }
+                    // 【否证】`ambiguous` / `no-material`：内容没有沿同一零点续上 →
+                    // 候选作废（计数），继续正常探测。
+                    ProbeReason::Ambiguous | ProbeReason::NoMaterial if pending => {
+                        self.reject_content_candidate(stream);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1545,6 +1624,131 @@ impl ExtensionOwner {
                 },
             );
         };
+        self.commit_feed_anchor(stream, anchor, revision, first_raw)
+    }
+
+    /// 一条**内容证据**（`verdict=content` 且 `anchor_at` 给出了锚点）先当候选。
+    ///
+    /// 【判据】`project_zero` 逐位相等、`frames_before` 首尾相接，连续
+    /// [`CONTENT_CONFIRM_BLOCKS`] 块。满足之前不写任何 `anchor_*`（`project_position`
+    /// 因此是 `NO_POSITION` → 直通），`anchor_absence` 报 `Unconfirmed`。
+    ///
+    /// 【为什么 `project_zero` 要逐位相等】「差不多」不是证据：两次独立比对落在同一处
+    /// 才是这段内容自己的性质，而不是某一块的偶然。
+    #[allow(clippy::too_many_arguments)]
+    fn observe_content_anchor(
+        &self,
+        stream: ProcessStream,
+        anchor: hifishifter_capture::project_map::FeedAnchor,
+        block: hifishifter_capture::anchor_probe::ProbeBlock<'_>,
+        verdict: hifishifter_capture::anchor_probe::ProbeVerdict,
+        hint: i64,
+        revision: u64,
+        first_raw: i64,
+    ) -> (
+        Option<hifishifter_capture::project_map::FeedAnchor>,
+        AnchorAbsence,
+    ) {
+        let geometry = &self.streams[stream.index()];
+        let zero = anchor.project_zero;
+        let blocks_before = geometry.anchor_candidate_blocks.load(Ordering::Acquire);
+        let contiguous = blocks_before > 0
+            && geometry.anchor_candidate_revision.load(Ordering::Acquire) == revision
+            && geometry.anchor_candidate_zero.load(Ordering::Acquire) == zero
+            && block.frames_before == geometry.anchor_candidate_next.load(Ordering::Acquire);
+        let blocks = if contiguous {
+            blocks_before.saturating_add(1)
+        } else {
+            1
+        };
+        if blocks >= CONTENT_CONFIRM_BLOCKS {
+            // 确认：写锚的那六个原子与今天逐字相同（`commit_feed_anchor`）。
+            self.note_anchor_probe(stream, verdict, hint);
+            log::info!(
+                "[capture] anchor confirm: stream={} offset={} blocks={} frames_before={} \
+                 frames={} score={:.3}",
+                stream.as_str(),
+                zero,
+                blocks,
+                block.frames_before,
+                block.frames(),
+                verdict.score,
+            );
+            return self.commit_feed_anchor(stream, anchor, revision, first_raw);
+        }
+        if blocks_before > 0 && !contiguous {
+            // 旧的候选被这一块的内容证据顶掉（零点不同 / 没有首尾相接 / 换了代次）。
+            geometry
+                .anchor_candidate_rejected
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        geometry
+            .anchor_candidate_zero
+            .store(zero, Ordering::Release);
+        geometry.anchor_candidate_next.store(
+            block.frames_before.saturating_add(block.frames() as i64),
+            Ordering::Release,
+        );
+        geometry
+            .anchor_candidate_blocks
+            .store(blocks, Ordering::Release);
+        geometry
+            .anchor_candidate_revision
+            .store(revision, Ordering::Release);
+        self.note_anchor_probe(stream, verdict, hint);
+        (None, AnchorAbsence::Unconfirmed)
+    }
+
+    /// 候选还挂着、这一块没有给出内容结论：把「下一块必须的 `frames_before`」推过它。
+    ///
+    /// 【为什么是加块长而不是别的】`candidate_next` 的语义是「下一块必须是这个
+    /// `frames_before`」。静音 / 过短 / 预算超了 的块也占了喂入域的一段 —— 不推过去，
+    /// 后面那块就永远接不上（候选白等）。
+    fn advance_content_candidate(
+        &self,
+        stream: ProcessStream,
+        probe: Option<hifishifter_capture::anchor_probe::ProbeBlock<'_>>,
+    ) {
+        let Some(block) = probe else {
+            return;
+        };
+        let geometry = &self.streams[stream.index()];
+        geometry.anchor_candidate_next.store(
+            geometry
+                .anchor_candidate_next
+                .load(Ordering::Acquire)
+                .saturating_add(block.frames() as i64),
+            Ordering::Release,
+        );
+    }
+
+    /// 否掉当前的内容候选（如果有）：`anchor_candidate_rejected += 1` 并清掉五格。
+    fn reject_content_candidate(&self, stream: ProcessStream) {
+        let geometry = &self.streams[stream.index()];
+        if geometry.anchor_candidate_blocks.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        geometry
+            .anchor_candidate_rejected
+            .fetch_add(1, Ordering::Relaxed);
+        clear_anchor_candidate(geometry);
+    }
+
+    /// 写一条**已定稿**的锚点（`anchor_*` 的六个原子，与 `7797def72` 逐字相同）。
+    ///
+    /// 【为什么单独一个函数】确认路径与位置规则路径写的是同一组原子；写两遍就会在
+    /// 下一轮改字段时漏掉一边。顺带把内容候选清掉：锚点一旦定稿，候选不再「待确认」。
+    fn commit_feed_anchor(
+        &self,
+        stream: ProcessStream,
+        anchor: hifishifter_capture::project_map::FeedAnchor,
+        revision: u64,
+        first_raw: i64,
+    ) -> (
+        Option<hifishifter_capture::project_map::FeedAnchor>,
+        AnchorAbsence,
+    ) {
+        let geometry = &self.streams[stream.index()];
         geometry
             .anchor_project_zero
             .store(anchor.project_zero, Ordering::Release);
@@ -1559,6 +1763,7 @@ impl ExtensionOwner {
         geometry
             .anchor_source
             .store(anchor.source.code(), Ordering::Release);
+        clear_anchor_candidate(geometry);
         (Some(anchor), AnchorAbsence::None)
     }
 
@@ -1602,12 +1807,28 @@ impl ExtensionOwner {
             ProbeOutcome::Content => "content".to_owned(),
             ProbeOutcome::Undecided(reason) => format!("undecided reason={}", reason.as_str()),
         };
+        // 【候选状态跟着这一行走】`pending=` 是当前挂着的候选（没有就 `-`）；
+        // `confirmed=` 是这条喂入流是否已由内容证据定稿。两者都要能在现场一眼看见
+        // 「content 是候选还是锚」—— 那正是本轮的分界线。
+        let pending = if geometry.anchor_candidate_blocks.load(Ordering::Acquire) > 0 {
+            geometry
+                .anchor_candidate_zero
+                .load(Ordering::Acquire)
+                .to_string()
+        } else {
+            "-".to_owned()
+        };
+        let confirmed = u8::from(
+            hifishifter_capture::project_map::AnchorSource::from_code(
+                geometry.anchor_source.load(Ordering::Acquire),
+            ) == Some(hifishifter_capture::project_map::AnchorSource::Content),
+        );
         // 【这一行必须无条件写】它是「为什么这次没按内容判」的唯一答案。没有它，现场
         // 只有 `anchor=playhead` 一个词，而那既可能是「内容说就是这里」，也可能是
         // 「探测一次都没跑」—— 两种完全不同的故障。
         log::info!(
             "[capture] anchor probe: stream={} frames={} verdict={} offset={} score={:.3} \
-             second={:.3}@{} hint={} policy={}",
+             second={:.3}@{} hint={} policy={} pending={} confirmed={}",
             stream.as_str(),
             verdict.frames,
             reason,
@@ -1617,6 +1838,8 @@ impl ExtensionOwner {
             verdict.second_offset,
             hint,
             policy.as_str(),
+            pending,
+            confirmed,
         );
     }
 
@@ -2714,6 +2937,21 @@ pub(super) fn live_monitor_allowed(
     }
     let host_is_live = evidence.is_none_or(|evidence| evidence.playing || evidence.start_window);
     host_is_live && (pass_kind == CapturePassKind::Realtime || !pass_kind_enabled())
+}
+
+/// 清掉一条流的**内容锚点候选**（五格一起）。
+///
+/// 【为什么一次清五格】它们是一份证据的各个面：只清 `blocks` 会让上一份的 `next`
+/// 被下一份接上；只清 `zero` 会让 `blocks` 继续数 —— 都会把单块放成确认。
+fn clear_anchor_candidate(geometry: &StreamGeometry) {
+    geometry
+        .anchor_candidate_zero
+        .store(NO_POSITION, Ordering::Release);
+    geometry.anchor_candidate_next.store(0, Ordering::Release);
+    geometry.anchor_candidate_blocks.store(0, Ordering::Release);
+    geometry
+        .anchor_candidate_revision
+        .store(0, Ordering::Release);
 }
 
 /// 本块用的锚点来源（`none` = 这一块没有工程位置）。

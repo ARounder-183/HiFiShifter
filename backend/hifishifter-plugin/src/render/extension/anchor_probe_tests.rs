@@ -97,6 +97,20 @@ fn anchor_source(owner: &ExtensionOwner) -> Option<AnchorSource> {
     )
 }
 
+/// 当前内容候选已被连续几块支持（0 = 没有候选）。
+fn candidate_blocks(owner: &ExtensionOwner) -> u32 {
+    owner.streams[ProcessStream::Realtime.index()]
+        .anchor_candidate_blocks
+        .load(Ordering::Acquire)
+}
+
+/// 被否掉的内容候选计数。
+fn candidate_rejected(owner: &ExtensionOwner) -> u64 {
+    owner.streams[ProcessStream::Realtime.index()]
+        .anchor_candidate_rejected
+        .load(Ordering::Acquire)
+}
+
 /// **本轮的主用例：Render As 的锚点从「光标」挪到「内容」。**
 ///
 /// 【现场原形】渲染范围 [15.000, 46.681]，光标停在 39.396 s。宿主首块报
@@ -107,7 +121,15 @@ fn a_render_anchored_on_the_cursor_is_moved_to_the_content() {
     let (owner, samples) = fixture();
     let block = samples[0..BLOCK].to_vec();
     // 喂入域第 0 帧就是片段起点；宿主读数（光标）落在片段窗口里，位置规则会信它。
-    assert_eq!(project(&owner, 0, CURSOR, &block), CLIP_START);
+    // 【一块只是候选】第一次 Content 不写 anchor_*（直通），第二块同零点才定稿。
+    assert_eq!(project(&owner, 0, CURSOR, &block), NO_POSITION);
+    assert_eq!(anchor_source(&owner), None);
+    assert_eq!(absence(&owner), AnchorAbsence::Unconfirmed);
+    let next = samples[BLOCK..2 * BLOCK].to_vec();
+    assert_eq!(
+        project(&owner, BLOCK as i64, CURSOR, &next),
+        CLIP_START + BLOCK as i64
+    );
     assert_eq!(
         anchor_source(&owner),
         Some(AnchorSource::Content),
@@ -127,8 +149,15 @@ fn a_preview_that_starts_mid_item_is_unchanged() {
     let block = samples[start..start + BLOCK].to_vec();
     assert_eq!(
         project(&owner, 0, playhead, &block),
-        playhead,
-        "播放头在片段内时，内容判定给出的就是播放头"
+        NO_POSITION,
+        "第一块 content 只是候选：确认之前不落锚（直通）"
+    );
+    assert_eq!(anchor_source(&owner), None);
+    let next = samples[start + BLOCK..start + 2 * BLOCK].to_vec();
+    assert_eq!(
+        project(&owner, BLOCK as i64, playhead, &next),
+        playhead + BLOCK as i64,
+        "第二块确认后，内容判定给出的就是播放头"
     );
     assert_eq!(anchor_source(&owner), Some(AnchorSource::Content));
 }
@@ -141,12 +170,18 @@ fn a_preview_that_starts_mid_item_is_unchanged() {
 fn the_anchor_is_assigned_exactly_once_per_feed() {
     let (owner, samples) = fixture();
     let first = samples[0..BLOCK].to_vec();
-    assert_eq!(project(&owner, 0, CURSOR, &first), CLIP_START);
+    assert_eq!(project(&owner, 0, CURSOR, &first), NO_POSITION);
+    let second = samples[BLOCK..2 * BLOCK].to_vec();
+    assert_eq!(
+        project(&owner, BLOCK as i64, CURSOR, &second),
+        CLIP_START + BLOCK as i64
+    );
+    assert_eq!(anchor_source(&owner), Some(AnchorSource::Content));
     // 150 块之后，锚点与它记下的首块读数都必须原样不动（150 × 960 = 144 000 帧，
     // 仍在 4 秒素材之内 —— 走出素材之后「没有映射」是**正确**答案，那会把这条
     // 用例变成一条关于素材长度的用例）。
-    let mut tape_frame = 0_i64;
-    for index in 0..150 {
+    let mut tape_frame = BLOCK as i64;
+    for index in 1..150 {
         tape_frame += BLOCK as i64;
         let offset = (index as usize * BLOCK) % (samples.len() - BLOCK);
         let block = samples[offset..offset + BLOCK].to_vec();
@@ -169,16 +204,21 @@ fn the_anchor_is_assigned_exactly_once_per_feed() {
 fn a_decided_anchor_never_changes_mid_feed() {
     let (owner, samples) = fixture();
     let first = samples[0..BLOCK].to_vec();
-    assert_eq!(project(&owner, 0, CURSOR, &first), CLIP_START);
+    assert_eq!(project(&owner, 0, CURSOR, &first), NO_POSITION);
+    let second = samples[BLOCK..2 * BLOCK].to_vec();
+    assert_eq!(
+        project(&owner, BLOCK as i64, CURSOR, &second),
+        CLIP_START + BLOCK as i64
+    );
     // 换一份完全不相干的内容（另一段噪声），宿主读数不变 —— 同一条喂入流。
     // 【为什么 hint 必须不变】缓存键是 `(映射代次, first_raw)`：hint 一变就是
     // **另一条**喂入流，那时重锚是正确行为。这条用例问的是「同一条流里内容变了
     // 会怎样」。
     let other = noise(BLOCK, 99);
-    let position = project(&owner, BLOCK as i64, CURSOR, &other);
+    let position = project(&owner, 2 * BLOCK as i64, CURSOR, &other);
     assert_eq!(
         position,
-        CLIP_START + BLOCK as i64,
+        CLIP_START + 2 * BLOCK as i64,
         "定稿之后只按原锚点推进，内容变化不得改零点"
     );
     assert_eq!(anchor_source(&owner), Some(AnchorSource::Content));
@@ -354,14 +394,136 @@ fn a_render_from_zero_anchors_on_content_when_the_item_is_reached() {
     }
     assert_eq!(anchor_source(&owner), None, "前段一直没有定稿");
     // 喂入域第 720000 帧 = 片段起点（15.000 s）：这一块的内容与素材对上了。
+    // 【第一块只是候选】不写锚（直通）；下一块同零点、首尾相接才确认。
     let block = samples[0..BLOCK].to_vec();
-    assert_eq!(project(&owner, tape_frame, 0, &block), CLIP_START);
-    assert_eq!(anchor_source(&owner), Some(AnchorSource::Content));
-    assert_eq!(absence(&owner), AnchorAbsence::None);
-    // 定稿之后逐帧跟随（锚点不变）。
+    assert_eq!(project(&owner, tape_frame, 0, &block), NO_POSITION);
+    assert_eq!(anchor_source(&owner), None);
+    assert_eq!(absence(&owner), AnchorAbsence::Unconfirmed);
     let next = samples[BLOCK..2 * BLOCK].to_vec();
     assert_eq!(
         project(&owner, tape_frame + BLOCK as i64, 0, &next),
         CLIP_START + BLOCK as i64
     );
+    assert_eq!(anchor_source(&owner), Some(AnchorSource::Content));
+    assert_eq!(absence(&owner), AnchorAbsence::None);
+    // 定稿之后逐帧跟随（锚点不变）。
+    let third = samples[2 * BLOCK..3 * BLOCK].to_vec();
+    assert_eq!(
+        project(&owner, tape_frame + 2 * BLOCK as i64, 0, &third),
+        CLIP_START + 2 * BLOCK as i64
+    );
+}
+
+/// **一块内容判定只是候选**：不写 `anchor_*`，位置留 `NO_POSITION`（直通）。
+///
+/// 【为什么】2026-12-26 的 VEGAS 复测：自相似素材把宿主原声匹配成 `verdict=content`
+/// （0.83–0.95），13 条 `feed begin` 有 11 条是假 `anchor=content` —— 一块 20–25 ms
+/// 的相关不是证据。
+#[test]
+fn a_single_content_verdict_is_only_a_candidate() {
+    let (owner, samples) = fixture();
+    let block = samples[0..BLOCK].to_vec();
+    assert_eq!(project(&owner, 0, CURSOR, &block), NO_POSITION);
+    assert_eq!(anchor_source(&owner), None, "候选不是锚点");
+    assert_eq!(absence(&owner), AnchorAbsence::Unconfirmed);
+    assert!(absence(&owner).is_expected(), "等确认是按设计，不是缺陷");
+    assert_eq!(candidate_blocks(&owner), 1, "候选记下了这一块的支持");
+}
+
+/// **连续两块同零点、首尾相接 → 确认**：这才写 `anchor_*`。
+#[test]
+fn a_second_contiguous_content_verdict_confirms_the_anchor() {
+    let (owner, samples) = fixture();
+    let first = samples[0..BLOCK].to_vec();
+    assert_eq!(project(&owner, 0, CURSOR, &first), NO_POSITION);
+    let second = samples[BLOCK..2 * BLOCK].to_vec();
+    assert_eq!(
+        project(&owner, BLOCK as i64, CURSOR, &second),
+        CLIP_START + BLOCK as i64
+    );
+    assert_eq!(anchor_source(&owner), Some(AnchorSource::Content));
+    assert_eq!(candidate_blocks(&owner), 0, "定稿之后候选不再存在");
+    assert_eq!(absence(&owner), AnchorAbsence::None);
+}
+
+/// **否证会清掉候选**：第二块对不上（no-material）⇒ 候选作废，继续等。
+#[test]
+fn a_content_candidate_is_dropped_by_a_contradicting_verdict() {
+    let (owner, samples) = fixture();
+    let first = samples[0..BLOCK].to_vec();
+    assert_eq!(project(&owner, 0, CURSOR, &first), NO_POSITION);
+    assert_eq!(candidate_blocks(&owner), 1);
+    let miss = noise(BLOCK, 909);
+    assert_eq!(project(&owner, BLOCK as i64, CURSOR, &miss), NO_POSITION);
+    assert_eq!(anchor_source(&owner), None);
+    assert_eq!(candidate_blocks(&owner), 0, "候选被否之后必须清掉");
+    assert_eq!(candidate_rejected(&owner), 1);
+    // 被否之后仍会重新起候选（「继续正常探测」）。
+    let again = samples[2 * BLOCK..3 * BLOCK].to_vec();
+    assert_eq!(
+        project(&owner, 2 * BLOCK as i64, CURSOR, &again),
+        NO_POSITION
+    );
+    assert_eq!(candidate_blocks(&owner), 1, "被否之后仍会重新起候选");
+}
+
+/// **静音块不打断确认**：它没有结论（不是否证），候选只把 `next` 推过它。
+#[test]
+fn a_silent_block_does_not_break_the_confirmation() {
+    let (owner, samples) = fixture();
+    let first = samples[0..BLOCK].to_vec();
+    assert_eq!(project(&owner, 0, CURSOR, &first), NO_POSITION);
+    let silence = vec![0.0_f32; BLOCK];
+    assert_eq!(project(&owner, BLOCK as i64, CURSOR, &silence), NO_POSITION);
+    assert_eq!(absence(&owner), AnchorAbsence::Silent);
+    assert_eq!(candidate_blocks(&owner), 1, "静音没有否证候选");
+    let next = samples[2 * BLOCK..3 * BLOCK].to_vec();
+    assert_eq!(
+        project(&owner, 2 * BLOCK as i64, CURSOR, &next),
+        CLIP_START + 2 * BLOCK as i64,
+        "静音块之后的那一块仍是首尾相接（candidate_next 推过了静音块）"
+    );
+    assert_eq!(anchor_source(&owner), Some(AnchorSource::Content));
+}
+
+/// **序列级：18:01:08 的预览假阳性重放 —— 一块 content 不得定稿。**
+///
+/// 【现场原形】hint=618 000（12.875 s，片段在 16.000 s）→ 内容探针给出
+/// `offset=1 427 453 score=0.950` → 旧实现立刻 `anchor=content`，0.683 s 预卷读错。
+/// 新方案：第一块只起候选（直通）；下一块没续上同一零点 → 候选作废 → 整条流无锚。
+#[test]
+fn a_preview_from_before_the_item_never_anchors_on_a_one_block_match() {
+    let (owner, samples) = fixture();
+    // 自相似素材的一段「假命中」：与素材某处高相关，但不是这条流该在的位置。
+    let hit = samples[96_000..96_000 + BLOCK].to_vec();
+    assert_eq!(
+        project(&owner, 0, 618_000, &hit),
+        NO_POSITION,
+        "一块 content 只是候选"
+    );
+    assert_eq!(anchor_source(&owner), None);
+    assert_eq!(candidate_blocks(&owner), 1);
+    // 下一块没有沿同一个零点续上（现场：假匹配的下一块相关只剩 0.45）。
+    let miss = noise(BLOCK, 909);
+    assert_eq!(project(&owner, BLOCK as i64, 618_000, &miss), NO_POSITION);
+    assert_eq!(anchor_source(&owner), None, "一块 match 不得定稿");
+    assert_eq!(candidate_blocks(&owner), 0);
+    assert_eq!(candidate_rejected(&owner), 1, "候选被否了一次");
+}
+
+/// **序列级：Render As 从 0 起 —— 喂到片段起点后要两块才锚。**
+#[test]
+fn a_render_from_zero_anchors_after_two_blocks_at_the_item() {
+    let (owner, samples) = fixture();
+    let before = noise(BLOCK, 77);
+    assert_eq!(project(&owner, 0, 0, &before), NO_POSITION);
+    let first = samples[0..BLOCK].to_vec();
+    assert_eq!(project(&owner, CLIP_START, 0, &first), NO_POSITION);
+    assert_eq!(anchor_source(&owner), None);
+    let second = samples[BLOCK..2 * BLOCK].to_vec();
+    assert_eq!(
+        project(&owner, CLIP_START + BLOCK as i64, 0, &second),
+        CLIP_START + BLOCK as i64
+    );
+    assert_eq!(anchor_source(&owner), Some(AnchorSource::Content));
 }

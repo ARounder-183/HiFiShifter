@@ -203,7 +203,12 @@ pub struct ProbeBlock<'a> {
 }
 
 impl ProbeBlock<'_> {
-    fn frames(&self) -> usize {
+    /// 这一块参与比较的帧数（双声道取较短的一边；空右平面 = 单声道）。
+    ///
+    /// 【为什么公开】候选确认的判据要拿它算「下一块必须的 `frames_before`」
+    /// （`playback::observe_content_anchor`）。`verdict.frames` 是折出来的格宽
+    /// （`cells × hop`，可能比块短一个不完整的格），不能代替块的真实长度。
+    pub fn frames(&self) -> usize {
         if self.right.is_empty() {
             self.left.len()
         } else {

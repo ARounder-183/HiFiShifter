@@ -279,6 +279,14 @@ impl ExtensionOwner {
                 "anchor_probe_frames_before": self.streams[index]
                     .anchor_probe_frames_before
                     .load(Ordering::Acquire),
+                // 内容锚点的候选：当前候选已被连续几块支持（0 = 没有候选），
+                // 以及被否掉的候选数（假阳性还在不在）。
+                "anchor_candidate_blocks": self.streams[index]
+                    .anchor_candidate_blocks
+                    .load(Ordering::Acquire),
+                "anchor_candidate_rejected": self.streams[index]
+                    .anchor_candidate_rejected
+                    .load(Ordering::Acquire),
             })
         };
         // 【位置记账的汇总读数】三条流加起来：位置由计数器推进的块数、宿主纠正的次数、
