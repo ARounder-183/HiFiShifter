@@ -1,46 +1,41 @@
-//! Content-only anchor candidate state machine.
+//! Anchor position-proof candidate state machine.
 //!
-//! The probe's `Ambiguous` outcome means "this block is not unique enough to name a
-//! position". It is a diagnostic, never evidence: a repeated phrase can produce the
-//! same ambiguous best offset on several adjacent blocks, and treating those blocks
-//! as mutual confirmation locks the feed onto a false anchor.
+//! A proof names `project_zero` (where feed frame 0 lives). Before confirmation a
+//! candidate must be corroborated by every following block: the continuation at
+//! `zero + frames_before` must still match the capture tape. A contradiction
+//! rejects the candidate immediately; a block outside the capture tape is only a
+//! miss and ages the candidate out after the grace window.
 //!
-//! This module is pure: it owns no atomics and does no I/O. The playback layer
-//! snapshots the per-stream candidate into this tracker, observes one block, and
-//! writes the resulting candidate back. Keeping the transition rules here makes them
-//! testable without an audio callback or a host.
+//! This module is pure: no atomics, no I/O. Playback snapshots the per-stream
+//! candidate into it, observes one block, and writes the candidate back.
 
-use crate::anchor_probe::{ProbeOutcome, ProbeVerdict, PROBE_MIN_FRAMES};
-use crate::project_map::FeedAnchor;
+use crate::anchor_proof::{
+    AnchorProof, AnchorProofKind, ANCHOR_PROOF_CONFIRM_BLOCKS, ANCHOR_PROOF_CONFIRM_FRAMES,
+    ANCHOR_PROOF_GRACE_FRAMES, ANCHOR_PROOF_MIN_FRAMES, ANCHOR_PROOF_MIN_NCC,
+};
 
-/// Number of independent `Content` blocks required to confirm a candidate.
-pub const CONTENT_CONFIRM_BLOCKS: u32 = 2;
-/// Minimum total frames across the confirming `Content` blocks.
-pub const CONTENT_CONFIRM_FRAMES: u32 = 1024;
-/// A candidate with no new `Content` evidence for this long is discarded.
-pub const CANDIDATE_GRACE_FRAMES: i64 = 12_000;
-/// Refinement noise tolerance when comparing two `Content` zeros.
-pub const CONTENT_ZERO_TOLERANCE_FRAMES: i64 = 2;
-/// Strict hint-corroborated fast path: minimum score.
-pub const FAST_CONFIRM_MIN_SCORE: f32 = 0.95;
-/// Strict hint-corroborated fast path: minimum `score - second`.
-pub const FAST_CONFIRM_MIN_MARGIN: f32 = 0.20;
+/// Continuation correlation required after a candidate starts.
+const CONTINUATION_MIN_NCC: f32 = crate::anchor_proof::ANCHOR_CONTINUATION_MIN_NCC;
 
-/// A live content-anchor candidate. All fields are evidence about the same
-/// candidate zero; none of them is written into the committed anchor atomics.
+/// A live anchor candidate. None of these fields is written into the committed
+/// anchor atomics until the action is `Confirmed`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ContentAnchorCandidate {
-    /// Refined project frame for feed frame 0.
+pub struct AnchorProofCandidate {
+    /// Project frame for feed frame 0.
     pub zero: i64,
-    /// Number of independent `Content` blocks supporting this zero.
+    /// Which legal proof established the candidate.
+    pub kind: AnchorProofKind,
+    /// Capture take that supplied the proof (diagnostic / map identity).
+    pub take: u64,
+    /// Number of independent supporting blocks.
     pub support_blocks: u32,
-    /// Sum of the frames in those `Content` blocks.
+    /// Sum of the frames in those supporting blocks.
     pub support_frames: u32,
-    /// `frames_before` of the first supporting `Content` block.
+    /// `frames_before` of the first supporting block.
     pub first_evidence_before: i64,
-    /// Feed frame immediately after the latest supporting `Content` block.
+    /// Feed frame immediately after the latest supporting block.
     pub last_evidence_end: i64,
-    /// Blocks observed while the candidate was live that gave no evidence.
+    /// Blocks observed while live that gave no comparable evidence.
     pub misses: u32,
     /// Project-map revision this candidate belongs to.
     pub revision: u64,
@@ -48,21 +43,16 @@ pub struct ContentAnchorCandidate {
     pub first_raw: i64,
 }
 
-impl ContentAnchorCandidate {
-    /// Build the first candidate from one `Content` block.
-    pub fn from_content(
-        zero: i64,
-        frames_before: i64,
-        frames: u32,
-        revision: u64,
-        first_raw: i64,
-    ) -> Self {
+impl AnchorProofCandidate {
+    pub fn from_proof(proof: &AnchorProof, revision: u64, first_raw: i64) -> Self {
         Self {
-            zero,
+            zero: proof.project_zero,
+            kind: proof.kind,
+            take: proof.take,
             support_blocks: 1,
-            support_frames: frames,
-            first_evidence_before: frames_before,
-            last_evidence_end: frames_before.saturating_add(frames as i64),
+            support_frames: proof.frames,
+            first_evidence_before: proof.frames_before,
+            last_evidence_end: proof.frames_before.saturating_add(proof.frames as i64),
             misses: 0,
             revision,
             first_raw,
@@ -70,62 +60,91 @@ impl ContentAnchorCandidate {
     }
 
     fn confirmable(&self) -> bool {
-        self.support_blocks >= CONTENT_CONFIRM_BLOCKS
-            && self.support_frames >= CONTENT_CONFIRM_FRAMES
+        self.support_blocks >= ANCHOR_PROOF_CONFIRM_BLOCKS
+            && self.support_frames >= ANCHOR_PROOF_CONFIRM_FRAMES
     }
 }
 
-/// What changed in the tracker after one observation.
+/// Why a candidate was rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ContentAnchorAction {
-    /// No candidate state change.
+pub enum AnchorRejectReason {
+    ContinuationMismatch,
+    Replaced,
+    Expired,
+    Stale,
+}
+
+impl AnchorRejectReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ContinuationMismatch => "continuation-mismatch",
+            Self::Replaced => "replaced",
+            Self::Expired => "expired",
+            Self::Stale => "stale",
+        }
+    }
+}
+
+/// What changed after one observation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnchorProofAction {
     None,
-    /// First `Content` evidence at this zero.
-    Started { candidate: ContentAnchorCandidate },
-    /// Another independent `Content` block at the same zero.
-    Advanced { candidate: ContentAnchorCandidate },
-    /// New `Content` evidence replaced an older candidate.
-    Replaced {
-        previous: ContentAnchorCandidate,
-        candidate: ContentAnchorCandidate,
+    Started {
+        candidate: AnchorProofCandidate,
     },
-    /// The candidate met the confirmation thresholds.
-    Confirmed { candidate: ContentAnchorCandidate },
-    /// No evidence for too long; the candidate was dropped.
-    Expired { previous: ContentAnchorCandidate },
-    /// Revision or `first_raw` changed; the candidate was dropped.
-    Cleared { previous: ContentAnchorCandidate },
+    Advanced {
+        candidate: AnchorProofCandidate,
+    },
+    Replaced {
+        previous: AnchorProofCandidate,
+        candidate: AnchorProofCandidate,
+    },
+    Confirmed {
+        candidate: AnchorProofCandidate,
+        previous: Option<AnchorProofCandidate>,
+        fast: bool,
+    },
+    Rejected {
+        candidate: AnchorProofCandidate,
+        reason: AnchorRejectReason,
+    },
+    Expired {
+        previous: AnchorProofCandidate,
+    },
+    Cleared {
+        previous: AnchorProofCandidate,
+    },
 }
 
-/// Pure per-stream candidate tracker.
+/// Pure per-stream proof tracker.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ContentAnchorTracker {
-    candidate: Option<ContentAnchorCandidate>,
+pub struct AnchorProofTracker {
+    candidate: Option<AnchorProofCandidate>,
 }
 
-impl ContentAnchorTracker {
-    pub fn from_candidate(candidate: Option<ContentAnchorCandidate>) -> Self {
+impl AnchorProofTracker {
+    pub fn from_candidate(candidate: Option<AnchorProofCandidate>) -> Self {
         Self { candidate }
     }
 
-    pub fn candidate(&self) -> Option<ContentAnchorCandidate> {
+    pub fn candidate(&self) -> Option<AnchorProofCandidate> {
         self.candidate
     }
 
     /// Drop a candidate whose map revision / feed identity changed, or whose last
-    /// `Content` evidence is older than [`CANDIDATE_GRACE_FRAMES`].
+    /// evidence is older than the grace window.
     pub fn expire(
         &mut self,
         frames_before: Option<i64>,
         revision: u64,
         first_raw: i64,
-    ) -> ContentAnchorAction {
+    ) -> AnchorProofAction {
         let Some(candidate) = self.candidate else {
-            return ContentAnchorAction::None;
+            return AnchorProofAction::None;
         };
         if candidate.revision != revision || candidate.first_raw != first_raw {
             self.candidate = None;
-            return ContentAnchorAction::Cleared {
+            return AnchorProofAction::Cleared {
                 previous: candidate,
             };
         }
@@ -133,47 +152,90 @@ impl ContentAnchorTracker {
             if frames_before
                 > candidate
                     .last_evidence_end
-                    .saturating_add(CANDIDATE_GRACE_FRAMES)
+                    .saturating_add(ANCHOR_PROOF_GRACE_FRAMES)
             {
                 self.candidate = None;
-                return ContentAnchorAction::Expired {
+                return AnchorProofAction::Expired {
                     previous: candidate,
                 };
             }
         }
-        ContentAnchorAction::None
+        AnchorProofAction::None
     }
 
-    /// Observe one feed block.
-    ///
-    /// `content_zero` is `Some` only for `ProbeOutcome::Content` whose best offset
-    /// maps onto a project segment. Every other outcome passes `None`: it may age a
-    /// candidate out, but it never creates or confirms one and never clears a live
-    /// candidate.
+    /// Observe one block. `proof` is a fresh legal position proof; `continuation`
+    /// is the sample NCC at the live candidate's `zero + frames_before` (None =
+    /// no comparable evidence).
+    #[allow(clippy::too_many_arguments)]
     pub fn observe(
         &mut self,
-        content_zero: Option<i64>,
+        proof: Option<AnchorProof>,
+        continuation: Option<f32>,
         frames_before: i64,
         frames: u32,
         revision: u64,
         first_raw: i64,
-    ) -> ContentAnchorAction {
-        let expired = self.expire(Some(frames_before), revision, first_raw);
-        let Some(zero) = content_zero else {
-            if expired != ContentAnchorAction::None {
-                return expired;
+        fast_enabled: bool,
+    ) -> AnchorProofAction {
+        let expiry = self.expire(Some(frames_before), revision, first_raw);
+        if let Some(proof) = proof {
+            if let Some(candidate) = self.candidate {
+                if candidate.zero == proof.project_zero {
+                    if frames_before < candidate.last_evidence_end {
+                        return AnchorProofAction::None;
+                    }
+                    let mut advanced = candidate;
+                    advanced.support_blocks = advanced.support_blocks.saturating_add(1);
+                    advanced.support_frames = advanced.support_frames.saturating_add(proof.frames);
+                    advanced.last_evidence_end = frames_before.saturating_add(proof.frames as i64);
+                    if advanced.confirmable() {
+                        self.candidate = None;
+                        return AnchorProofAction::Confirmed {
+                            candidate: advanced,
+                            previous: None,
+                            fast: false,
+                        };
+                    }
+                    self.candidate = Some(advanced);
+                    return AnchorProofAction::Advanced {
+                        candidate: advanced,
+                    };
+                }
             }
-            if let Some(candidate) = self.candidate.as_mut() {
-                candidate.misses = candidate.misses.saturating_add(1);
+            let previous = match expiry {
+                AnchorProofAction::Expired { previous }
+                | AnchorProofAction::Cleared { previous } => Some(previous),
+                _ => self.candidate.take(),
+            };
+            let candidate = AnchorProofCandidate::from_proof(&proof, revision, first_raw);
+            if fast_enabled && is_strong_proof(&proof) {
+                self.candidate = None;
+                return AnchorProofAction::Confirmed {
+                    candidate,
+                    previous,
+                    fast: true,
+                };
             }
-            return ContentAnchorAction::None;
+            self.candidate = Some(candidate);
+            return match previous {
+                Some(previous) => AnchorProofAction::Replaced {
+                    previous,
+                    candidate,
+                },
+                None => AnchorProofAction::Started { candidate },
+            };
+        }
+        match expiry {
+            AnchorProofAction::None => {}
+            action => return action,
+        }
+        let Some(candidate) = self.candidate.as_mut() else {
+            return AnchorProofAction::None;
         };
-
-        if let Some(candidate) = self.candidate.as_mut() {
-            if zero.abs_diff(candidate.zero) <= CONTENT_ZERO_TOLERANCE_FRAMES as u64 {
-                // Re-observing an overlapping block is not independent evidence.
+        match continuation {
+            Some(ncc) if ncc >= CONTINUATION_MIN_NCC => {
                 if frames_before < candidate.last_evidence_end {
-                    return ContentAnchorAction::None;
+                    return AnchorProofAction::None;
                 }
                 candidate.support_blocks = candidate.support_blocks.saturating_add(1);
                 candidate.support_frames = candidate.support_frames.saturating_add(frames);
@@ -181,39 +243,35 @@ impl ContentAnchorTracker {
                 if candidate.confirmable() {
                     let confirmed = *candidate;
                     self.candidate = None;
-                    return ContentAnchorAction::Confirmed {
+                    AnchorProofAction::Confirmed {
                         candidate: confirmed,
-                    };
+                        previous: None,
+                        fast: false,
+                    }
+                } else {
+                    AnchorProofAction::Advanced {
+                        candidate: *candidate,
+                    }
                 }
-                return ContentAnchorAction::Advanced {
-                    candidate: *candidate,
-                };
             }
-        }
-
-        let previous = match expired {
-            ContentAnchorAction::Expired { previous }
-            | ContentAnchorAction::Cleared { previous } => Some(previous),
-            _ => self.candidate.take(),
-        };
-        let candidate =
-            ContentAnchorCandidate::from_content(zero, frames_before, frames, revision, first_raw);
-        self.candidate = Some(candidate);
-        match previous {
-            Some(previous) => ContentAnchorAction::Replaced {
-                previous,
-                candidate,
-            },
-            None => ContentAnchorAction::Started { candidate },
+            Some(_) => {
+                let candidate = *candidate;
+                self.candidate = None;
+                AnchorProofAction::Rejected {
+                    candidate,
+                    reason: AnchorRejectReason::ContinuationMismatch,
+                }
+            }
+            None => {
+                candidate.misses = candidate.misses.saturating_add(1);
+                AnchorProofAction::None
+            }
         }
     }
 }
 
-/// Whether the strict hint-corroborated fast path is enabled.
-///
-/// It is not "trust the hint": it still requires a unique `Content` verdict whose
-/// refined zero happens to equal the hint, with a stronger score and margin than the
-/// ordinary candidate threshold. `HFS_CAPTURE_ANCHOR_FAST=0` turns it off for A/B.
+/// Whether the one-block strong-proof confirmation is enabled.
+/// `HFS_CAPTURE_ANCHOR_FAST=0` turns it off for A/B.
 pub fn fast_confirm_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
@@ -227,148 +285,150 @@ pub fn fast_confirm_enabled() -> bool {
     })
 }
 
-/// Strict single-block confirmation: the content verdict is unique, high-confidence,
-/// and its refined zero equals the hint. This is only allowed when no candidate is
-/// already live (the tracker's Idle state).
-pub fn strict_hint_match(
-    verdict: &ProbeVerdict,
-    anchor: &FeedAnchor,
-    hint: i64,
-    block_frames: usize,
-) -> bool {
-    verdict.outcome == ProbeOutcome::Content
-        && verdict.score >= FAST_CONFIRM_MIN_SCORE
-        && verdict.score - verdict.second >= FAST_CONFIRM_MIN_MARGIN
-        && verdict.offset == hint
-        && anchor.project_zero == hint
-        && verdict.frames >= PROBE_MIN_FRAMES
-        && block_frames >= PROBE_MIN_FRAMES
+fn is_strong_proof(proof: &AnchorProof) -> bool {
+    proof.ncc >= ANCHOR_PROOF_MIN_NCC && proof.frames as usize >= ANCHOR_PROOF_MIN_FRAMES
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project_map::AnchorSource;
 
-    #[test]
-    fn two_content_blocks_at_the_same_zero_confirm() {
-        let mut tracker = ContentAnchorTracker::default();
-        assert!(matches!(
-            tracker.observe(Some(0), 0, 960, 1, 7),
-            ContentAnchorAction::Started { .. }
-        ));
-        assert!(matches!(
-            tracker.observe(Some(0), 960, 960, 1, 7),
-            ContentAnchorAction::Confirmed { .. }
-        ));
-        assert!(
-            tracker.candidate().is_none(),
-            "confirmed candidate is consumed"
-        );
+    fn proof(zero: i64, ncc: f32, frames: u32) -> AnchorProof {
+        AnchorProof {
+            kind: AnchorProofKind::Hint,
+            project_zero: zero,
+            frames_before: 0,
+            frames,
+            offset_in_block: 0,
+            ncc,
+            take: 1,
+        }
     }
 
     #[test]
-    fn no_evidence_never_starts_or_confirms_a_candidate() {
-        let mut tracker = ContentAnchorTracker::default();
-        assert_eq!(
-            tracker.observe(None, 0, 960, 1, 7),
-            ContentAnchorAction::None
-        );
+    fn a_strong_proof_confirms_in_one_block() {
+        let mut tracker = AnchorProofTracker::default();
+        let action = tracker.observe(Some(proof(0, 1.0, 960)), None, 0, 960, 1, 7, true);
+        assert!(matches!(
+            action,
+            AnchorProofAction::Confirmed {
+                fast: true,
+                previous: None,
+                ..
+            }
+        ));
         assert!(tracker.candidate().is_none());
     }
 
     #[test]
-    fn no_evidence_does_not_clear_a_content_candidate() {
-        let mut tracker = ContentAnchorTracker::default();
-        tracker.observe(Some(0), 0, 960, 1, 7);
-        assert_eq!(
-            tracker.observe(None, 960, 960, 1, 7),
-            ContentAnchorAction::None
-        );
-        assert_eq!(tracker.candidate().unwrap().support_blocks, 1);
+    fn a_proof_with_weak_ncc_needs_two_blocks() {
+        let mut tracker = AnchorProofTracker::default();
+        let action = tracker.observe(Some(proof(0, 0.995, 960)), None, 0, 960, 1, 7, true);
+        assert!(matches!(action, AnchorProofAction::Started { .. }));
+        let action = tracker.observe(None, Some(0.999), 960, 960, 1, 7, true);
         assert!(matches!(
-            tracker.observe(Some(0), 1920, 960, 1, 7),
-            ContentAnchorAction::Confirmed { .. }
+            action,
+            AnchorProofAction::Confirmed { fast: false, .. }
         ));
+    }
+
+    #[test]
+    fn fast_confirmation_can_be_disabled() {
+        let mut tracker = AnchorProofTracker::default();
+        let action = tracker.observe(Some(proof(0, 1.0, 960)), None, 0, 960, 1, 7, false);
+        assert!(matches!(action, AnchorProofAction::Started { .. }));
+        let action = tracker.observe(None, Some(1.0), 960, 960, 1, 7, false);
+        assert!(matches!(
+            action,
+            AnchorProofAction::Confirmed { fast: false, .. }
+        ));
+    }
+
+    #[test]
+    fn a_hint_proof_requires_continuation_and_a_mismatch_rejects() {
+        let mut tracker = AnchorProofTracker::default();
+        tracker.observe(Some(proof(100, 0.995, 960)), None, 0, 960, 1, 7, true);
+        let action = tracker.observe(None, Some(0.2), 960, 960, 1, 7, true);
+        assert!(matches!(
+            action,
+            AnchorProofAction::Rejected {
+                reason: AnchorRejectReason::ContinuationMismatch,
+                ..
+            }
+        ));
+        assert!(tracker.candidate().is_none());
+    }
+
+    #[test]
+    fn a_clip_boundary_proof_requires_continuation() {
+        let mut proof = proof(0, 0.995, 960);
+        proof.kind = AnchorProofKind::ClipBoundary;
+        let mut tracker = AnchorProofTracker::default();
+        tracker.observe(Some(proof), None, 0, 960, 1, 7, true);
+        let action = tracker.observe(None, Some(0.1), 960, 960, 1, 7, true);
+        assert!(matches!(action, AnchorProofAction::Rejected { .. }));
+    }
+
+    #[test]
+    fn no_evidence_never_starts_a_candidate() {
+        let mut tracker = AnchorProofTracker::default();
+        assert_eq!(
+            tracker.observe(None, None, 0, 960, 1, 7, true),
+            AnchorProofAction::None
+        );
+        assert!(tracker.candidate().is_none());
     }
 
     #[test]
     fn a_candidate_ages_out_without_evidence() {
-        let mut tracker = ContentAnchorTracker::default();
-        tracker.observe(Some(0), 0, 960, 1, 7);
-        let action = tracker.observe(None, 960 + CANDIDATE_GRACE_FRAMES + 1, 960, 1, 7);
-        assert!(matches!(action, ContentAnchorAction::Expired { .. }));
+        let mut tracker = AnchorProofTracker::default();
+        tracker.observe(Some(proof(0, 0.995, 960)), None, 0, 960, 1, 7, true);
+        let action = tracker.observe(
+            None,
+            None,
+            960 + ANCHOR_PROOF_GRACE_FRAMES + 1,
+            960,
+            1,
+            7,
+            true,
+        );
+        assert!(matches!(action, AnchorProofAction::Expired { .. }));
         assert!(tracker.candidate().is_none());
     }
 
     #[test]
-    fn a_different_content_zero_replaces_the_candidate() {
-        let mut tracker = ContentAnchorTracker::default();
-        tracker.observe(Some(100), 0, 960, 1, 7);
-        let action = tracker.observe(Some(200), 960, 960, 1, 7);
-        assert!(matches!(action, ContentAnchorAction::Replaced { .. }));
+    fn a_new_proof_for_a_different_zero_replaces_the_candidate() {
+        let mut tracker = AnchorProofTracker::default();
+        tracker.observe(Some(proof(100, 0.995, 960)), None, 0, 960, 1, 7, true);
+        let action = tracker.observe(Some(proof(200, 0.995, 960)), None, 960, 960, 1, 7, true);
+        assert!(matches!(action, AnchorProofAction::Replaced { .. }));
         assert_eq!(tracker.candidate().unwrap().zero, 200);
     }
 
     #[test]
-    fn overlapping_content_is_not_independent_evidence() {
-        let mut tracker = ContentAnchorTracker::default();
-        tracker.observe(Some(0), 0, 960, 1, 7);
-        assert_eq!(
-            tracker.observe(Some(0), 0, 960, 1, 7),
-            ContentAnchorAction::None
-        );
-        assert_eq!(tracker.candidate().unwrap().support_blocks, 1);
-    }
-
-    #[test]
     fn revision_and_first_raw_changes_clear_the_candidate() {
-        let mut tracker = ContentAnchorTracker::default();
-        tracker.observe(Some(0), 0, 960, 1, 7);
+        let mut tracker = AnchorProofTracker::default();
+        tracker.observe(Some(proof(0, 0.995, 960)), None, 0, 960, 1, 7, true);
         assert!(matches!(
             tracker.expire(None, 2, 7),
-            ContentAnchorAction::Cleared { .. }
+            AnchorProofAction::Cleared { .. }
         ));
         assert!(tracker.candidate().is_none());
-        tracker.observe(Some(0), 0, 960, 1, 7);
+        tracker.observe(Some(proof(0, 0.995, 960)), None, 0, 960, 1, 7, true);
         assert!(matches!(
             tracker.expire(None, 1, 8),
-            ContentAnchorAction::Cleared { .. }
+            AnchorProofAction::Cleared { .. }
         ));
     }
 
     #[test]
-    fn support_frames_must_reach_the_confirmation_threshold() {
-        let mut tracker = ContentAnchorTracker::default();
-        tracker.observe(Some(0), 0, 400, 1, 7);
-        assert!(matches!(
-            tracker.observe(Some(0), 400, 400, 1, 7),
-            ContentAnchorAction::Advanced { .. }
-        ));
-    }
-
-    #[test]
-    fn strict_hint_match_requires_a_unique_content_verdict_at_the_hint() {
-        let anchor = FeedAnchor {
-            project_zero: 0,
-            feed_end: 10_000,
-            take: 1,
-            source: AnchorSource::Content,
-        };
-        let good = ProbeVerdict {
-            outcome: ProbeOutcome::Content,
-            offset: 0,
-            score: 1.0,
-            second: 0.1,
-            second_offset: 0,
-            frames: PROBE_MIN_FRAMES,
-        };
-        assert!(strict_hint_match(&good, &anchor, 0, PROBE_MIN_FRAMES));
-        let mut wrong = good;
-        wrong.offset = 1;
-        assert!(!strict_hint_match(&wrong, &anchor, 0, PROBE_MIN_FRAMES));
-        let mut weak = good;
-        weak.second = 0.9;
-        assert!(!strict_hint_match(&weak, &anchor, 0, PROBE_MIN_FRAMES));
+    fn overlapping_evidence_is_not_independent() {
+        let mut tracker = AnchorProofTracker::default();
+        tracker.observe(Some(proof(0, 0.995, 960)), None, 0, 960, 1, 7, true);
+        assert_eq!(
+            tracker.observe(Some(proof(0, 0.995, 960)), None, 0, 960, 1, 7, true),
+            AnchorProofAction::None
+        );
+        assert_eq!(tracker.candidate().unwrap().support_blocks, 1);
     }
 }

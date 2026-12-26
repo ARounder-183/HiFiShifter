@@ -190,14 +190,14 @@ impl AnchorAbsence {
     /// 【为什么其余三种合成 `Unconfirmed`】`Auto` 不再回退片段起点之后，`no-material`
     /// / `ambiguous` / `busy` 都是同一件事：还在等证据（输出直通，下一块再试）。
     /// 具体原因由 `anchor probe:` 行给出 —— 这里只回答「是不是按设计的等待」。
-    pub(super) fn from_reason(reason: hifishifter_capture::anchor_probe::ProbeReason) -> Self {
-        use hifishifter_capture::anchor_probe::ProbeReason;
+    pub(super) fn from_proof_failure(
+        reason: hifishifter_capture::anchor_proof::AnchorProofFailure,
+    ) -> Self {
+        use hifishifter_capture::anchor_proof::AnchorProofFailure;
         match reason {
-            ProbeReason::Silent => Self::Silent,
-            ProbeReason::Short => Self::Short,
-            ProbeReason::NoMaterial | ProbeReason::Ambiguous | ProbeReason::Busy => {
-                Self::Unconfirmed
-            }
+            AnchorProofFailure::Silent => Self::Silent,
+            AnchorProofFailure::Short => Self::Short,
+            AnchorProofFailure::NoProof => Self::Unconfirmed,
         }
     }
     /// 这个原因是否**按设计**（输出直通就是正确答案，不是故障）。
@@ -365,6 +365,8 @@ pub(super) struct StreamGeometry {
     pub(super) anchor_take: AtomicU64,
     /// `AnchorSource` 的编码：0 = 没有锚点，1 = 播放头，2 = 片段起点，3 = 内容。
     pub(super) anchor_source: AtomicU8,
+    /// 内容锚点的证明种类（`AnchorProofKind::code`：0 = none，1 = hint，2 = boundary）。
+    pub(super) anchor_proof_kind: AtomicU8,
     /// 建锚时映射表的代次（投影重建 ⇒ 这条锚点可能指向已经不在的片段）。
     pub(super) anchor_revision: AtomicU64,
     /// 本喂入流最近一次求解锚点时**为什么没拿到**（`AnchorAbsence` 的编码；0 = 有）。
@@ -383,9 +385,9 @@ pub(super) struct StreamGeometry {
     pub(super) anchor_score: AtomicU32,
     /// 次优候选相关（f32 位模式）。
     pub(super) anchor_second: AtomicU32,
-    /// 内容判定的 `offset`（喂入流第 0 帧的工程帧）。
+    /// 位置证明的 `project_zero`（喂入流第 0 帧的工程帧）。
     pub(super) anchor_probe_offset: AtomicI64,
-    /// 已经写过日志的探测结论位（见 `playback::note_anchor_probe`）。
+    /// 已经写过日志的证明结论位（见 `playback::note_anchor_proof`）。
     ///
     /// 【为什么是位图】一次探测可能连着给出 `silent` 好几次才定稿，而每条喂入流只该留
     /// 一行 `silent` 与一行最终结论。按结论分桶，既不会把重复的刷屏，也不会把「为什么
@@ -399,6 +401,13 @@ pub(super) struct StreamGeometry {
     pub(super) anchor_probe_attempts: AtomicU32,
     /// 最近一次探测的 `frames_before`（喂入域起点）。用来核对 `offset` 的域。
     pub(super) anchor_probe_frames_before: AtomicI64,
+    /// 命中的 HintProof / ClipBoundaryProof 次数（诊断）。
+    pub(super) anchor_hint_proofs: AtomicU64,
+    pub(super) anchor_boundary_proofs: AtomicU64,
+    /// 最近一次位置证明的 NCC（f32 位模式）。
+    pub(super) anchor_proof_ncc: AtomicU32,
+    /// 被忽略的中间块相似匹配计数；当前实现不做全磁带搜索，因此恒为 0。
+    pub(super) anchor_ignored_interior_matches: AtomicU64,
     /// **内容锚点的候选**：喂入域第 0 帧在工程哪里（清零时写 `NO_POSITION`）。
     ///
     /// 【候选只来自 Content】`Ambiguous` 是「这个位置不唯一」的告警，不是证据：
@@ -413,6 +422,9 @@ pub(super) struct StreamGeometry {
     /// 【有没有候选看 `anchor_candidate_blocks`，不看这一格】`StreamGeometry` 走
     /// `Default`，原子初值是 0，而 0 是一个合法的工程零点 —— 不能拿 0 当「无候选」。
     pub(super) anchor_candidate_zero: AtomicI64,
+    /// 候选证明种类 / take。
+    pub(super) anchor_candidate_kind: AtomicU8,
+    pub(super) anchor_candidate_take: AtomicU64,
     /// 最近一次 `Content` 证据块的终点（喂入域帧）；候选的无证据年龄从它起算。
     pub(super) anchor_candidate_last_end: AtomicI64,
     /// 这个候选已经被几个独立 `Content` 块支持（`0` = 没有候选）。

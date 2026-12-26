@@ -461,7 +461,7 @@ impl ExtensionOwner {
             );
             return;
         }
-        // 【一次发布，两样东西】包络与样本必须同代（见 `anchor_probe::TapeProbe`）。
+        // 【一次发布】证明样本必须与 raw tape 同代（见 `anchor_proof::TapeProbe`）。
         // `publish_shared` 是这里唯一能同时做到「发布」与「留下一个 Arc 给定位器」的
         // 入口；`raw_tape()` 已经 `compact_mono` 过，所以不走 `publish` 那条会原地改
         // 缓冲的路径。

@@ -23,7 +23,9 @@
 //! `FeedTimeline` 的教训。这里用 seqlock：写方（promote / 投影重建，非音频线程）
 //! 极少发生，读方（音频线程）只做有界次数的重试，失败就诚实地回答"没有映射"。
 
-use crate::anchor_probe::{self, ProbeBlock, ProbeOutcome, ProbeVerdict, TapeProbe};
+use crate::anchor_proof::{
+    self, AnchorProof, AnchorProofFailure, AnchorProofKind, ProbeBlock, TapeProbe,
+};
 use hifishifter_plugin_core::sync::MutexExt;
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -81,7 +83,7 @@ pub enum AnchorPolicy {
     Auto,
     Playhead,
     Clip,
-    /// **只接受内容判定**：探测未决时宁可直接通，也不猜一个位置。
+    /// **只接受位置证明**：证明未决时宁可直接通，也不猜一个位置。
     ///
     /// 【为什么需要它】它是一条**不猜**的对照，让「猜错了」与「没猜」在产物上分开。
     /// 钉住域的 `Auto` 现在已经是同样的证据规则；传输域与强制 `Playhead` / `Clip`
@@ -128,10 +130,10 @@ pub enum AnchorSource {
     Playhead,
     /// **强制**片段起点（`HFS_CAPTURE_ANCHOR=clip` 的现场 A/B 对照；`Auto` 不再回退到它）。
     Clip,
-    /// **内容判定**：把这一块与素材本身逐点比过，`project_zero` 就是实测的那个位置。
+    /// **位置证明**：`HintProof` 或 `ClipBoundaryProof` 逐样本证明了 `project_zero`。
     ///
     /// 【为什么它必须是一个独立的来源】它与前两个回答的是不同的问题：前两个问
-    /// 「宿主说的这个数落在窗口里吗」（位置），这一个问「这段内容在素材的哪一处」
+    /// 「宿主说的这个数落在窗口里吗」（位置），这一个问「整条喂入流的第 0 帧在哪」
     /// （身份）。一个数的位置，不能回答它是什么。
     Content,
 }
@@ -194,6 +196,30 @@ impl FeedAnchor {
     }
 }
 
+/// 一条**证明出来的**工程原点：只回答喂入域第 0 帧在工程哪一帧。
+///
+/// 【为什么不带 `feed_end`】锚点是整条喂入流的全局属性；覆盖范围由
+/// [`ProjectMapSegment`] 逐帧查询，才能自然表达多段 / 洞 / 补录。`FeedAnchor`
+/// 的 `feed_end` 只留给强制 `Playhead` / `Clip` 的现场 A/B 路径。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnchorOrigin {
+    pub project_zero: i64,
+    pub take: u64,
+    pub source: AnchorSource,
+    pub proof: AnchorProofKind,
+}
+
+impl AnchorOrigin {
+    pub fn from_proof(proof: &AnchorProof) -> Self {
+        Self {
+            project_zero: proof.project_zero,
+            take: proof.take,
+            source: AnchorSource::Content,
+            proof: proof.kind,
+        }
+    }
+}
+
 /// 无锁的分段映射表（seqlock）。
 ///
 /// 【为什么不直接存一个 `FeedAnchor`】"当前是哪一片"取决于**这一块**的喂入帧号，
@@ -207,7 +233,7 @@ pub struct ProjectMapCell {
     tape_end: [AtomicI64; PROJECT_MAP_SLOTS],
     project_start: [AtomicI64; PROJECT_MAP_SLOTS],
     take: [AtomicU64; PROJECT_MAP_SLOTS],
-    /// 内容定位器的**叶子槽**（见 [`crate::anchor_probe`]）。
+    /// 位置证明样本的**叶子槽**（见 [`crate::anchor_proof`]）。
     ///
     /// 【为什么是 `Mutex` 而不是原子】它装的是一个 `Arc<TapeProbe>`，而 `Arc` 没有
     /// 安全的原子换法（`AtomicPtr` 要自己管引用计数）。纪律是**叶子锁**：锁内只做
@@ -274,6 +300,21 @@ impl ProjectMapCell {
         self.len() == 0
     }
 
+    /// 证明出来的原点逐帧查表：`project = zero + feed_tape`，且该工程帧必须在
+    /// 某个捕获段内。锚点本身不携带结束位置。
+    pub fn project_frame_for_origin(&self, origin: &AnchorOrigin, feed_tape: i64) -> Option<i64> {
+        let project = origin.project_zero.checked_add(feed_tape)?;
+        let (segments, len) = self.read_segments()?;
+        segments[..len]
+            .iter()
+            .any(|segment| {
+                segment.take == origin.take
+                    && project >= segment.project_start
+                    && project < segment.project_end()
+            })
+            .then_some(project)
+    }
+
     /// **本喂入流的工程锚点**：喂入域第 0 帧在工程哪里。
     ///
     /// `hint` 是宿主在**这一块**报的位置（`projectTimeSamples`）。它的可信度取决于
@@ -283,26 +324,24 @@ impl ProjectMapCell {
     ///   * Pinned 域（`feed_local`：VEGAS 预卷 / Render As）：宿主把读数钉住，
     ///     它可能停在最后一次光标上 —— 即使落在片段窗口内，也不是位置证据。
     ///
-    /// 这个便捷入口没有 block，因此没有内容证据；它按 **Pinned 域** 求解。`Auto`
-    /// 在这里返回 `None`（输出直通），等 `anchor_probed` 的内容判定；强制
+    /// 这个便捷入口没有 block，因此没有位置证明；它按 **Pinned 域** 求解。`Auto`
+    /// 在这里返回 `None`（输出直通），等 `anchor_probed` 的位置证明；强制
     /// `Playhead` / `Clip` 仍按 A/B 语义工作。**不退回片段起点**：那是从未被验证
     /// 的猜测（预览可以从片段外起播、Render As 也可以从片段外开始）。
     ///
     /// 读方撞上写方、或表为空时返回 `None` —— 调用方据此退回直通，而不是猜一个位置。
     pub fn anchor(&self, hint: i64, policy: AnchorPolicy) -> Option<FeedAnchor> {
-        // 【为什么这里是 Pinned】这个方法没有 block，也就没有内容证据；它服务的是
+        // 【为什么这里是 Pinned】这个方法没有 block，也就没有位置证明；它服务的是
         // 钉住喂入流的求解（生产路径走 `anchor_probed`）。`Auto` 在钉住域里不拿
         // `hint` 当锚 —— 否则旧的位置兜底会从这个便捷入口重新长回来。
         self.anchor_probed(hint, policy, None, AnchorPositionDomain::Pinned)
             .anchor
     }
 
-    /// 与 [`Self::anchor`] 相同，但允许**用内容回答位置**（见 [`crate::anchor_probe`]）。
+    /// 与 [`Self::anchor`] 相同，但把这一块交给**位置证明**（见 [`crate::anchor_proof`]）。
     ///
-    /// 【为什么把结论与锚点一起交出去】调用方要写两行日志（`feed begin` 的 `probe=`
-    /// 与独立的 `anchor probe:` 行），而这两行都必须能回答「为什么这次没按内容判」。
-    /// 把 verdict 丢掉，那个问题就只剩「anchor=playhead」一个词 —— 那正是本轮之前的
-    /// 现场。
+    /// 【证明与锚点分开】`proof` 只说明这一块是否给出了合法的 `project_zero`；
+    /// 它还不是锚，必须由调用方的 `AnchorProofTracker` 跨块确认。
     pub fn anchor_probed(
         &self,
         hint: i64,
@@ -310,82 +349,80 @@ impl ProjectMapCell {
         block: Option<ProbeBlock<'_>>,
         domain: AnchorPositionDomain,
     ) -> AnchorOutcome {
+        self.anchor_probed_with_candidate(hint, policy, block, domain, None)
+    }
+
+    /// 与 [`Self::anchor_probed`] 相同，同时计算一个 live candidate 的续证相关。
+    ///
+    /// `candidate_zero` 是已确认候选的 `project_zero`；有它时，本块在
+    /// `zero + frames_before` 处与捕获磁带的样本相关随 `continuation` 一起返回。
+    pub fn anchor_probed_with_candidate(
+        &self,
+        hint: i64,
+        policy: AnchorPolicy,
+        block: Option<ProbeBlock<'_>>,
+        domain: AnchorPositionDomain,
+        candidate_zero: Option<i64>,
+    ) -> AnchorOutcome {
         let Some((segments, len)) = self.read_segments() else {
             return AnchorOutcome::default();
         };
         let segments = &segments[..len];
-        // 【诊断：这一块本来会不会因 hint ∈ 窗口得到 Playhead】只有 `Auto` + `Pinned`
-        // 会被域规则压掉。计数在调用方（`playback::feed_anchor`）的 StreamGeometry 里；
-        // 这里把判断带出去，现场就能回答「位置规则是否曾经想锚在 hint 上」。
         let position_anchor_suppressed = matches!(policy, AnchorPolicy::Auto)
             && domain == AnchorPositionDomain::Pinned
             && containing_anchor(segments, hint).is_some();
-        // 【强制策略与关闭开关都走位置规则】`HFS_CAPTURE_ANCHOR=playhead|clip` 是现场
-        // 对照用的强制值；`HFS_CAPTURE_PROBE=off` 是一键退回第七轮行为。两者都不该被
-        // 内容判定绕过 —— 否则「一键对照」就不成立了。**但是 Auto 在钉住域里不能
-        // 退回 hint 锚**：关掉探测只是不跑内容，不是重新打开位置兜底。
+        // 强制策略与关闭开关仍走位置规则；Auto 在钉住域不拿 hint 当锚。
         if matches!(policy, AnchorPolicy::Playhead | AnchorPolicy::Clip)
-            || !anchor_probe::probe_enabled()
+            || !anchor_proof::proof_enabled()
         {
             return AnchorOutcome {
                 anchor: positional_anchor(segments, hint, policy, domain),
-                probe: None,
-                content_candidate: None,
+                proof: None,
+                continuation: None,
+                proof_failure: None,
                 position_anchor_suppressed,
             };
         }
         if let (Some(block), Some(probe)) = (block, self.probe_snapshot()) {
-            // 【两个假设先测】片段起点与宿主读数 —— 它们覆盖了现场的全部历史用例。
-            let mut hypotheses = [0_i64; 2];
-            let mut count = 0_usize;
-            if let Some(earliest) = earliest_segment(segments) {
-                hypotheses[count] = earliest.project_start;
-                count += 1;
-            }
-            if hint >= 0 {
-                hypotheses[count] = hint;
-                count += 1;
-            }
-            let verdict = anchor_probe::locate(
-                &block,
-                &probe.envelope,
-                probe.samples.left(),
-                probe.samples.right(),
-                &hypotheses[..count],
-            );
-            // 【候选准入】只有 `Content` 可以成为候选。`Ambiguous` 是
-            // `score − second < margin` 的告警：重复素材上的多个近等峰可能连续
-            // 几块给出同一个假零点，所以它**不是**证据，既不能建候选也不能参与确认。
-            // 它仍随 `probe` 一起交给调用方做诊断。
-            let content_candidate = match verdict.outcome {
-                ProbeOutcome::Content if verdict.score >= anchor_probe::probe_min_score() => {
-                    anchor_at(segments, verdict.offset, block.frames_before)
+            let samples = probe.samples.as_ref();
+            // 只验证两个合法假设：宿主 hint，或已知捕获段起点。任何中间块的
+            // 相似度都不会进入这里 —— 没有全磁带搜索。两个证明同时成立且零点一致
+            // 时优先报 boundary（更本质的地标）；互相矛盾则宁可不锚。
+            let hint_proof = anchor_proof::prove_hint(&block, hint, segments, samples);
+            let boundary_proof = anchor_proof::prove_clip_boundary(&block, segments, samples);
+            let proof = match (hint_proof, boundary_proof) {
+                (Some(hint_proof), Some(boundary_proof))
+                    if hint_proof.project_zero == boundary_proof.project_zero =>
+                {
+                    Some(boundary_proof)
                 }
-                _ => None,
+                (Some(_), Some(_)) => None,
+                (Some(hint_proof), None) => Some(hint_proof),
+                (None, Some(boundary_proof)) => Some(boundary_proof),
+                (None, None) => None,
             };
-            let anchor = if verdict.outcome == ProbeOutcome::Content {
-                // 【内容说得出位置，但映射表里没有那一片】这不是位置规则能补的，退回
-                // 位置规则并把 verdict 一起交出去（日志里能看到 offset 与分数的矛盾）。
-                content_candidate
-            } else {
-                None
-            };
+            let continuation = candidate_zero
+                .and_then(|zero| anchor_proof::continuation_ncc(&block, zero, segments, samples));
+            let proof_failure = (proof.is_none() && candidate_zero.is_none())
+                .then(|| anchor_proof::proof_failure(&block));
             return AnchorOutcome {
-                anchor: anchor.or_else(|| positional_anchor(segments, hint, policy, domain)),
-                probe: Some(verdict),
-                content_candidate,
+                anchor: positional_anchor(segments, hint, policy, domain),
+                proof,
+                continuation,
+                proof_failure,
                 position_anchor_suppressed,
             };
         }
         AnchorOutcome {
             anchor: positional_anchor(segments, hint, policy, domain),
-            probe: None,
-            content_candidate: None,
+            proof: None,
+            continuation: None,
+            proof_failure: None,
             position_anchor_suppressed,
         }
     }
 
-    /// 发布（或撤销）内容定位器。**只允许非音频线程**，且必须与样本**同一次**发布。
+    /// 发布（或撤销）位置证明样本。**只允许非音频线程**，且必须与样本**同一次**发布。
     pub fn publish_probe(&self, probe: Option<Arc<TapeProbe>>) {
         *self.probe.lock_or_recover() = probe;
     }
@@ -428,23 +465,17 @@ impl ProjectMapCell {
     }
 }
 
-/// 一次锚点求解的完整产物：锚点 + 内容探测的结论。
-///
-/// 【为什么两者一起交出去】调用方要写两行日志，而它们回答的是两个不同的问题：
-/// 「这一块被当成工程哪一段」与「凭什么」。只要锚点，第二行就只剩一个 `anchor=` 词 ——
-/// 那正是本轮之前的现场。
+/// 一次锚点求解的完整产物：位置锚 + 本块的位置证明 + 候选续证。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AnchorOutcome {
-    /// `None` = 这一轮没有锚点（映射表为空 / 正在写 / 静音块还没定稿）。
+    /// 位置规则给出的锚（强制 Playhead/Clip，或传输域 Auto）。内容证明不用它。
     pub anchor: Option<FeedAnchor>,
-    /// `None` = 这一轮没跑内容探测（强制策略 / 关掉开关 / 没有素材）。
-    pub probe: Option<ProbeVerdict>,
-    /// 内容探测给出的**候选**：仅 `ProbeOutcome::Content`，且 best offset 落在某一片上。
-    ///
-    /// 【它不是锚】候选还必须由调用方用独立 `Content` 块确认；在确认前不得写任何
-    /// `anchor_*`。`Ambiguous` 永远不是候选：它表示这个位置不唯一，重复素材可能
-    /// 连续几块给出同一个假零点。
-    pub content_candidate: Option<FeedAnchor>,
+    /// 本块是否给出了合法的位置证明（HintProof / ClipBoundaryProof）。
+    pub proof: Option<AnchorProof>,
+    /// live candidate 在 `zero + frames_before` 处的样本相关；None = 无可比证据。
+    pub continuation: Option<f32>,
+    /// 本块没有证明时的原因（silent / short / no-proof）。
+    pub proof_failure: Option<AnchorProofFailure>,
     /// 这一块本来会因 `hint` 落在片段窗口内得到 `AnchorSource::Playhead`，但被
     /// 钉住域的域规则压掉了。诊断用；它回答「位置规则是否曾经想锚在 hint 上」。
     pub position_anchor_suppressed: bool,
@@ -547,44 +578,6 @@ fn containing_anchor(segments: &[ProjectMapSegment], hint: i64) -> Option<FeedAn
     })
 }
 
-/// 工程上最早的那一片（内容探测的「片段起点」假设就用它）。
-fn earliest_segment(segments: &[ProjectMapSegment]) -> Option<&ProjectMapSegment> {
-    segments
-        .iter()
-        .filter(|segment| segment.frames() > 0)
-        .min_by_key(|segment| (segment.project_start, segment.take))
-}
-
-/// 把「喂入流第 0 帧在工程第 `offset` 帧」变成一个 `FeedAnchor`。
-///
-/// 【`feed_end` 怎么算】它回答「这条流还能走多远」，因此必须是**这一片剩余的长度**：
-/// `segment.project_end() - offset`。用片段的整段长度会让流走出片段之后仍然「有映射」，
-/// 输出把片段之后的内容当成片段的一部分继续处理 —— 那比直通糟得多。
-fn anchor_at(
-    segments: &[ProjectMapSegment],
-    offset: i64,
-    frames_before: i64,
-) -> Option<FeedAnchor> {
-    let here = offset.saturating_add(frames_before);
-    let segment = segments
-        .iter()
-        .find(|segment| here >= segment.project_start && here < segment.project_end())
-        .or_else(|| {
-            segments
-                .iter()
-                .find(|segment| offset >= segment.project_start && offset < segment.project_end())
-        })?;
-    let feed_end = segment.project_end().saturating_sub(offset);
-    if feed_end <= 0 {
-        return None;
-    }
-    Some(FeedAnchor {
-        project_zero: offset,
-        feed_end,
-        take: segment.take,
-        source: AnchorSource::Content,
-    })
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -604,7 +597,7 @@ mod tests {
         }
     }
 
-    /// **不变量：宿主读数在片段窗口外、又没有内容证据 ⇒ Auto 没有锚点（直通）。**
+    /// **不变量：宿主读数在片段窗口外、又没有位置证明 ⇒ Auto 没有锚点（直通）。**
     ///
     /// 【现场原形】片段起点 28.000 s（= 1 344 000 帧），宿主 `projectTimeSamples` 被
     /// VEGAS 留在 893 720（18.62 s）。旧实现把「窗口外」当成「不是播放头」，再退回
@@ -617,7 +610,7 @@ mod tests {
         let cell = cell(&[segment(0, 1_581_056, 28 * RATE, 1)]);
         assert!(
             cell.anchor(893_720, AnchorPolicy::Auto).is_none(),
-            "窗口外 + 没有内容证据 ⇒ 没有锚点"
+            "窗口外 + 没有位置证明 ⇒ 没有锚点"
         );
         assert!(cell.anchor(0, AnchorPolicy::Auto).is_none());
         // 现场 A/B 对照：Clip 策略仍然按片段起点建锚。
@@ -846,13 +839,14 @@ mod tests {
         assert_eq!(forced.project(0), Some(outside));
     }
 
-    struct RepeatedTape {
+    struct ProofTape {
+        origin: i64,
         left: Vec<f32>,
     }
 
-    impl crate::anchor_probe::TapeSamples for RepeatedTape {
+    impl crate::anchor_proof::TapeSamples for ProofTape {
         fn origin(&self) -> i64 {
-            0
+            self.origin
         }
         fn left(&self) -> &[f32] {
             &self.left
@@ -877,39 +871,56 @@ mod tests {
             .collect()
     }
 
-    /// **Ambiguous 不是候选**：重复素材的 best offset 只能作为诊断，不能进入
-    /// 内容锚候选；否则两块同零点会把假位置确认成锚。
+    /// 证明出来的原点不带 feed_end；覆盖范围由分段表逐帧回答（多段 / 洞）。
     #[test]
-    fn an_ambiguous_best_offset_is_not_a_content_candidate() {
-        let mut left = map_test_noise(192_000, 17);
-        let copy = left[0..1_920].to_vec();
-        left[96_000..97_920].copy_from_slice(&copy);
+    fn the_anchor_origin_uses_the_map_for_multiple_segments() {
+        let cell = cell(&[
+            segment(0, 1_000, 10_000, 1),
+            segment(1_000, 2_000, 20_000, 1),
+        ]);
+        let origin = AnchorOrigin {
+            project_zero: 9_000,
+            take: 1,
+            source: AnchorSource::Content,
+            proof: AnchorProofKind::ClipBoundary,
+        };
+        assert_eq!(cell.project_frame_for_origin(&origin, 1_000), Some(10_000));
+        assert_eq!(cell.project_frame_for_origin(&origin, 1_999), Some(10_999));
+        assert_eq!(cell.project_frame_for_origin(&origin, 2_000), None);
+        // The hole is not covered, but the next segment still is.
+        assert_eq!(cell.project_frame_for_origin(&origin, 11_000), Some(20_000));
+        assert_eq!(cell.project_frame_for_origin(&origin, 11_999), Some(20_999));
+        assert_eq!(cell.project_frame_for_origin(&origin, 12_000), None);
+    }
+
+    /// 一个中间的重复块不会生成证明：没有 hint 命中，也没有段起点。
+    #[test]
+    fn an_interior_similarity_is_not_a_proof() {
+        let left = map_test_noise(192_000, 17);
         let cell = ProjectMapCell::default();
         cell.publish(1, &[segment(0, 192_000, 0, 1)]);
         let probe = Arc::new(
-            crate::anchor_probe::TapeProbe::new(Arc::new(RepeatedTape { left: left.clone() }))
-                .expect("tape probe"),
+            crate::anchor_proof::TapeProbe::new(Arc::new(ProofTape {
+                origin: 0,
+                left: left.clone(),
+            }))
+            .expect("tape probe"),
         );
         cell.publish_probe(Some(probe));
         let outcome = cell.anchor_probed(
-            0,
+            1_000_000,
             AnchorPolicy::Auto,
             Some(ProbeBlock {
-                left: &left[0..960],
+                left: &left[48_000..48_000 + 960],
                 right: &[],
-                frames_before: 0,
+                frames_before: 48_000,
             }),
             AnchorPositionDomain::Pinned,
         );
-        assert!(matches!(
-            outcome.probe.map(|verdict| verdict.outcome),
-            Some(ProbeOutcome::Undecided(
-                crate::anchor_probe::ProbeReason::Ambiguous
-            ))
-        ));
         assert!(
-            outcome.content_candidate.is_none(),
-            "Ambiguous best offset 不得成为内容锚候选"
+            outcome.proof.is_none(),
+            "an interior match is not a position proof"
         );
+        assert!(outcome.anchor.is_none());
     }
 }

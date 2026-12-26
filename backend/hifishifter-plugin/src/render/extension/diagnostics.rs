@@ -279,6 +279,21 @@ impl ExtensionOwner {
                 "anchor_probe_frames_before": self.streams[index]
                     .anchor_probe_frames_before
                     .load(Ordering::Acquire),
+                "anchor_hint_proofs": self.streams[index]
+                    .anchor_hint_proofs
+                    .load(Ordering::Acquire),
+                "anchor_boundary_proofs": self.streams[index]
+                    .anchor_boundary_proofs
+                    .load(Ordering::Acquire),
+                "anchor_proof_ncc": f32::from_bits(
+                    self.streams[index].anchor_proof_ncc.load(Ordering::Acquire),
+                ),
+                "anchor_proof_kind": self.streams[index]
+                    .anchor_proof_kind
+                    .load(Ordering::Acquire),
+                "anchor_ignored_interior_matches": self.streams[index]
+                    .anchor_ignored_interior_matches
+                    .load(Ordering::Acquire),
                 // 内容锚点的候选：当前候选已被连续几块支持（0 = 没有候选），
                 // 以及被否掉的候选数（假阳性还在不在）。
                 "anchor_candidate_blocks": self.streams[index]
@@ -290,10 +305,16 @@ impl ExtensionOwner {
                 "anchor_candidate_misses": self.streams[index]
                     .anchor_candidate_misses
                     .load(Ordering::Acquire),
+                "anchor_candidate_kind": self.streams[index]
+                    .anchor_candidate_kind
+                    .load(Ordering::Acquire),
+                "anchor_candidate_take": self.streams[index]
+                    .anchor_candidate_take
+                    .load(Ordering::Acquire),
                 "anchor_candidate_rejected": self.streams[index]
                     .anchor_candidate_rejected
                     .load(Ordering::Acquire),
-                // 【内容证据的累计读数】只由 Content 建立候选；Ambiguous 只计数。
+                // 【位置证明候选的累计读数】合法证明建立候选；中间相似度不参与。
                 "anchor_content_candidates": self.streams[index]
                     .anchor_content_candidates
                     .load(Ordering::Acquire),

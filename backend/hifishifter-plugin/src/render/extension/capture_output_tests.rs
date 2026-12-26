@@ -7,7 +7,7 @@
 use super::*;
 use crate::capture::InputBlock;
 use crate::render::extension::timebase::TimebaseKind;
-use hifishifter_capture::anchor_probe::{ProbeBlock, TapeSamples};
+use hifishifter_capture::anchor_proof::{ProbeBlock, TapeSamples};
 
 /// 一个"宿主把本插件当普通插入"的 owner：从未绑定、形态未定、窗口也没开过。
 ///
@@ -100,7 +100,7 @@ fn record_at(owner: &Arc<ExtensionOwner>, start: i64, frames: usize) {
     owner.capture().stop().unwrap();
 }
 
-/// 内容锚定用例用的非周期素材（与 anchor_probe_tests 同一生成器）。
+/// 位置证明用例用的非周期素材（与 anchor_probe_tests 同一生成器）。
 struct AnchorTape {
     origin: i64,
     left: Vec<f32>,
@@ -133,7 +133,7 @@ fn anchor_noise(frames: usize, seed: u64) -> Vec<f32> {
         .collect()
 }
 
-/// **不变量：宿主读数在片段之外、又没有内容证据 ⇒ 没有锚点（直通），不是片段起点。**
+/// **不变量：宿主读数在片段之外、又没有位置证明 ⇒ 没有锚点（直通），不是片段起点。**
 ///
 /// 【现场原形】VEGAS 把捕获片段放在 28.000 s，projectTimeSamples 却停在 18.62 s。
 /// 旧实现据此退回片段起点 —— 那是猜的：同样形状的现场（预览从片段外起播 /
@@ -145,11 +145,11 @@ fn a_playhead_outside_the_clip_is_not_a_guess() {
     const START: i64 = 28 * RATE;
     let owner = insert_owner();
     record_at(&owner, START, RATE as usize);
-    // 宿主读数（893 720 = 18.62 s）在片段窗口外；这一轮也没有样本可做内容判定。
+    // 宿主读数（893 720 = 18.62 s）在片段窗口外；这一轮也没有样本可做位置证明。
     assert_eq!(
         owner.project_position_for_tape(0, 893_720, 893_720),
         super::NO_POSITION,
-        "窗口外 + 没有内容证据 ⇒ 没有锚点（直通）"
+        "窗口外 + 没有位置证明 ⇒ 没有锚点（直通）"
     );
     // 现场 A/B 对照：Clip 策略仍然按片段起点换算。
     let forced = owner
@@ -170,13 +170,13 @@ fn a_playhead_outside_the_clip_is_not_a_guess() {
     );
 }
 
-/// **不变量：预览从播放头起播、没有内容证据 ⇒ 没有锚点；显式 Playhead 才回到旧行为。**
+/// **不变量：预览从播放头起播、没有位置证明 ⇒ 没有锚点；显式 Playhead 才回到旧行为。**
 ///
 /// 【现场原形】VEGAS 预览：片段在 15.000 s，播放头在 33.625 s（1 614 000），预卷从
 /// 播放头开始喂 9 040 帧。旧规则把 `hint ∈ 窗口` 当播放头；Render As 把同一个数
 /// 留在上一次光标上时，那就是整段偏移的来源。钉住域的 `Auto` 不再接受它。
 #[test]
-fn a_preview_that_starts_mid_item_has_no_anchor_without_content_evidence() {
+fn a_preview_that_starts_mid_item_has_no_anchor_without_position_evidence() {
     const RATE: i64 = 48_000;
     const START: i64 = 15 * RATE;
     let owner = insert_owner();
@@ -186,7 +186,7 @@ fn a_preview_that_starts_mid_item_has_no_anchor_without_content_evidence() {
     assert_eq!(
         owner.project_position_for_tape(0, playhead, playhead),
         super::NO_POSITION,
-        "没有内容证据的钉住域没有位置证据"
+        "没有位置证明的钉住域没有位置证据"
     );
     assert_eq!(
         owner.project_position_for_tape(9_040, playhead, playhead),
@@ -264,8 +264,8 @@ fn the_anchor_is_chosen_once_per_feed() {
             playhead,
             Some(first),
         ),
-        NO_POSITION,
-        "第一块只是候选"
+        START,
+        "段起点边界证明在首块直接定稿"
     );
     let second = ProbeBlock {
         left: &left[BLOCK..2 * BLOCK],
@@ -281,7 +281,7 @@ fn the_anchor_is_chosen_once_per_feed() {
             Some(second),
         ),
         START + BLOCK as i64,
-        "第二块确认内容锚"
+        "确认后按同一锚点逐帧推进"
     );
     // 同一条流的首块 raw 不变；后面的块即使把 hint 改成别的数，也读已定稿的锚。
     assert_eq!(
