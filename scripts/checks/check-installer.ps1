@@ -225,6 +225,20 @@ Assert-That 'NSIS expands the CLAP resource path once and uses the same value fo
     }
     'single runtime expansion unites SetOutPath, File and WriteRegStr'
 }
+Assert-That 'release installer pins the CLAP resource root to ProgramData under the all context' {
+    $testBranch = $nsiSource.IndexOf('!ifdef HFS_TEST_MODE')
+    if ($testBranch -lt 0) { throw 'HFS_TEST_MODE block missing from the installer' }
+    $elseBranch = $nsiSource.IndexOf('!else', $testBranch)
+    if ($elseBranch -lt 0) { throw 'release branch missing after HFS_TEST_MODE' }
+    $releaseBranch = $nsiSource.Substring($elseBranch)
+    if (!$releaseBranch.Contains('!define HFS_CLAP_RES_DIR "$APPDATA\HiFiShifter\plugin-resources"')) {
+        throw 'release branch does not place CLAP resources in %ProgramData%\HiFiShifter\plugin-resources'
+    }
+    if (!$releaseBranch.Contains('!define HFS_CLAP_RES_CONTEXT all')) {
+        throw 'release CLAP resource context is not all (macro would expand to the roaming user path)'
+    }
+    'release = %APPDATA% (all) = %ProgramData%\HiFiShifter\plugin-resources'
+}
 
 $nsisArgs = @(
     '/INPUTCHARSET', 'UTF8', '/DHFS_TEST_MODE',
@@ -538,6 +552,50 @@ try {
             throw "ClapResDir points at '$registered' but resources were installed to '$clapResDir'"
         }
         'ClapResDir matches actual resource directory'
+    }
+    # [Why the entry probe needs the shared-root test seam] In HFS_TEST_MODE the test installer
+    # (correctly) puts CLAP resources under the per-user gate directory, not ProgramData. Point
+    # the shared candidate at that directory with HIFISHIFTER_PLUGIN_SHARED_RESOURCES only for
+    # this probe: the candidate-selection path and the <root>/frontend/plugin.html criterion
+    # are then exercised end-to-end by the installed .clap, while the editor-assets override
+    # stays unset so it cannot mask a broken resolver.
+    Assert-That 'installed CLAP resolves the shared resource root in a clean entry probe' {
+        $probeRoot = Join-Path $env:TEMP ('hfs-clap-probe-' + [Guid]::NewGuid().ToString('N'))
+        $probeLog = Join-Path $probeRoot 'plugin.log'
+        $probeLocal = Join-Path $probeRoot 'local'
+        New-Item -ItemType Directory -Force $probeRoot, $probeLocal | Out-Null
+        $savedEnv = @{}
+        foreach ($name in @('HIFISHIFTER_PLUGIN_EDITOR_ASSETS', 'HIFISHIFTER_PLUGIN_LOG', 'HIFISHIFTER_LOG_VERBOSITY', 'HIFISHIFTER_PLUGIN_SHARED_RESOURCES', 'HIFISHIFTER_MODELS_DIR', 'HIFISHIFTER_CONFIG_DIR', 'HIFISHIFTER_LOG_DIR', 'LOCALAPPDATA')) {
+            $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        }
+        try {
+            [Environment]::SetEnvironmentVariable('HIFISHIFTER_PLUGIN_EDITOR_ASSETS', $null, 'Process')
+            [Environment]::SetEnvironmentVariable('HIFISHIFTER_PLUGIN_LOG', $probeLog, 'Process')
+            # The default verbosity is Low (WARN only); the roots are reported at INFO.
+            [Environment]::SetEnvironmentVariable('HIFISHIFTER_LOG_VERBOSITY', 'medium', 'Process')
+            [Environment]::SetEnvironmentVariable('HIFISHIFTER_PLUGIN_SHARED_RESOURCES', $clapResDir, 'Process')
+            [Environment]::SetEnvironmentVariable('HIFISHIFTER_MODELS_DIR', $modelDir, 'Process')
+            [Environment]::SetEnvironmentVariable('HIFISHIFTER_CONFIG_DIR', (Join-Path $probeRoot 'config'), 'Process')
+            [Environment]::SetEnvironmentVariable('HIFISHIFTER_LOG_DIR', (Join-Path $probeRoot 'logs'), 'Process')
+            [Environment]::SetEnvironmentVariable('LOCALAPPDATA', $probeLocal, 'Process')
+            $probeHost = Join-Path $root 'scripts\clap\windows\probe-entry.ps1'
+            & pwsh -NoProfile -File $probeHost -ModulePath (Join-Path $clapDir 'HiFiShifter.clap')
+            if ($LASTEXITCODE -ne 0) { throw "CLAP entry probe host exited with code $LASTEXITCODE" }
+            if (!(Test-Path -LiteralPath $probeLog)) { throw "CLAP entry probe produced no log: $probeLog" }
+            $log = Get-Content -LiteralPath $probeLog -Raw
+            foreach ($bad in @('models unavailable', 'frontend unavailable', 'plugin frontend assets missing', 'Plugin model directory unavailable')) {
+                if ($log.Contains($bad)) { throw "installed CLAP entry probe logged '$bad'" }
+            }
+            $frontendLine = 'frontend: ' + (Join-Path $clapResDir 'frontend')
+            if (!$log.Contains($frontendLine)) { throw "entry probe did not resolve the shared frontend root '$frontendLine'" }
+            $modelsLine = 'models: ' + $modelDir
+            if (!$log.Contains($modelsLine)) { throw "entry probe did not resolve the shared model root '$modelsLine'" }
+            'entry init/deinit clean; shared frontend + models resolved'
+        }
+        finally {
+            foreach ($name in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnv[$name], 'Process') }
+            Remove-Item -LiteralPath $probeRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
     # If the installer really shipped other platforms' binaries, this catches it too (staging checked
     # before compile, installed location checked after).

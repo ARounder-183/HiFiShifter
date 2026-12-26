@@ -1,5 +1,10 @@
 ﻿# CLAP Windows artifact self-check: exported symbols, black-box load, ARA capabilities.
-param([Parameter(Mandatory=$true)][string]$ModulePath)
+param(
+    [Parameter(Mandatory=$true)][string]$ModulePath,
+    # Install layout: resources live in %ProgramData%\HiFiShifter\plugin-resources, not beside
+    # the .clap. Pass the shared root explicitly (or let the default below find it).
+    [string]$ResourcesDir = ''
+)
 $ErrorActionPreference = "Stop"
 # [Why this script imports the MSVC environment itself] It ends with a cargo command (the ABI
 # layout oracle), so it needs cl.exe AND a pinned CMake generator. It used to import only
@@ -13,16 +18,22 @@ if (!(Test-Path -LiteralPath $ModulePath)) { throw "CLAP module missing: $Module
 # shows up as the host scanning the plugin yet showing only a blank window (the frontend was
 # never loaded).
 $moduleDir = Split-Path -Parent $ModulePath
-$resources = Join-Path $moduleDir "HiFiShifter-resources"
+$resources = if ($ResourcesDir) { $ResourcesDir } else { Join-Path $moduleDir "HiFiShifter-resources" }
+if (!$ResourcesDir -and !(Test-Path -LiteralPath $resources)) {
+    # Windows installer layout: the public CLAP directory holds only the .clap; the shared
+    # resource root is %ProgramData%\HiFiShifter\plugin-resources (same as the installer macro).
+    $shared = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) "HiFiShifter\plugin-resources"
+    if (Test-Path -LiteralPath $shared) { $resources = $shared }
+}
 $frontend = Join-Path $resources "frontend\plugin.html"
 $manifest = Join-Path $resources "models\models.json"
-if (!(Test-Path -LiteralPath $frontend)) { throw "CLAP frontend assets missing: $frontend" }
+if (!(Test-Path -LiteralPath $frontend)) { throw "CLAP frontend assets missing: $frontend (resource root: $resources)" }
 if (!(Test-Path -LiteralPath $manifest)) { throw "CLAP model manifest missing: $manifest" }
 $bridge = Join-Path $resources "bin\hfs-mcp-bridge.exe"
 if (!(Test-Path -LiteralPath $bridge) -or (Get-Item -LiteralPath $bridge).Length -eq 0) {
     throw "CLAP stdio bridge missing: $bridge"
 }
-Write-Host "OK   resources: frontend + models.json next to the module"
+Write-Host "OK   resources: frontend + models.json in $resources"
 # WebView2's user data directory must live under %LOCALAPPDATA%\HiFiShifter\webview: the
 # module itself sits in Program Files, and once the profile appears in the resource tree the
 # browser process loses write access to its data directory (hosts pop up "Microsoft Edge

@@ -187,3 +187,20 @@ pub(crate) fn frontend_directory() -> Result<PathBuf, String> {
         hifishifter_plugin_core::resource_root::frontend_dir()
     }
 }
+
+/// 入口处报告一次前端目录解析结果。
+///
+/// 【为什么值得一条日志】模块加载时除了模型，只有前端目录的根同样来自同一个资源
+/// 解析器；探针/安装门禁要在「没有打开窗口」的情况下证明这里选的是完整资源根，
+/// 而不是等宿主开了编辑器才知道。只记第一次，重复的 `initialize_resources` 不刷屏。
+pub(crate) fn log_frontend_directory_once() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if LOGGED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    match frontend_directory() {
+        Ok(path) => crate::log_line(&format!("frontend: {}", path.display())),
+        Err(error) => crate::log_line(&format!("frontend unavailable: {error}")),
+    }
+}

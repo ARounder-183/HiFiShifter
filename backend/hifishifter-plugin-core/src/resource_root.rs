@@ -154,6 +154,17 @@ fn shared_plugin_resources_at(programdata: &Path) -> PathBuf {
     programdata.join(crate::CLASS_NAME).join("plugin-resources")
 }
 
+/// 测试/排障用的共享根覆盖：安装门禁的宿主探针跑在 HFS_TEST_MODE 安装布局上，
+/// 资源目录不在真正的 `%ProgramData%` 下；这个变量把「共享候选」指到门禁自己的
+/// 目录，好让同一条候选选择路径也能被真实 `.clap` 加载验证。只接受绝对路径。
+const SHARED_RESOURCES_ENV: &str = "HIFISHIFTER_PLUGIN_SHARED_RESOURCES";
+
+#[cfg(windows)]
+fn shared_resources_override(raw: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let path = PathBuf::from(raw?);
+    (!path.as_os_str().is_empty() && path.is_absolute()).then_some(path)
+}
+
 /// 系统 Known Folder → `ProgramData`。不读环境变量：被精简的环境块（测试宿主、
 /// 服务进程）里 `PROGRAMDATA` 可以缺失或为空，而 Known Folder 仍是真的。
 #[cfg(windows)]
@@ -193,6 +204,10 @@ fn shared_programdata_root() -> PathBuf {
 
 #[cfg(windows)]
 fn shared_plugin_resources() -> Option<PathBuf> {
+    if let Some(root) = shared_resources_override(std::env::var_os(SHARED_RESOURCES_ENV).as_deref())
+    {
+        return Some(root);
+    }
     Some(shared_plugin_resources_at(&shared_programdata_root()))
 }
 
@@ -392,6 +407,25 @@ mod tests {
             dir,
             Path::new("C:/ProgramData/HiFiShifter/plugin-resources")
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_shared_resource_override_must_be_an_absolute_path() {
+        let absolute = Path::new(r"C:\Temp\plugin-resources");
+        assert_eq!(
+            shared_resources_override(Some(absolute.as_os_str())),
+            Some(absolute.to_path_buf())
+        );
+        assert_eq!(
+            shared_resources_override(Some(std::ffi::OsStr::new("relative/path"))),
+            None
+        );
+        assert_eq!(
+            shared_resources_override(Some(std::ffi::OsStr::new(""))),
+            None
+        );
+        assert_eq!(shared_resources_override(None), None);
     }
 
     #[cfg(windows)]

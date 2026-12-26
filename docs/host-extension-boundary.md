@@ -371,6 +371,11 @@ MultitrackStudio）的 CLAP ARA 仍需逐个真机验收。
   `SetOutPath`、`File` 与 `ClapResDir` 注册值共用这个变量（此前切回 current 后重新
   展开宏，注册成了不存在的 Roaming 路径）。此前只装 `.clap` 单文件，宿主扫描得到插件
   却只会给空白窗口。
+  模块入口还会把解析到的 `frontend: <root>` 与 `models: <origin>` 写入日志。安装门禁在
+  真实 NSIS 测试安装后用独立进程里的无窗口入口探针（`scripts/clap/windows/probe-entry.ps1`）
+  调用 `clap_entry.init` 并断言日志没有 `models unavailable` / `plugin frontend assets missing`；
+  `HFS_TEST_MODE` 写不了 ProgramData，门禁用 `HIFISHIFTER_PLUGIN_SHARED_RESOURCES`（仅接受
+  绝对路径）把共享候选指向自己的资源目录，同时保持 `HIFISHIFTER_PLUGIN_EDITOR_ASSETS` 未设置。
 - **日志落盘只有一套**：VST3 与 CLAP 共用 `hifishifter-plugin::diagnostics`
   （目录、行格式、会话头、8 MiB 轮转、级别、panic hook 全部来自
   `kernel::logfile`）。文件名是 `plugin-<format>-<host>.log`，例如
