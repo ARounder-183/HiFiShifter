@@ -23,7 +23,7 @@
 //! `FeedTimeline` 的教训。这里用 seqlock：写方（promote / 投影重建，非音频线程）
 //! 极少发生，读方（音频线程）只做有界次数的重试，失败就诚实地回答"没有映射"。
 
-use crate::anchor_probe::{self, ProbeBlock, ProbeOutcome, ProbeReason, ProbeVerdict, TapeProbe};
+use crate::anchor_probe::{self, ProbeBlock, ProbeOutcome, ProbeVerdict, TapeProbe};
 use hifishifter_plugin_core::sync::MutexExt;
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -353,18 +353,12 @@ impl ProjectMapCell {
                 probe.samples.right(),
                 &hypotheses[..count],
             );
-            // 【候选准入】`Content` 与 `Ambiguous` 都有「有名字的 best offset」：
-            // `Ambiguous` 只是 `score − second < margin`，不是「没对上」。两者都
-            // 可以成为**候选**（由调用方做两块确认）；`NoMaterial`（score < min）不是。
-            // `AnchorPolicy::Content` 保持只接受 `Content` verdict（现场对照语义不变）。
+            // 【候选准入】只有 `Content` 可以成为候选。`Ambiguous` 是
+            // `score − second < margin` 的告警：重复素材上的多个近等峰可能连续
+            // 几块给出同一个假零点，所以它**不是**证据，既不能建候选也不能参与确认。
+            // 它仍随 `probe` 一起交给调用方做诊断。
             let content_candidate = match verdict.outcome {
                 ProbeOutcome::Content if verdict.score >= anchor_probe::probe_min_score() => {
-                    anchor_at(segments, verdict.offset, block.frames_before)
-                }
-                ProbeOutcome::Undecided(ProbeReason::Ambiguous)
-                    if policy != AnchorPolicy::Content
-                        && verdict.score >= anchor_probe::probe_min_score() =>
-                {
                     anchor_at(segments, verdict.offset, block.frames_before)
                 }
                 _ => None,
@@ -445,11 +439,11 @@ pub struct AnchorOutcome {
     pub anchor: Option<FeedAnchor>,
     /// `None` = 这一轮没跑内容探测（强制策略 / 关掉开关 / 没有素材）。
     pub probe: Option<ProbeVerdict>,
-    /// 内容探测给出的**候选**（best offset 达到阈值且落在某一片上）。
+    /// 内容探测给出的**候选**：仅 `ProbeOutcome::Content`，且 best offset 落在某一片上。
     ///
-    /// 【它不是锚】候选还必须由调用方用下一块独立确认；在确认前不得写任何
-    /// `anchor_*`。`Content` 与 `Ambiguous` 都可以成为候选（后者只是单块 margin
-    /// 不够，不是「没对上」）；`NoMaterial` 不是。
+    /// 【它不是锚】候选还必须由调用方用独立 `Content` 块确认；在确认前不得写任何
+    /// `anchor_*`。`Ambiguous` 永远不是候选：它表示这个位置不唯一，重复素材可能
+    /// 连续几块给出同一个假零点。
     pub content_candidate: Option<FeedAnchor>,
     /// 这一块本来会因 `hint` 落在片段窗口内得到 `AnchorSource::Playhead`，但被
     /// 钉住域的域规则压掉了。诊断用；它回答「位置规则是否曾经想锚在 hint 上」。
@@ -850,5 +844,72 @@ mod tests {
         let forced = cell.anchor(outside, AnchorPolicy::Playhead).unwrap();
         assert_eq!(forced.source, AnchorSource::Playhead);
         assert_eq!(forced.project(0), Some(outside));
+    }
+
+    struct RepeatedTape {
+        left: Vec<f32>,
+    }
+
+    impl crate::anchor_probe::TapeSamples for RepeatedTape {
+        fn origin(&self) -> i64 {
+            0
+        }
+        fn left(&self) -> &[f32] {
+            &self.left
+        }
+        fn right(&self) -> &[f32] {
+            &[]
+        }
+        fn covered(&self) -> &[std::ops::Range<i64>] {
+            &[]
+        }
+    }
+
+    fn map_test_noise(frames: usize, seed: u64) -> Vec<f32> {
+        let mut state = seed | 1;
+        (0..frames)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                ((state >> 40) as f32 / (1_u64 << 24) as f32) - 0.5
+            })
+            .collect()
+    }
+
+    /// **Ambiguous 不是候选**：重复素材的 best offset 只能作为诊断，不能进入
+    /// 内容锚候选；否则两块同零点会把假位置确认成锚。
+    #[test]
+    fn an_ambiguous_best_offset_is_not_a_content_candidate() {
+        let mut left = map_test_noise(192_000, 17);
+        let copy = left[0..1_920].to_vec();
+        left[96_000..97_920].copy_from_slice(&copy);
+        let cell = ProjectMapCell::default();
+        cell.publish(1, &[segment(0, 192_000, 0, 1)]);
+        let probe = Arc::new(
+            crate::anchor_probe::TapeProbe::new(Arc::new(RepeatedTape { left: left.clone() }))
+                .expect("tape probe"),
+        );
+        cell.publish_probe(Some(probe));
+        let outcome = cell.anchor_probed(
+            0,
+            AnchorPolicy::Auto,
+            Some(ProbeBlock {
+                left: &left[0..960],
+                right: &[],
+                frames_before: 0,
+            }),
+            AnchorPositionDomain::Pinned,
+        );
+        assert!(matches!(
+            outcome.probe.map(|verdict| verdict.outcome),
+            Some(ProbeOutcome::Undecided(
+                crate::anchor_probe::ProbeReason::Ambiguous
+            ))
+        ));
+        assert!(
+            outcome.content_candidate.is_none(),
+            "Ambiguous best offset 不得成为内容锚候选"
+        );
     }
 }

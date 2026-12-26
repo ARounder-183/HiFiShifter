@@ -203,7 +203,7 @@ ARA 明说播放请求 "typically scheduled and executed with some delay"
 | 域 | 宿主 `projectTimeSamples` | 锚点 |
 |---|---|---|
 | Transport（`!feed_local`） | 宿主在报一个会走的位置（`HostClock`） | 位置读数；不走 `anchor_probed`，完全不变 |
-| Pinned（`feed_local`：VEGAS 预卷 / Render As） | **被钉住**：可能是最后一次光标，也可能停在起播点 | **内容判定**（连续两块确认）；没有内容证据 ⇒ **无锚**（直通） |
+| Pinned（`feed_local`：VEGAS 预卷 / Render As） | **被钉住**：可能是最后一次光标，也可能停在起播点 | **内容判定**（至少两块独立 `Content`，严格 hint 可首块确认）；没有内容证据 ⇒ **无锚**（直通） |
 | 强制 `HFS_CAPTURE_ANCHOR=playhead/clip` | 任意 | `Playhead` / `Clip`（仅 A/B 对照） |
 
 **窗口位置不是位置证据。** `hint ∈ [project_start, project_end)` 只说明这个数「看起来
@@ -214,28 +214,31 @@ ARA 明说播放请求 "typically scheduled and executed with some delay"
 `HFS_CAPTURE_PROBE=off` 只是不跑内容，不会重新打开 hint 锚；要复现旧行为必须显式
 `HFS_CAPTURE_ANCHOR=playhead`。`Clip` 也不再是 `Auto` 的回退。
 
-**内容证据要连续两块才定稿。** `anchor_probe` 的一次 `verdict=content` 只是**候选**：
-自相似的音乐素材上，单块 20–25 ms 的样本相关 0.83–0.95 的假阳性遍地（2026-12-26 的
-VEGAS 复测里 13 条 `feed begin` 有 11 条是假 `anchor=content`）；真正的内容匹配会沿
-同一个 `project_zero` 原样续上下一块（实测假匹配的下一块只剩 0.45）。
-`Ambiguous` 的 best offset 只要 `score ≥ PROBE_MIN_SCORE` 也是「有名字的 best
-offset」：它只是单块 margin 不够，不是「没对上」，同样可以成为候选。
+**内容证据只来自唯一的 `Content`，至少两块独立证据才定稿。** `anchor_probe`
+的一次 `verdict=content` 只是**候选**：自相似的音乐素材上，单块 20–25 ms 的样本相关
+0.83–0.95 的假阳性遍地（2026-12-26 的 VEGAS 复测里 13 条 `feed begin` 有 11 条是假
+`anchor=content`）。`Ambiguous` 的 best offset 即使 `score ≥ PROBE_MIN_SCORE` 也
+**不是候选**：它表示「这个位置不唯一」，重复素材的相邻块可以连续给出同一个假零点；
+把它当候选会让两块同零点把 5.865 s 的重复短语确认成 16 s 的片段。
 
 | 规则 | 做法 |
 |---|---|
-| 候选 | `Content` 或 `score ≥ PROBE_MIN_SCORE` 的 `Ambiguous` best offset 都写 `StreamGeometry` 的 `anchor_candidate_zero/next/blocks/revision`，**不写任何锚点原子**（`anchor_project_zero` 等）；`project_position = NO_POSITION` → 直通，`AnchorAbsence::Unconfirmed`（按设计，不刷 WARN） |
-| 确认 | 连续 `CONTENT_CONFIRM_BLOCKS = 2` 块：`project_zero` 逐位相等、`frames_before` 首尾相接（`next == prev.frames_before + prev.frames`）；第二块可以是 `Ambiguous`（不再要求也是 `Content`）→ 才写 `anchor_*` |
-| 未决 | `silent` / `short` / `busy` 是「没有结论」：候选留着，只把 `candidate_next` 推过这一块 |
-| 否证 | `no-material`（或下一块给出不同 best offset / 分数低于阈值）：候选作废（`anchor_candidate_rejected += 1`），继续正常探测 |
-| 生命周期 | `feed end` / `reset_transport_session` → 候选清零；映射代次变化 → 候选作废（`anchor_candidate_revision` 不匹配） |
+| 候选 | 只有 `Content`（score ≥ min 且 margin 达标）能写 `StreamGeometry` 的 `anchor_candidate_zero/last_end/blocks/support_frames/first_before/revision/first_raw`，**不写任何锚点原子**（`anchor_project_zero` 等）；`project_position = NO_POSITION` → 直通，`AnchorAbsence::Unconfirmed`（按设计，不刷 WARN） |
+| 确认 | `CONTENT_CONFIRM_BLOCKS = 2` 个独立 `Content` 块：`project_zero` 相差 ≤ 2 帧、`support_frames ≥ 1024`、在 `CANDIDATE_GRACE_FRAMES = 12_000` 内 → 才写 `anchor_*`。严格 hint 快路径（`Content + score ≥ 0.95 + margin ≥ 0.20 + offset == hint`，且 Idle）可首块确认 |
+| 无证据 | `ambiguous` / `no-material` / `silent` / `short` / `busy` 都不建候选、不确认、**不清候选**；候选只 `misses += 1`，超过 grace 才过期。`Ambiguous` 另计 `anchor_ambiguous_seen` 并写 `anchor ambiguous:` 诊断行 |
+| 替换 / 否证 | 新的 `Content` 指向不同零点 ⇒ 旧候选 `reject`，换新候选；`Content` 但 offset 不在任何片段 ⇒ 旧候选作废（`unmapped`） |
+| 生命周期 | `feed end` / `reset_transport_session` → 候选清零；映射代次或 `first_raw` 变化 → 候选作废；确认后永不重锚 |
 
 候选期间**不回退 `position_anchor`**：钉住域的 `anchor_probed` 不再返回位置锚，
 `outcome.anchor` 只用于强制策略 / 传输域。代价只有 1 块（≤ 25 ms @ 48 kHz）：真内容
 的第一块直通的是宿主干声，与磁带同值；确认后由 `apply_output_declick` 的 kind
-切换淡入兜住。`anchor probe:` 行带 `frames_before=`、`pending=` / `confirmed=`；
-候选状态变化另发 `[capture] anchor candidate: state=… offset=… blocks=… reason=…`，
-定稿时另发一行 `anchor confirm:`。`blockDiagnostics` 的
-`anchor_position_suppressed` 统计被域规则压掉的 hint 位置锚。
+切换淡入兜住。`anchor probe:` 行带 `frames_before=`、`margin=`、`pending=` /
+`confirmed=`；候选状态变化另发 `[capture] anchor candidate: state=… offset=…
+blocks=… support_frames=… reason=…`，Ambiguous 另发 `anchor ambiguous:`，定稿时另发
+`anchor confirm:`。`blockDiagnostics` 的 `anchor_position_suppressed` 统计被域规则
+压掉的 hint 位置锚；`anchor_ambiguous_seen` / `anchor_content_candidates` /
+`anchor_confirm_latency_frames` 分别回答「看到多少歧义」「从 Content 建了多少候选」
+「确认延迟多少帧」。
 
 现场读数（VEGAS，片段在 15.000 s，播放头 33.625 s，预卷 9 040 帧）：
 
@@ -508,7 +511,7 @@ clip"这个动作每一轮都把它们的值写成 serde 默认值 0。
 上，而光标通常正落在片段里 —— 于是判据给出 `project_zero = cursor`，整条渲染平移
 `cursor − 渲染起点`，覆盖不到的部分直通宿主干声。**窗口位置不是位置证据**：
 `AnchorPositionDomain` 把 Transport / Pinned 写进类型，钉住域的 `Auto` 不再接受
-`hint`，唯一来源是连续两块确认过的内容证据。
+`hint`，唯一来源是 `Content` 确认过的内容证据（至少两块独立证据，或严格 hint 快路径）。
 
 捕获通路能**量**出位置：录制下来的干声就在我们手上，而 Render As 喂进来的还是同一份。
 
@@ -518,7 +521,7 @@ clip"这个动作每一轮都把它们的值写成 serde 默认值 0。
 | 同代 | `TapeProbe { envelope, samples }` 一次 `Arc` 换指针 | 包络与样本不同代 ⇒ 一个自洽但错误的偏移 |
 | 判决 | 格级**提名**，样本级**判决** | 15 格 RMS 的相关系数标准差约 0.26；960 个样本是 0.03 |
 | 定稿 | 每条喂入流只赋值一次；静音块不消耗机会 | 中途重锚等于在产物中间切一刀 |
-| 确认 | 一块只是**候选**（`Content` 或 score 达标的 `Ambiguous` best offset）；连续两块同 `project_zero`、`frames_before` 首尾相接才写 `anchor_*`（`CONTENT_CONFIRM_BLOCKS = 2`），第二块不必也是 `Content` | 单块 20–25 ms 的 0.83–0.95 在自相似素材上是假阳性；真匹配的下一块会原样续上 |
+| 确认 | 一块 `Content` 只是**候选**；至少两块独立 `Content`（同零点 ±2 帧、累计 ≥1024 帧、grace 内）才写 `anchor_*`；`Ambiguous` 永不建候选 / 确认；无证据块不清候选 | 单块 20–25 ms 的 0.83–0.95 在自相似素材上是假阳性；重复素材的 Ambiguous 相邻块也会给出同一个假零点，不能当证据 |
 
 `AnchorSource::Content` 是第三个来源，与 `Playhead` / `Clip` 并列：前两个回答"宿主说的
 这个数落在窗口里吗"（`Playhead` 现在只在强制 A/B 时出现），它回答"这段内容在素材的
@@ -534,9 +537,10 @@ clip"这个动作每一轮都把它们的值写成 serde 默认值 0。
 |---|---|---|
 | `[ara] fade projection: N of M` | `refresh_ui_geometry`（部分覆盖 WARN，全零 DEBUG） | "这一轮到底有没有几何" |
 | `[ara] fades: clips=… min_in=…`（High 档，限流） | 同上 | "发出去的那一帧是不是 0" |
-| `[capture] anchor probe: … frames_before=… verdict=… offset=… score=… second=…@… hint=… policy=… pending=… confirmed=…` | `note_stream_probe` | "为什么这次没按内容判"；`frames_before` 用来判断候选连续性 |
-| `[capture] anchor candidate: state=set/advance/confirm/reject offset=… blocks=… reason=…` | `log_anchor_candidate` | "候选是被接上、被确认，还是被否掉了" |
-| `[capture] anchor confirm: … offset=… blocks=… frames_before=… frames=… score=…` | `observe_content_anchor` | "这一块真的把候选确认成了锚" |
+| `[capture] anchor probe: … frames_before=… verdict=… offset=… offset_refined=… score=… second=…@… margin=… hint=… policy=… pending=… confirmed=…` | `note_anchor_probe` | "为什么这次没按内容判"；`frames_before` / `margin` 用来判断候选连续性与唯一性 |
+| `[capture] anchor ambiguous: … frames_before=… offset=… score=… second=…@… margin=… top_peaks=… candidate=0` | `note_anchor_probe` | "这里为什么没有锚"；Ambiguous 只告警，不是候选 |
+| `[capture] anchor candidate: state=set/advance/confirm/reject offset=… support_blocks=… support_frames=… reason=…` | `log_anchor_candidate` | "候选是被接上、被替换，还是被否掉了" |
+| `[capture] anchor confirm: … offset=… support_blocks=… support_frames=… frames_before=… frames=… score=… second=… first_evidence_before=… confirm_before=… fast=…` | `log_anchor_confirm` | "这一块真的把候选确认成了锚；是两块 Content 还是严格 hint 快路径" |
 | `blockDiagnostics.anchor_position_suppressed` | `diagnostics::blockDiagnostics` | "这一条流里 hint 本来会当播放头几次" |
 
 `feed begin` 只**增加**一个字段（`probe=score/second@offset`），既有字段一个不动 ——

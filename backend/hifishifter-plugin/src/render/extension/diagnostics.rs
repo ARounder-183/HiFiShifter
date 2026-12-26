@@ -284,8 +284,24 @@ impl ExtensionOwner {
                 "anchor_candidate_blocks": self.streams[index]
                     .anchor_candidate_blocks
                     .load(Ordering::Acquire),
+                "anchor_candidate_support_frames": self.streams[index]
+                    .anchor_candidate_support_frames
+                    .load(Ordering::Acquire),
+                "anchor_candidate_misses": self.streams[index]
+                    .anchor_candidate_misses
+                    .load(Ordering::Acquire),
                 "anchor_candidate_rejected": self.streams[index]
                     .anchor_candidate_rejected
+                    .load(Ordering::Acquire),
+                // 【内容证据的累计读数】只由 Content 建立候选；Ambiguous 只计数。
+                "anchor_content_candidates": self.streams[index]
+                    .anchor_content_candidates
+                    .load(Ordering::Acquire),
+                "anchor_ambiguous_seen": self.streams[index]
+                    .anchor_ambiguous_seen
+                    .load(Ordering::Acquire),
+                "anchor_confirm_latency_frames": self.streams[index]
+                    .anchor_confirm_latency_frames
                     .load(Ordering::Acquire),
                 // 被域规则压掉的 hint 位置锚：> 0 说明这条流曾经「按旧规则会锚在
                 // hint 上」，但钉住域的 Auto 现在拒绝它。

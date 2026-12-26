@@ -401,11 +401,10 @@ pub(super) struct StreamGeometry {
     pub(super) anchor_probe_frames_before: AtomicI64,
     /// **内容锚点的候选**：喂入域第 0 帧在工程哪里（清零时写 `NO_POSITION`）。
     ///
-    /// 【为什么必须有「候选」这一档】内容探测在自相似的素材上会给出 0.83–0.95 的
-    /// 假阳性（2026-12-26 现场 13 条 `feed begin` 里 11 条是假 `anchor=content`）。
-    /// 一块的比对只是「候选」（`Content` 或 score 达标的 `Ambiguous` best offset）；
-    /// 要**连续两块**、同一个 `project_zero`、`frames_before` 首尾相接才把它写成锚
-    /// （见 `playback::CONTENT_CONFIRM_BLOCKS`）。
+    /// 【候选只来自 Content】`Ambiguous` 是「这个位置不唯一」的告警，不是证据：
+    /// 重复素材的相邻块可以给出同一个假零点，所以它永远不能建候选或参与确认。
+    /// 候选跨 `NoMaterial` / `Ambiguous` / `Silent` / `Short` / `Busy` 保留；
+    /// 只有新的 `Content`（不同零点）才替换，`CANDIDATE_GRACE_FRAMES` 无证据才过期。
     ///
     /// 【为什么放在几何里】它是**这一条喂入流**的候选，与 `anchor_*` 同一生命周期
     /// （`feed end` / `reset_transport_session` / 映射代次变化时一起清零）。
@@ -414,14 +413,28 @@ pub(super) struct StreamGeometry {
     /// 【有没有候选看 `anchor_candidate_blocks`，不看这一格】`StreamGeometry` 走
     /// `Default`，原子初值是 0，而 0 是一个合法的工程零点 —— 不能拿 0 当「无候选」。
     pub(super) anchor_candidate_zero: AtomicI64,
-    /// 候选要求下一块的 `frames_before`（= 上一块 `frames_before` + 上一块帧数）。
-    pub(super) anchor_candidate_next: AtomicI64,
-    /// 这个候选已经被连续几块支持（`0` = 没有候选；`>= CONTENT_CONFIRM_BLOCKS` = 定稿）。
+    /// 最近一次 `Content` 证据块的终点（喂入域帧）；候选的无证据年龄从它起算。
+    pub(super) anchor_candidate_last_end: AtomicI64,
+    /// 这个候选已经被几个独立 `Content` 块支持（`0` = 没有候选）。
     pub(super) anchor_candidate_blocks: AtomicU32,
+    /// 支持块累计的帧数（与 `CONTENT_CONFIRM_FRAMES` 一起判确认）。
+    pub(super) anchor_candidate_support_frames: AtomicU32,
+    /// 第一块 `Content` 证据的 `frames_before`（确认延迟诊断）。
+    pub(super) anchor_candidate_first_before: AtomicI64,
+    /// 候选存活期间收到的无证据块数（诊断）。
+    pub(super) anchor_candidate_misses: AtomicU32,
     /// 候选成立时的映射表代次（代次变了候选作废 —— 那几片可能已经不在）。
     pub(super) anchor_candidate_revision: AtomicU64,
-    /// 被否掉的候选计数（诊断：看假阳性还在不在）。
+    /// 候选所属喂入流的 `first_raw`（换一条流 ⇒ 候选作废）。
+    pub(super) anchor_candidate_first_raw: AtomicI64,
+    /// 被替换 / 过期 / 失效的候选计数（诊断：看假阳性还在不在）。
     pub(super) anchor_candidate_rejected: AtomicU64,
+    /// 由 `Content` 建立的候选总数（不含 advance / confirm；诊断）。
+    pub(super) anchor_content_candidates: AtomicU64,
+    /// 看到的 `Ambiguous` verdict 数（只诊断，不参与锚点）。
+    pub(super) anchor_ambiguous_seen: AtomicU64,
+    /// 最近一次内容锚确认的延迟（确认块 `frames_before` − 首块证据 `frames_before`）。
+    pub(super) anchor_confirm_latency_frames: AtomicI64,
     /// 被域规则压掉的位置锚**累计**计数（诊断：这一条流里 `hint` 本来会当播放头几次）。
     ///
     /// 【为什么单独计数】它回答的是「如果还是旧规则，这条流会不会锚在 hint 上」。

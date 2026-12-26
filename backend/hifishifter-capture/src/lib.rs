@@ -28,6 +28,8 @@
 #[allow(missing_docs)]
 pub mod anchor_probe;
 #[allow(missing_docs)]
+pub mod anchor_tracker;
+#[allow(missing_docs)]
 pub mod budget;
 #[allow(missing_docs)]
 pub mod project_map;
