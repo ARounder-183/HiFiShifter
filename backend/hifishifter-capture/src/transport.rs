@@ -209,8 +209,8 @@ pub fn capture_anchor_mode() -> crate::project_map::AnchorPolicy {
             Some("auto") | None => AnchorPolicy::Auto,
             Some(other) => {
                 log::warn!(
-                    "[capture] unknown HFS_CAPTURE_ANCHOR={other}; using auto (the playhead when \
-                     it falls inside the item)"
+                    "[capture] unknown HFS_CAPTURE_ANCHOR={other}; using auto (confirmed content \
+                     only in pinned feeds)"
                 );
                 AnchorPolicy::Auto
             }

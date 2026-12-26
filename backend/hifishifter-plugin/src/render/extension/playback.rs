@@ -15,6 +15,10 @@ use super::*;
 /// 【没有 exact-score 快路】`score ≥ 0.995 免确认` 只是又拿阈值当判据（与把
 /// `PROBE_MIN_SCORE` 提到 0.99 同类，已否决）。正确性只由确认承担；代价是常见真例
 /// 的 1 块延迟（≤ 25 ms，直通的是与磁带同值的宿主干声）。
+///
+/// 【候选不只来自 Content】`Ambiguous` 的 best offset 只要 `score ≥ PROBE_MIN_SCORE`
+/// 也是「有名字的 best offset」：它只是单块 margin 不够，不是「没对上」。两块独立
+/// 给出同一个 best offset 才是证据；`NoMaterial` 不是候选。
 const CONTENT_CONFIRM_BLOCKS: u32 = 2;
 
 impl ExtensionOwner {
@@ -1542,7 +1546,13 @@ impl ExtensionOwner {
             hint,
             hifishifter_capture::transport::capture_anchor_mode(),
             probe,
+            hifishifter_capture::project_map::AnchorPositionDomain::Pinned,
         );
+        if outcome.position_anchor_suppressed {
+            geometry
+                .anchor_position_suppressed
+                .fetch_add(1, Ordering::Relaxed);
+        }
         // 【诊断：这一条喂入流里探测到底跑了没有】只在**真正求解**的这一支计数 ——
         // 已定稿的缓存命中不算（那是「不再试」，不是「又试了一次」）。
         geometry
@@ -1558,31 +1568,41 @@ impl ExtensionOwner {
         // 【为什么不能读到 Content 就写锚】`anchor_probed` 的 verdict 只是**一次比对
         // 的结果**：自相似素材上，单块 20–25 ms 的相关的假阳性遍地（0.83–0.95）。
         // 真正的内容匹配会沿同一个 `project_zero` 原样续上下一块；假的不会。所以
-        // Content 先进候选（不写任何 `anchor_*`，`project_position` 留 NO_POSITION
-        // → 直通），连续 `CONTENT_CONFIRM_BLOCKS` 块同零且 `frames_before` 首尾相接
-        // 才写成锚。
+        // 有名字的 best offset（`Content` 或 score 达标的 `Ambiguous`）先进候选
+        // （不写任何 `anchor_*`，`project_position` 留 NO_POSITION → 直通），连续
+        // `CONTENT_CONFIRM_BLOCKS` 块同零且 `frames_before` 首尾相接才写成锚。
         //
-        // 【候选期间不许读 `outcome.anchor`】那个字段是 `anchor.or_else(position_anchor)`
-        // 的结果 —— 读了就等于用位置锚把「还没确认的内容证据」顶掉。
+        // 【候选期间不许把 `outcome.anchor` 当已定稿的锚】它可能是 `anchor.or_else(position_anchor)`
+        // 的结果 —— 读了就等于用位置锚把「还没确认的内容证据」顶掉。内容路径只读
+        // `outcome.content_candidate`，并先送 `observe_content_anchor`。
         if let Some(verdict) = outcome.probe {
-            if verdict.outcome == ProbeOutcome::Content {
-                if let (Some(anchor), Some(block)) = (
-                    outcome
-                        .anchor
-                        .filter(|anchor| anchor.source == AnchorSource::Content),
-                    probe,
-                ) {
+            let named_best = match verdict.outcome {
+                ProbeOutcome::Content => {
+                    verdict.score >= hifishifter_capture::anchor_probe::probe_min_score()
+                }
+                ProbeOutcome::Undecided(ProbeReason::Ambiguous) => {
+                    verdict.score >= hifishifter_capture::anchor_probe::probe_min_score()
+                }
+                _ => false,
+            };
+            if named_best {
+                if let (Some(anchor), Some(block)) = (outcome.content_candidate, probe) {
                     return self.observe_content_anchor(
                         stream, anchor, block, verdict, hint, revision, first_raw,
                     );
                 }
-                // 内容判出了位置、但 `anchor_at` 给不出锚点（offset 不在任何一片里）：
-                // 它不可能是「同一零点续上」的证据 → 候选作废，继续走原逻辑。
-                self.reject_content_candidate(stream);
+                // best offset 不在任何一片里：它不可能是「同一零点续上」的证据
+                // → 候选作废，继续走原逻辑。
+                self.reject_content_candidate(stream, "unmapped");
             }
         }
         if let Some(verdict) = outcome.probe {
-            self.note_anchor_probe(stream, verdict, hint);
+            self.note_anchor_probe(
+                stream,
+                verdict,
+                hint,
+                probe.map_or(0, |block| block.frames_before),
+            );
             // 【静音 / 太短不消耗这次机会】见 `ProbeReason::Silent`：静音块在任何锚点下
             // 输出都是静音，它不是「这次机会用掉了」的证据。所以既不建锚、也不定稿，
             // 等下一个有信号的块再跑。输出这一块退回直通（本来就是静音）。
@@ -1604,7 +1624,14 @@ impl ExtensionOwner {
                     // 【否证】`ambiguous` / `no-material`：内容没有沿同一零点续上 →
                     // 候选作废（计数），继续正常探测。
                     ProbeReason::Ambiguous | ProbeReason::NoMaterial if pending => {
-                        self.reject_content_candidate(stream);
+                        self.reject_content_candidate(
+                            stream,
+                            if reason == ProbeReason::NoMaterial {
+                                "nomaterial"
+                            } else {
+                                "ambiguous"
+                            },
+                        );
                     }
                     _ => {}
                 }
@@ -1627,14 +1654,15 @@ impl ExtensionOwner {
         self.commit_feed_anchor(stream, anchor, revision, first_raw)
     }
 
-    /// 一条**内容证据**（`verdict=content` 且 `anchor_at` 给出了锚点）先当候选。
+    /// 一条**有名字的 best offset**（`Content` 或 score 达标的 `Ambiguous`）先当候选。
     ///
     /// 【判据】`project_zero` 逐位相等、`frames_before` 首尾相接，连续
     /// [`CONTENT_CONFIRM_BLOCKS`] 块。满足之前不写任何 `anchor_*`（`project_position`
     /// 因此是 `NO_POSITION` → 直通），`anchor_absence` 报 `Unconfirmed`。
     ///
     /// 【为什么 `project_zero` 要逐位相等】「差不多」不是证据：两次独立比对落在同一处
-    /// 才是这段内容自己的性质，而不是某一块的偶然。
+    /// 才是这段内容自己的性质，而不是某一块的偶然。`Ambiguous` 只是单块 margin 不够，
+    /// 下一块独立给出同一个 best offset 时它和 `Content` 一样是证据。
     #[allow(clippy::too_many_arguments)]
     fn observe_content_anchor(
         &self,
@@ -1661,9 +1689,16 @@ impl ExtensionOwner {
         } else {
             1
         };
+        use hifishifter_capture::anchor_probe::{ProbeOutcome, ProbeReason};
+        let reason = match verdict.outcome {
+            ProbeOutcome::Content => "content",
+            ProbeOutcome::Undecided(ProbeReason::Ambiguous) => "ambiguous",
+            _ => "content",
+        };
         if blocks >= CONTENT_CONFIRM_BLOCKS {
             // 确认：写锚的那六个原子与今天逐字相同（`commit_feed_anchor`）。
-            self.note_anchor_probe(stream, verdict, hint);
+            self.log_anchor_candidate(stream, "confirm", zero, blocks, reason);
+            self.note_anchor_probe(stream, verdict, hint, block.frames_before);
             log::info!(
                 "[capture] anchor confirm: stream={} offset={} blocks={} frames_before={} \
                  frames={} score={:.3}",
@@ -1678,6 +1713,8 @@ impl ExtensionOwner {
         }
         if blocks_before > 0 && !contiguous {
             // 旧的候选被这一块的内容证据顶掉（零点不同 / 没有首尾相接 / 换了代次）。
+            let old_zero = geometry.anchor_candidate_zero.load(Ordering::Acquire);
+            self.log_anchor_candidate(stream, "reject", old_zero, blocks_before, "discontinuous");
             geometry
                 .anchor_candidate_rejected
                 .fetch_add(1, Ordering::Relaxed);
@@ -1695,7 +1732,14 @@ impl ExtensionOwner {
         geometry
             .anchor_candidate_revision
             .store(revision, Ordering::Release);
-        self.note_anchor_probe(stream, verdict, hint);
+        self.log_anchor_candidate(
+            stream,
+            if contiguous { "advance" } else { "set" },
+            zero,
+            blocks,
+            reason,
+        );
+        self.note_anchor_probe(stream, verdict, hint, block.frames_before);
         (None, AnchorAbsence::Unconfirmed)
     }
 
@@ -1723,15 +1767,41 @@ impl ExtensionOwner {
     }
 
     /// 否掉当前的内容候选（如果有）：`anchor_candidate_rejected += 1` 并清掉五格。
-    fn reject_content_candidate(&self, stream: ProcessStream) {
+    fn reject_content_candidate(&self, stream: ProcessStream, reason: &str) {
         let geometry = &self.streams[stream.index()];
-        if geometry.anchor_candidate_blocks.load(Ordering::Acquire) == 0 {
+        let blocks = geometry.anchor_candidate_blocks.load(Ordering::Acquire);
+        if blocks == 0 {
             return;
         }
+        let offset = geometry.anchor_candidate_zero.load(Ordering::Acquire);
+        self.log_anchor_candidate(stream, "reject", offset, blocks, reason);
         geometry
             .anchor_candidate_rejected
             .fetch_add(1, Ordering::Relaxed);
         clear_anchor_candidate(geometry);
+    }
+
+    /// 候选状态变化的一行（set / advance / confirm / reject）。
+    ///
+    /// 【为什么需要它】`anchor probe:` 只报这一块的 verdict，回答不了「上一块的候选
+    /// 是被这一块接上了，还是被这一块否掉了」。把状态迁移写出来，现场才能判断
+    /// `frames_before` 是连续性断了，还是 best offset 换了。
+    fn log_anchor_candidate(
+        &self,
+        stream: ProcessStream,
+        state: &str,
+        offset: i64,
+        blocks: u32,
+        reason: &str,
+    ) {
+        log::info!(
+            "[capture] anchor candidate: stream={} state={} offset={} blocks={} reason={}",
+            stream.as_str(),
+            state,
+            offset,
+            blocks,
+            reason,
+        );
     }
 
     /// 写一条**已定稿**的锚点（`anchor_*` 的六个原子，与 `7797def72` 逐字相同）。
@@ -1777,6 +1847,7 @@ impl ExtensionOwner {
         stream: ProcessStream,
         verdict: hifishifter_capture::anchor_probe::ProbeVerdict,
         hint: i64,
+        frames_before: i64,
     ) {
         use hifishifter_capture::anchor_probe::{ProbeOutcome, ProbeReason};
         let geometry = &self.streams[stream.index()];
@@ -1827,10 +1898,11 @@ impl ExtensionOwner {
         // 只有 `anchor=playhead` 一个词，而那既可能是「内容说就是这里」，也可能是
         // 「探测一次都没跑」—— 两种完全不同的故障。
         log::info!(
-            "[capture] anchor probe: stream={} frames={} verdict={} offset={} score={:.3} \
+            "[capture] anchor probe: stream={} frames={} frames_before={} verdict={} offset={} score={:.3} \
              second={:.3}@{} hint={} policy={} pending={} confirmed={}",
             stream.as_str(),
             verdict.frames,
+            frames_before,
             reason,
             verdict.offset,
             verdict.score,

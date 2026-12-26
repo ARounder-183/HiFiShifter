@@ -1940,10 +1940,10 @@ impl CaptureStore {
 
     /// 本喂入流的工程锚点（**无锁**，可从音频线程调用）。
     ///
-    /// 【`hint` 是什么】宿主在**这一块**报的位置。它的可信度取决于宿主在做什么
-    /// （见 `ProjectMapCell::anchor`）：预览里它就是播放头，Render As 里它是上一次的
-    /// 播放头。判据只有一个可观测的问题——它落在片段的工程窗口里吗。没有映射时返回
-    /// `None`，调用方据此退回直通，而不是猜一个位置。
+    /// 【`hint` 是什么】宿主在**这一块**报的位置。它的可信度取决于宿主在做什么：
+    /// 预览里它可能是播放头，Render As 里它是上一次的播放头。**`Auto` 在钉住域里
+    /// 不把 `hint` 当锚** —— 没有内容证据时返回 `None`，调用方据此直通，而不是
+    /// 猜一个位置。强制 A/B 请显式选 `AnchorPolicy::Playhead` / `Clip`。
     pub fn feed_anchor(
         &self,
         hint: i64,
@@ -1954,6 +1954,9 @@ impl CaptureStore {
 
     /// 与 [`Self::feed_anchor`] 相同，但把**这一块的样本**一起交出去，让内容判定参与。
     ///
+    /// `domain` 是这次求解所在的域：`Pinned` 里 `Auto` 不把 `hint` 当锚；
+    /// `Transport` 才允许位置读数。生产路径只在 `feed_local` 里调用它。
+    ///
     /// 【为什么块是可选的】只有钉住喂入流的块才值得比 —— 普通播放里宿主每块都报位置，
     /// 那个位置是权威的；比对一整份素材只会白烧预算。
     pub fn feed_anchor_probed(
@@ -1961,8 +1964,9 @@ impl CaptureStore {
         hint: i64,
         policy: crate::project_map::AnchorPolicy,
         block: Option<crate::anchor_probe::ProbeBlock<'_>>,
+        domain: crate::project_map::AnchorPositionDomain,
     ) -> crate::project_map::AnchorOutcome {
-        self.project_map.anchor_probed(hint, policy, block)
+        self.project_map.anchor_probed(hint, policy, block, domain)
     }
 
     /// 发布内容定位器（**非音频线程**，必须与 `raw_tape` 同一次发布）。

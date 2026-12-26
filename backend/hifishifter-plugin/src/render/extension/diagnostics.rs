@@ -287,6 +287,11 @@ impl ExtensionOwner {
                 "anchor_candidate_rejected": self.streams[index]
                     .anchor_candidate_rejected
                     .load(Ordering::Acquire),
+                // 被域规则压掉的 hint 位置锚：> 0 说明这条流曾经「按旧规则会锚在
+                // hint 上」，但钉住域的 Auto 现在拒绝它。
+                "anchor_position_suppressed": self.streams[index]
+                    .anchor_position_suppressed
+                    .load(Ordering::Acquire),
             })
         };
         // 【位置记账的汇总读数】三条流加起来：位置由计数器推进的块数、宿主纠正的次数、

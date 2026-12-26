@@ -363,7 +363,7 @@ pub(super) struct StreamGeometry {
     /// 本条喂入流还能走多远（帧）；0 = 没有锚点。
     pub(super) anchor_feed_end: AtomicI64,
     pub(super) anchor_take: AtomicU64,
-    /// `AnchorSource` 的编码：0 = 没有锚点，1 = 播放头，2 = 片段起点。
+    /// `AnchorSource` 的编码：0 = 没有锚点，1 = 播放头，2 = 片段起点，3 = 内容。
     pub(super) anchor_source: AtomicU8,
     /// 建锚时映射表的代次（投影重建 ⇒ 这条锚点可能指向已经不在的片段）。
     pub(super) anchor_revision: AtomicU64,
@@ -403,8 +403,9 @@ pub(super) struct StreamGeometry {
     ///
     /// 【为什么必须有「候选」这一档】内容探测在自相似的素材上会给出 0.83–0.95 的
     /// 假阳性（2026-12-26 现场 13 条 `feed begin` 里 11 条是假 `anchor=content`）。
-    /// 一块的比对只是「候选」；要**连续两块**、同一个 `project_zero`、`frames_before`
-    /// 首尾相接才把它写成锚（见 `playback::CONTENT_CONFIRM_BLOCKS`）。
+    /// 一块的比对只是「候选」（`Content` 或 score 达标的 `Ambiguous` best offset）；
+    /// 要**连续两块**、同一个 `project_zero`、`frames_before` 首尾相接才把它写成锚
+    /// （见 `playback::CONTENT_CONFIRM_BLOCKS`）。
     ///
     /// 【为什么放在几何里】它是**这一条喂入流**的候选，与 `anchor_*` 同一生命周期
     /// （`feed end` / `reset_transport_session` / 映射代次变化时一起清零）。
@@ -421,6 +422,12 @@ pub(super) struct StreamGeometry {
     pub(super) anchor_candidate_revision: AtomicU64,
     /// 被否掉的候选计数（诊断：看假阳性还在不在）。
     pub(super) anchor_candidate_rejected: AtomicU64,
+    /// 被域规则压掉的位置锚**累计**计数（诊断：这一条流里 `hint` 本来会当播放头几次）。
+    ///
+    /// 【为什么单独计数】它回答的是「如果还是旧规则，这条流会不会锚在 hint 上」。
+    /// 钉住域的 `Auto` 压掉了它，但压掉了多少必须能在 `blockDiagnostics` 里看见 ——
+    /// 否则下一次「为什么没锚」就只剩 `anchor=none` 一个词。
+    pub(super) anchor_position_suppressed: AtomicU64,
     /// 第一块的宿主 raw（只用于诊断；`NO_POSITION` = 未知）。
     pub(super) feed_first_raw: NoPosition,
     /// 这条喂入流是否已经完成 0.5 s 提级。

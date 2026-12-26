@@ -8,8 +8,10 @@
 //! 时间上」。把它钉在这里，比在日志里读 anchor=playhead 可靠得多。
 
 use super::*;
-use hifishifter_capture::anchor_probe::{ProbeBlock, TapeSamples};
-use hifishifter_capture::project_map::{AnchorPolicy, AnchorSource, ProjectMapSegment};
+use hifishifter_capture::anchor_probe::{ProbeBlock, ProbeOutcome, ProbeReason, TapeSamples};
+use hifishifter_capture::project_map::{
+    AnchorPolicy, AnchorPositionDomain, AnchorSource, ProjectMapSegment,
+};
 
 const RATE: i64 = 48_000;
 /// 片段起点：15.000 s。
@@ -52,10 +54,10 @@ fn noise(frames: usize, seed: u64) -> Vec<f32> {
 }
 
 /// 一段 4 秒素材 + 一张「整段对应片段 [15 s, 19 s)」的映射表。
-fn fixture() -> (Arc<ExtensionOwner>, Vec<f32>) {
+fn fixture_with(left: Vec<f32>) -> (Arc<ExtensionOwner>, Vec<f32>) {
     let owner = Arc::new(ExtensionOwner::default());
     let tape = TestTape {
-        left: noise(4 * RATE as usize, 23),
+        left,
         covered: Vec::new(),
     };
     let samples: Vec<f32> = tape.left.clone();
@@ -70,6 +72,10 @@ fn fixture() -> (Arc<ExtensionOwner>, Vec<f32>) {
     );
     owner.capture().publish_tape_probe(Arc::new(tape));
     (owner, samples)
+}
+
+fn fixture() -> (Arc<ExtensionOwner>, Vec<f32>) {
+    fixture_with(noise(4 * RATE as usize, 23))
 }
 
 fn project(owner: &ExtensionOwner, tape_frame: i64, hint: i64, block: &[f32]) -> i64 {
@@ -234,9 +240,12 @@ fn a_forced_policy_skips_the_content_probe() {
         right: &[],
         frames_before: 0,
     };
-    let outcome = owner
-        .capture()
-        .feed_anchor_probed(CURSOR, AnchorPolicy::Clip, Some(probe));
+    let outcome = owner.capture().feed_anchor_probed(
+        CURSOR,
+        AnchorPolicy::Clip,
+        Some(probe),
+        AnchorPositionDomain::Pinned,
+    );
     assert!(outcome.probe.is_none(), "强制策略下不许跑探测");
     assert_eq!(
         outcome.anchor.map(|anchor| anchor.source),
@@ -354,6 +363,193 @@ fn a_preview_from_before_the_item_gets_no_anchor() {
         absence(&owner).is_expected(),
         "等证据是按设计（输出直通），不是「映射表没到」那种缺陷"
     );
+}
+
+/// **钉住域的 Auto：hint 在片段窗口内，但没有内容证据 ⇒ 没有锚点（直通）。**
+///
+/// 【现场原形】19:43:06：hint=978000（20.375 s）落在片段窗口内，一条 no-material
+/// 就让它成了 anchor=playhead。钉住域里 hint 不是位置证据。
+#[test]
+fn a_pinned_render_never_anchors_on_a_cursor_inside_the_clip() {
+    let (owner, _samples) = fixture();
+    let hint = CLIP_START + RATE; // 16.000 s，确实在 [15, 19) 里
+    let block = noise(BLOCK, 777);
+    assert_eq!(project(&owner, 0, hint, &block), NO_POSITION);
+    assert_eq!(anchor_source(&owner), None);
+    assert_eq!(absence(&owner), AnchorAbsence::Unconfirmed);
+    assert_eq!(candidate_blocks(&owner), 0, "no-material 不是候选");
+    assert_eq!(
+        owner.streams[ProcessStream::Realtime.index()]
+            .anchor_position_suppressed
+            .load(Ordering::Acquire),
+        1,
+        "诊断必须记下：这一块本来会因 hint 在窗口内得到 Playhead"
+    );
+    assert_eq!(
+        owner.block_diagnostics_json(0)["streams"]["realtime"]["anchor_position_suppressed"]
+            .as_u64(),
+        Some(1),
+        "blockDiagnostics 必须把被域规则压掉的 hint 位置锚报出来"
+    );
+}
+
+/// 两处等强的素材：best offset 存在，但单块 margin 不够 → ambiguous。
+fn ambiguous_fixture() -> (Arc<ExtensionOwner>, Vec<f32>) {
+    let mut left = noise(4 * RATE as usize, 31);
+    let copy = left[0..2 * BLOCK].to_vec();
+    left[96_000..96_000 + 2 * BLOCK].copy_from_slice(&copy);
+    fixture_with(left)
+}
+
+/// **ambiguous 的 best offset 不得落回光标**；它是候选，不是锚。
+#[test]
+fn an_ambiguous_best_offset_does_not_fall_back_to_the_cursor() {
+    let (owner, samples) = ambiguous_fixture();
+    let hint = CLIP_START + RATE;
+    let block = samples[0..BLOCK].to_vec();
+    let probe = ProbeBlock {
+        left: &block,
+        right: &[],
+        frames_before: 0,
+    };
+    let outcome = owner.capture().feed_anchor_probed(
+        hint,
+        AnchorPolicy::Auto,
+        Some(probe),
+        AnchorPositionDomain::Pinned,
+    );
+    assert!(
+        matches!(
+            outcome.probe.map(|verdict| verdict.outcome),
+            Some(ProbeOutcome::Undecided(ProbeReason::Ambiguous))
+        ),
+        "fixture 必须产生 ambiguous"
+    );
+    assert!(outcome.anchor.is_none(), "ambiguous 不是锚");
+    assert!(outcome.content_candidate.is_some(), "best offset 是候选");
+    assert_eq!(project(&owner, 0, hint, &block), NO_POSITION);
+    assert_eq!(anchor_source(&owner), None);
+    assert_eq!(candidate_blocks(&owner), 1);
+    assert_eq!(absence(&owner), AnchorAbsence::Unconfirmed);
+}
+
+/// **ambiguous 的 best offset 经下一块独立确认后可以成为内容锚。**
+#[test]
+fn an_ambiguous_best_offset_is_a_candidate_and_a_second_block_confirms() {
+    let (owner, samples) = ambiguous_fixture();
+    let hint = CLIP_START + RATE;
+    let first = samples[0..BLOCK].to_vec();
+    assert_eq!(project(&owner, 0, hint, &first), NO_POSITION);
+    assert_eq!(anchor_source(&owner), None);
+    assert_eq!(candidate_blocks(&owner), 1);
+    let second = samples[BLOCK..2 * BLOCK].to_vec();
+    assert_eq!(
+        project(&owner, BLOCK as i64, hint, &second),
+        CLIP_START + BLOCK as i64,
+        "同一 best offset、frames_before 首尾相接 → 确认"
+    );
+    assert_eq!(anchor_source(&owner), Some(AnchorSource::Content));
+    assert_eq!(candidate_blocks(&owner), 0);
+}
+
+/// **序列级：19:44:08 的 Render As 块序列（silent → short → ambiguous）不得落回 hint。**
+#[test]
+fn a_render_as_sequence_never_anchors_on_a_stale_cursor_inside_the_clip() {
+    let (owner, samples) = ambiguous_fixture();
+    let hint = CLIP_START + RATE;
+    let silence = vec![0.0_f32; BLOCK];
+    assert_eq!(project(&owner, 0, hint, &silence), NO_POSITION);
+    assert_eq!(absence(&owner), AnchorAbsence::Silent);
+    let short = samples[0..128].to_vec();
+    assert_eq!(project(&owner, BLOCK as i64, hint, &short), NO_POSITION);
+    assert_eq!(absence(&owner), AnchorAbsence::Short);
+    let ambiguous = samples[0..BLOCK].to_vec();
+    assert_eq!(
+        project(&owner, (BLOCK + 128) as i64, hint, &ambiguous),
+        NO_POSITION
+    );
+    assert_eq!(anchor_source(&owner), None, "不得落回 playhead");
+    assert_eq!(
+        candidate_blocks(&owner),
+        1,
+        "ambiguous best offset 成为候选"
+    );
+}
+
+/// **内容候选被下一块否掉后，也不得落回光标。**（19:43:52 的序列）
+#[test]
+fn a_rejected_content_candidate_does_not_fall_back_to_the_cursor() {
+    let (owner, samples) = fixture();
+    let hint = CLIP_START + RATE;
+    let first = samples[0..BLOCK].to_vec();
+    assert_eq!(project(&owner, 0, hint, &first), NO_POSITION);
+    assert_eq!(candidate_blocks(&owner), 1);
+    let miss = noise(BLOCK, 909);
+    assert_eq!(project(&owner, BLOCK as i64, hint, &miss), NO_POSITION);
+    assert_eq!(anchor_source(&owner), None, "候选作废，不落回 playhead");
+    assert_eq!(candidate_blocks(&owner), 0);
+    assert_eq!(candidate_rejected(&owner), 1);
+}
+
+/// **`AnchorPolicy::Content` 的现场对照语义不变：ambiguous 不进它的候选。**
+#[test]
+fn content_policy_still_ignores_ambiguous_best_offsets() {
+    let (owner, samples) = ambiguous_fixture();
+    let hint = CLIP_START + RATE;
+    let block = samples[0..BLOCK].to_vec();
+    let probe = ProbeBlock {
+        left: &block,
+        right: &[],
+        frames_before: 0,
+    };
+    let outcome = owner.capture().feed_anchor_probed(
+        hint,
+        AnchorPolicy::Content,
+        Some(probe),
+        AnchorPositionDomain::Pinned,
+    );
+    assert!(
+        matches!(
+            outcome.probe.map(|verdict| verdict.outcome),
+            Some(ProbeOutcome::Undecided(ProbeReason::Ambiguous))
+        ),
+        "fixture 必须产生 ambiguous"
+    );
+    assert!(
+        outcome.content_candidate.is_none(),
+        "Content 策略只接受 verdict=content"
+    );
+    assert!(outcome.anchor.is_none());
+}
+
+/// **显式 Playhead 仍可按光标建锚（现场 A/B）。**
+#[test]
+fn a_forced_playhead_policy_still_anchors_on_the_cursor() {
+    let (owner, _samples) = fixture();
+    let hint = CLIP_START + RATE;
+    let outcome = owner.capture().feed_anchor_probed(
+        hint,
+        AnchorPolicy::Playhead,
+        None,
+        AnchorPositionDomain::Pinned,
+    );
+    let anchor = outcome.anchor.expect("强制 Playhead 必须有锚点");
+    assert_eq!(anchor.source, AnchorSource::Playhead);
+    assert_eq!(anchor.project(0), Some(hint));
+}
+
+/// **序列级：没有内容证据的钉住流，整条都是直通（NO_POSITION）。**
+#[test]
+fn a_pinned_feed_with_no_content_evidence_is_passthrough() {
+    let (owner, _samples) = fixture();
+    let hint = CLIP_START + RATE;
+    let mut tape_frame = 0_i64;
+    while tape_frame < 10 * BLOCK as i64 {
+        let block = noise(BLOCK, 900 + tape_frame as u64);
+        assert_eq!(project(&owner, tape_frame, hint, &block), NO_POSITION);
+        tape_frame += BLOCK as i64;
+    }
+    assert_eq!(anchor_source(&owner), None);
 }
 
 /// **序列级：重放 13:01 的现场（hint 0，32 768 帧预卷）—— 没有任何一块拿到映射。**
