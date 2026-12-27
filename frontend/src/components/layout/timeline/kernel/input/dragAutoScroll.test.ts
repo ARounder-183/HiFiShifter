@@ -123,6 +123,8 @@ describe("shouldAutoScrollForGesture", () => {
         expect(shouldAutoScrollForGesture("crossfade-grip")).toBe(false);
         expect(shouldAutoScrollForGesture("none")).toBe(false);
         expect(shouldAutoScrollForGesture("pending-select")).toBe(false);
+        // seek 的自动滚屏由 `dragAutoScrollAxesForGesture("seek", undefined, dragging)`
+        // 按真实拖拽状态单独裁决，不在本表里无条件下放。
         expect(shouldAutoScrollForGesture("seek")).toBe(false);
     });
 
@@ -159,5 +161,17 @@ describe("resolveDragEdgeScroll2D / dragAutoScrollAxesForGesture", () => {
     it("enables both axes only for position-class gestures", () => {
         expect(dragAutoScrollAxesForGesture("clip-drag")).toEqual({ x: true, y: true });
         expect(dragAutoScrollAxesForGesture("gain-drag")).toEqual({ x: false, y: false });
+    });
+
+    it("seek only auto-scrolls horizontally, and only after drag threshold", () => {
+        expect(dragAutoScrollAxesForGesture("seek")).toEqual({ x: false, y: false });
+        expect(dragAutoScrollAxesForGesture("seek", undefined, false)).toEqual({
+            x: false,
+            y: false,
+        });
+        expect(dragAutoScrollAxesForGesture("seek", undefined, true)).toEqual({
+            x: true,
+            y: false,
+        });
     });
 });

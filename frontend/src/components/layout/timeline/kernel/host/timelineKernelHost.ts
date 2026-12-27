@@ -3508,7 +3508,19 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                */
               started: boolean;
           }
-        | { kind: "seek" };
+        | {
+              kind: "seek";
+              startClientX: number;
+              startClientY: number;
+              /**
+               * 是否已越过拖拽阈值（纯左键点击不是拖拽，不启动边缘自动滚屏）。
+               *
+               * 按下空白即进入 seek 以保留既有「按下即跳转」语义，但只有指针真实移动
+               * 超过阈值、开始拖动播放光标后才允许水平边缘滚屏；否则在边缘单击也会
+               * 把视口滚走。
+               */
+              dragging: boolean;
+          };
     let gesture: Gesture = { kind: "none" };
 
     /** 点击 / 拖拽的位移阈值（CSS px）。 */
@@ -3619,14 +3631,17 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
      * 有位移则 `scroll.setScrollLeft`（钳制在 ScrollKernel 内）→ 用同一指针位置
      * 重放预览（让被拖对象跟上新内容坐标）→ 继续调度下一帧。
      *
-     * 特殊说明：**只推进水平轴**。竖直方向的拖拽换轨由命中逻辑处理（拖到别的行），
-     * 与"想移动到更远的时间位置"不是同一意图；同时滚两轴会让跨轨拖拽变得难以控制。
+     * 特殊说明：按下空白的 `seek` 手势只有在越过拖拽阈值后（`gesture.dragging`）
+     * 才开放**水平轴**——播放光标只有水平移动语义，单纯左键点击也不算拖拽；
+     * 竖直方向的拖拽换轨由命中逻辑处理（拖到别的行），同时滚两轴会让跨轨拖拽
+     * 变得难以控制。
      */
     function tickDragAutoScroll(): void {
         dragAutoScrollFrame = null;
         const axes = dragAutoScrollAxesForGesture(
             gesture.kind,
             gesture.kind === "box-select" ? gesture.mode : undefined,
+            gesture.kind === "seek" ? gesture.dragging : undefined,
         );
         if (!axes.x && !axes.y) {
             stopDragAutoScroll();
@@ -3677,6 +3692,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         const axes = dragAutoScrollAxesForGesture(
             gesture.kind,
             gesture.kind === "box-select" ? gesture.mode : undefined,
+            gesture.kind === "seek" ? gesture.dragging : undefined,
         );
         if (!axes.x && !axes.y) return;
         if (dragAutoScrollFrame !== null) return;
@@ -4673,7 +4689,12 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         } else {
             // 空白按下 = seek。双击空白**不再**创建 MIDI 片段：本项目的工作流
             // 重心是人声编辑，新建片段走显式入口（工具栏 / 菜单 / 对话框）。
-            gesture = { kind: "seek" };
+            gesture = {
+                kind: "seek",
+                startClientX: event.clientX,
+                startClientY: event.clientY,
+                dragging: false,
+            };
             // 空白按下：连同**指针所在轨道**一起交给面板——「清空选中 + 按设置
             // 切换当前轨道」是旧实现 pointerdown 捕获分支的语义，不能在面板侧
             // 从 sec 反推（轨道要靠 clientY 换算）。
@@ -4882,6 +4903,13 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
 
     /** 左键手势的移动处理（中键平移由 onPanPointerMove 单独负责）。 */
     function onGesturePointerMove(event: PointerEvent): void {
+        if (gesture.kind === "seek" && !gesture.dragging) {
+            const dx = event.clientX - gesture.startClientX;
+            const dy = event.clientY - gesture.startClientY;
+            if (dx * dx + dy * dy >= DRAG_THRESHOLD_PX * DRAG_THRESHOLD_PX) {
+                gesture.dragging = true;
+            }
+        }
         // 记录指针位置并确保边缘自动滚屏循环在跑（仅横向位置类手势，见
         // `shouldAutoScrollForGesture`）。必须在分派**之前**调用：循环用的是
         // 最近一次指针事件，晚记录会让本帧按旧位置判定边缘。

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DRAG_EDGE_SCROLL_BAND_PX } from "../input/dragAutoScroll";
 
 import type { ClipInfo, TrackInfo } from "../../../../../features/session/sessionTypes";
 import {
@@ -10,15 +11,17 @@ import {
 
 vi.mock("../../../renderKernel/gl/glContext", () => ({
     // GlCanvasHandle 的最小形状：宿主在挂载时会注册 onRestored 回调
-    // （上下文恢复 → 重建 program）。
+    // （上下文恢复 → 重建 program）；滚动触发渲染循环绘制时还需要 resize/clear。
     createGlCanvas: () => ({
         gl: {},
+        resize: vi.fn(() => ({ width: 1200, height: 96 })),
+        clear: vi.fn(),
         dispose: vi.fn(),
         onRestored: vi.fn(() => () => {}),
     }),
 }));
 vi.mock("../../../renderKernel/gl/sdfBoxProgram", () => ({
-    createSdfBoxProgram: () => ({ dispose: vi.fn() }),
+    createSdfBoxProgram: () => ({ repaint: vi.fn(), render: vi.fn(), dispose: vi.fn() }),
 }));
 vi.mock("../../../../../hooks/useDevicePixelRatio", () => ({
     subscribeDevicePixelRatio: () => () => {},
@@ -55,6 +58,7 @@ let host: TimelineKernelHost;
 let container: HTMLDivElement;
 let data: TimelineKernelData;
 let testTime = 0;
+let testRaf: ReturnType<typeof vi.fn> | null = null;
 const onSelectClip = vi.fn((clipId: string) => {
     data = { ...data, selectedClipId: clipId };
 });
@@ -67,6 +71,7 @@ const onTrimCommit = vi.fn();
 const onCrossfadeGripPreview = vi.fn();
 const onCrossfadeGripCommit = vi.fn();
 const onSeekTo = vi.fn();
+const onSeek = vi.fn();
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -74,10 +79,12 @@ beforeEach(() => {
     testTime += 1000;
     vi.spyOn(performance, "now").mockReturnValue(testTime);
     // Rendering is unrelated to dispatch: keep queued frames idle, but use real hit/gesture code.
-    vi.stubGlobal(
-        "requestAnimationFrame",
-        vi.fn(() => 1),
-    );
+    const raf = vi.fn((cb: FrameRequestCallback) => {
+        raf.mock.calls.push([cb]);
+        return 1;
+    });
+    vi.stubGlobal("requestAnimationFrame", raf);
+    testRaf = raf;
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
     class Observer {
         observe() {}
@@ -149,6 +156,7 @@ beforeEach(() => {
             onCrossfadeGripPreview,
             onCrossfadeGripCommit,
             onSeekTo,
+            onSeek,
         },
     });
 });
@@ -323,5 +331,66 @@ describe("overlap click and control drag dispatch", () => {
         expect(onSeekTo).not.toHaveBeenCalled();
         expect(onSelectClip).not.toHaveBeenCalled();
         panel.remove();
+    });
+});
+
+/**
+ * 播放光标拖拽的水平边缘自动滚屏回归锁。
+ *
+ * 用真实宿主 + 假 rAF 驱动：只有越过拖拽阈值的 seek 才调度自动滚屏帧，
+ * 帧回调推进 `scrollLeft` 并重放 `onSeek`；单纯左键点击不调度任何帧。
+ */
+describe("seek drag horizontal edge auto-scroll", () => {
+    function autoScrollFrame(): FrameRequestCallback | undefined {
+        const calls = (testRaf?.mock.calls ?? []).map(([cb]) => cb as FrameRequestCallback);
+        return calls.find((cb) => cb.toString().includes("dragAutoScrollFrame"));
+    }
+
+    it("does not auto-scroll on a plain left click at the horizontal edge", () => {
+        const edgeX = 1200 - DRAG_EDGE_SCROLL_BAND_PX / 2;
+        pointer("pointerdown", edgeX, 60);
+        pointer("pointerup", edgeX, 60);
+        expect(autoScrollFrame()).toBeUndefined();
+        expect(host.getViewport().scrollLeft).toBe(0);
+    });
+
+    it("does not auto-scroll until the seek gesture crosses the drag threshold", () => {
+        const edgeX = 1200 - DRAG_EDGE_SCROLL_BAND_PX / 2;
+        pointer("pointerdown", edgeX - 20, 60);
+        pointer("pointermove", edgeX - 18, 60);
+        expect(autoScrollFrame()).toBeUndefined();
+        pointer("pointermove", edgeX, 60);
+        const frame = autoScrollFrame();
+        expect(frame).toBeDefined();
+        frame!(performance.now());
+        expect(host.getViewport().scrollLeft).toBeGreaterThan(0);
+        expect(onSeek).toHaveBeenCalledWith(expect.any(Number), "move");
+        pointer("pointerup", edgeX, 60);
+    });
+
+    it("scrolls horizontally at the right edge while dragging the playhead", () => {
+        const edgeX = 1200 - DRAG_EDGE_SCROLL_BAND_PX / 2;
+        pointer("pointerdown", 400, 60);
+        pointer("pointermove", 405, 60);
+        pointer("pointermove", edgeX, 60);
+        const frame = autoScrollFrame();
+        expect(frame).toBeDefined();
+        const before = host.getViewport().scrollLeft;
+        frame!(performance.now());
+        expect(host.getViewport().scrollLeft).toBeGreaterThan(before);
+        expect(host.getViewport().scrollTop).toBe(0);
+        pointer("pointerup", edgeX, 60);
+    });
+
+    it("never scrolls vertically when dragging the playhead at a vertical edge", () => {
+        pointer("pointerdown", 400, 20);
+        pointer("pointermove", 406, 20);
+        pointer("pointermove", 405, 20);
+        const frame = autoScrollFrame();
+        expect(frame).toBeDefined();
+        frame!(performance.now());
+        expect(host.getViewport().scrollLeft).toBe(0);
+        expect(host.getViewport().scrollTop).toBe(0);
+        pointer("pointerup", 405, 20);
     });
 });

@@ -104,14 +104,24 @@ export function resolveDragEdgeScroll2D(args: {
     };
 }
 
-/** 手势的轴能力：Clip 位置类手势两轴都可滚，框选按模式决定轴。 */
+/**
+ * 手势的轴能力：Clip 位置类手势两轴都可滚，框选按模式决定轴，播放头拖拽只滚水平轴。
+ *
+ * `seek` 在按下空白时即成立，但单纯的左键点击不是拖拽：宿主只在检测到真实拖拽
+ * 位移后才把 `dragging` 传 true 启动边缘自动滚屏；且播放头只有水平移动语义，
+ * 因此 `dragging` 的 seek 只开放水平轴，不滚竖直方向。
+ */
 export function dragAutoScrollAxesForGesture(
     kind: string,
     marqueeMode?: MarqueeMode,
+    dragging = false,
 ): {
     readonly x: boolean;
     readonly y: boolean;
 } {
+    if (kind === "seek") {
+        return dragging ? { x: true, y: false } : { x: false, y: false };
+    }
     if (kind === "box-select") {
         switch (marqueeMode ?? "normal") {
             case "horizontal":
