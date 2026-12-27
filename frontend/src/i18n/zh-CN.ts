@@ -880,11 +880,6 @@ export const zhCN = {
     kb_param_block_normalize_pitch: "参数块音高归一化",
     kb_group_param_block: "参数块",
     kb_group_param_block_nav: "参数块",
-    param_block_settings_title: "参数块设置",
-    param_block_settings_desc: "这些设置对所有工程生效。",
-    param_block_follow_pitch: "新建参数块时跟随音高",
-    param_block_follow_pitch_hint:
-        "按当前音高吸附单位（半音或工程音阶）把新块覆盖的音高整体平移到最近落点，保留原有起伏。",
     status_analyzing_blocks: "音符块分析",
     hide_secondary_param: "隐藏副参数叠加曲线",
     secondary_overlay_tooltip_visible: "副参数叠加曲线：显示\n点击以隐藏",

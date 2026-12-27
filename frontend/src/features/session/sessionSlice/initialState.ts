@@ -60,7 +60,6 @@ export const initialState: SessionState = {
     pitchSnapUnit: "semitone",
     pitchSnapScale: "C",
     pitchSnapToleranceCents: 0,
-    paramBlockFollowPitch: false,
     alwaysShowParamBlocks: false,
     scaleHighlightMode: "off",
     playheadZoomEnabled: false,

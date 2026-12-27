@@ -108,7 +108,6 @@ const VibratoDialog = lazy(() =>
 import { ChannelImportDialog } from "./ChannelImportDialog";
 import { PenInputDialog } from "./PenInputDialog";
 import { SearchSettingsDialog } from "./SearchSettingsDialog";
-import { ParamBlockSettingsDialog } from "./ParamBlockSettingsDialog";
 import { RecordingSettingsDialog } from "./RecordingSettingsDialog";
 const BenchmarkDialog = lazy(() =>
     import("./BenchmarkDialog").then((module) => ({ default: module.BenchmarkDialog })),
@@ -248,7 +247,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
     const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
     const [timeDisplaySettingsOpen, setTimeDisplaySettingsOpen] = useState(false);
     const [snapSettingsOpen, setSnapSettingsOpen] = useState(false);
-    const [paramBlockSettingsOpen, setParamBlockSettingsOpen] = useState(false);
     const [splitTransitionSettingsOpen, setSplitTransitionSettingsOpen] = useState(false);
     const [exportDialogOpen, setExportDialogOpen] = useState(false);
     const [autoBackupDialogOpen, setAutoBackupDialogOpen] = useState(false);
@@ -1495,11 +1493,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             separatorBefore: true,
             onSelect: () => setSnapSettingsOpen(true),
         },
-        {
-            key: "param-block-settings",
-            label: tf("param_block_settings_title"),
-            onSelect: () => setParamBlockSettingsOpen(true),
-        },
         // 分割过渡设置：与工具栏按钮的右键同一个对话框。放在「参数块设置」旁边是因为
         // 二者都是「编辑行为」类设置 —— 用户在找「分割之后发生什么」时不会先去工具栏右键猜。
         {
@@ -1770,10 +1763,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             <SplitTransitionSettingsDialog
                 open={splitTransitionSettingsOpen}
                 onOpenChange={setSplitTransitionSettingsOpen}
-            />
-            <ParamBlockSettingsDialog
-                open={paramBlockSettingsOpen}
-                onOpenChange={setParamBlockSettingsOpen}
             />
 
             {exportDialogOpen ? (

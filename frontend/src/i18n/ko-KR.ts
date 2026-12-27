@@ -980,11 +980,6 @@ export const koKR = {
     kb_param_block_normalize_pitch: "파라미터 블록 피치 정규화",
     kb_group_param_block: "파라미터 블록",
     kb_group_param_block_nav: "블록",
-    param_block_settings_title: "파라미터 블록 설정",
-    param_block_settings_desc: "이 설정은 모든 프로젝트에 적용됩니다.",
-    param_block_follow_pitch: "파라미터 블록 생성 시 피치 따르기",
-    param_block_follow_pitch_hint:
-        "현재 피치 스냅 단위(반음 또는 프로젝트 스케일)에 맞춰 새 블록의 피치 전체를 가장 가까운 위치로 이동하고 원래 윤곽을 유지합니다.",
     hide_secondary_param: "보조 파라미터 오버레이 숨기기",
     secondary_overlay_tooltip_visible: "보조 파라미터 오버레이: 표시\n클릭하여 숨기기",
     secondary_overlay_tooltip_hidden: "보조 파라미터 오버레이: 숨김\n클릭하여 표시",

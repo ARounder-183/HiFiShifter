@@ -76,7 +76,6 @@ export const persistUiSettings = createAsyncThunk(
             pitchSnapUnit: s.pitchSnapUnit,
             pitchSnapScale: s.pitchSnapScale,
             pitchSnapToleranceCents: s.pitchSnapToleranceCents,
-            paramBlockFollowPitch: s.paramBlockFollowPitch,
             alwaysShowParamBlocks: s.alwaysShowParamBlocks,
             scaleHighlightMode: s.scaleHighlightMode,
             ignoreGrouping: s.ignoreGrouping,

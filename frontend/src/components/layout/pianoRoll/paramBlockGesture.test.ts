@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import { composeParamBlockView } from "./paramBlockComposition";
 import { planParamBlockGesture } from "./paramBlockGesture";
 import { createUserBlock, deleteProjectedBlocks, restoreDeletedBlocks } from "./paramBlockEditing";
-import { EMPTY_PARAM_BLOCK_STATE, createParamBlock } from "./paramBlocks";
+import {
+    EMPTY_PARAM_BLOCK_STATE,
+    createParamBlock,
+    resolveCreatedParamBlockValue,
+} from "./paramBlocks";
 import type { ParamBlockSourceClip } from "./paramBlockProjection";
 import type { ParamBlockEditSet } from "./paramBlockTypes";
 
@@ -511,5 +515,34 @@ describe("paramBlockGesture — base underlay / identity", () => {
         expect(view.blocks).toHaveLength(1);
         expect(view.blocks[0]!.kind).toBe("base");
         expect(view.blocks[0]!.members[0]!.label).toBe("midiNote");
+    });
+});
+
+describe("paramBlockGesture — created block value snap", () => {
+    it("keeps the pointer value when pitch snap is off (no second implicit snap)", () => {
+        const pointerValue = 60.27;
+        expect(
+            resolveCreatedParamBlockValue({
+                pointerValue,
+                param: "pitch",
+                pitchSnapEnabled: false,
+                pitchSnapUnit: "semitone",
+                toggleModifierActive: false,
+            }),
+        ).toBe(pointerValue);
+    });
+
+    it("honours the no-snap modifier while pitch snap is on", () => {
+        const pointerValue = 60.27;
+        expect(
+            resolveCreatedParamBlockValue({
+                pointerValue,
+                param: "pitch",
+                pitchSnapEnabled: true,
+                pitchSnapUnit: "semitone",
+                pitchSnapToleranceCents: 0,
+                toggleModifierActive: true,
+            }),
+        ).toBe(pointerValue);
     });
 });

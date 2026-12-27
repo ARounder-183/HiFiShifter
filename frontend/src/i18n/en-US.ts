@@ -1057,11 +1057,6 @@ export const enUS = {
     kb_param_block_normalize_pitch: "Normalize parameter block pitch",
     kb_group_param_block: "Parameter blocks",
     kb_group_param_block_nav: "Blocks",
-    param_block_settings_title: "Parameter Block Settings",
-    param_block_settings_desc: "These settings apply to every project.",
-    param_block_follow_pitch: "Follow pitch when creating parameter blocks",
-    param_block_follow_pitch_hint:
-        "Shift the new block’s pitch to the nearest snap target (semitone or project scale) while preserving its contour.",
     hide_secondary_param: "Hide secondary parameter overlay",
     secondary_overlay_tooltip_visible: "Secondary overlay: visible\nClick to hide",
     secondary_overlay_tooltip_hidden: "Secondary overlay: hidden\nClick to show",

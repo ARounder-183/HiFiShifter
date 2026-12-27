@@ -247,9 +247,6 @@ export function registerRuntime(builder: ActionReducerMapBuilder<SessionState>) 
                     1000,
                 );
             }
-            if (s.paramBlockFollowPitch != null) {
-                state.paramBlockFollowPitch = Boolean(s.paramBlockFollowPitch);
-            }
             if (s.alwaysShowParamBlocks != null) {
                 state.alwaysShowParamBlocks = Boolean(s.alwaysShowParamBlocks);
             }

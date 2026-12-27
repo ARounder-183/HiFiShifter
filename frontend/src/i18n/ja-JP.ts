@@ -919,11 +919,6 @@ export const jaJP = {
     kb_param_block_normalize_pitch: "パラメータブロックのピッチを正規化",
     kb_group_param_block: "パラメータブロック",
     kb_group_param_block_nav: "ブロック",
-    param_block_settings_title: "パラメータブロック設定",
-    param_block_settings_desc: "これらの設定はすべてのプロジェクトに適用されます。",
-    param_block_follow_pitch: "パラメータブロック作成時にピッチを追従",
-    param_block_follow_pitch_hint:
-        "現在のピッチスナップ単位（半音またはプロジェクトスケール）に合わせて、新しいブロックのピッチ全体を最寄りの位置へ移動し、起伏を保ちます。",
     hide_secondary_param: "サブパラメータオーバーレイを非表示",
     secondary_overlay_tooltip_visible: "サブパラメータオーバーレイ：表示\nクリックで非表示",
     secondary_overlay_tooltip_hidden: "サブパラメータオーバーレイ：非表示\nクリックで表示",

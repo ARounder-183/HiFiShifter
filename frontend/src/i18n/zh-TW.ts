@@ -881,11 +881,6 @@ export const zhTW = {
     kb_param_block_normalize_pitch: "參數區塊音高歸一化",
     kb_group_param_block: "參數區塊",
     kb_group_param_block_nav: "參數區塊",
-    param_block_settings_title: "參數區塊設定",
-    param_block_settings_desc: "這些設定會套用到所有專案。",
-    param_block_follow_pitch: "新建參數區塊時跟隨音高",
-    param_block_follow_pitch_hint:
-        "依目前音高吸附單位（半音或工程音階）把新區塊涵蓋的音高整體平移到最近落點，保留原有起伏。",
     hide_secondary_param: "隱藏副參數疊加曲線",
     secondary_overlay_tooltip_visible: "副參數疊加曲線：顯示\n按一下以隱藏",
     secondary_overlay_tooltip_hidden: "副參數疊加曲線：隱藏\n按一下以顯示",

@@ -165,8 +165,6 @@ export interface SessionState {
     pitchSnapToleranceCents: number;
     /** 基准音阶键名，如 "C" "Db" 等 */
     pitchSnapScale: import("../../../utils/musicalScales").ScaleKey;
-    /** 新建块后把音高按原曲线形状归一化到音阶。 */
-    paramBlockFollowPitch: boolean;
     /**
      * 参数块图层是否**始终**显示（功能设置，随 UiSettings 落盘，默认关）。
      *
