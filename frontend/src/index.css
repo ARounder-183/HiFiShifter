@@ -1758,6 +1758,12 @@ html[data-form="mobile"]
     min-width: 0;
 }
 
+/* 快捷键窗口的导航栏：按内容取宽，但在列 flex 里必须允许收缩到包裹层高度。 */
+.hs-dialog-split__left > nav {
+    flex: 0 1 auto;
+    min-height: 0;
+}
+
 .hs-dialog-split__right {
     display: flex;
     flex-direction: column;
@@ -1771,15 +1777,24 @@ html[data-form="mobile"]
         flex-direction: column;
     }
     .app-dialog[data-dialog-compressed] .hs-dialog-split__left {
-        flex: 0 1 auto;
-        max-height: 30%;
+        flex: 0 0 auto;
+        /*
+         * 左栏的 20 个分类约 520px 高，若按内容取高会占满整个对话框；
+         * 封顶到 96px（约 4 行，可滚）后，右栏结果列表与搜索计数才有空间，
+         * 也不会被分类列表盖住。
+         */
+        max-height: 96px;
         width: 100%;
+        overflow: hidden;
     }
     .app-dialog[data-dialog-compressed] .hs-dialog-split__right {
-        flex: 1 1 auto;
+        flex: 1 1 0%;
+        min-height: 0;
     }
     /* 快捷键窗口的导航栏：宽档是右侧有分隔线的左栏；窄档铺满并改成分隔线在下方。 */
     .app-dialog[data-dialog-compressed] .hs-dialog-split__left > nav {
+        flex: 0 1 auto;
+        min-height: 0;
         width: 100%;
         max-width: none;
         border-right: 0;
