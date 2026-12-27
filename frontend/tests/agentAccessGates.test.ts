@@ -36,7 +36,6 @@ const DEFAULT_VISIBLE_KEYS = [
     "agent_access_allowed_folder_add",
     "agent_access_allowed_folder_remove",
     "agent_access_copy_config",
-    "agent_access_copied",
     "agent_access_copy_failed",
     "agent_access_open_docs",
     "agent_access_docs_missing",
@@ -73,9 +72,7 @@ const DEFAULT_VISIBLE_KEYS = [
     "agent_access_connect_auth_hint",
     "agent_access_connect_copy",
     "agent_access_connect_copy_aria",
-    "agent_access_connect_copied",
     "agent_access_connect_copy_token",
-    "agent_access_connect_token_copied",
     "agent_access_connect_token_unavailable",
 ] as const;
 
