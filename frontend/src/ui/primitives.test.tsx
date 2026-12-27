@@ -559,3 +559,123 @@ test("AppAnchoredMenu：open=false 时不渲染任何东西", async () => {
     expect(menuRef.current).toBeNull();
     expect(document.querySelector(".hs-menu")).toBeNull();
 });
+
+/*
+ * 菜单栏下拉不能向上顶到视口上缘 —— 那样会盖住整条菜单栏，用户连"切到右边的
+ * 另一个菜单"都点不到。stayBelowAnchor 把 top 钉在锚点下方、把高度收到视口
+ * 底边之上，超出部分交给壳内滚动。默认不启用，旧调用点行为不变。
+ */
+test("AppAnchoredMenu stayBelowAnchor：钉在锚点下方并收到视口底边，不盖住菜单栏", async () => {
+    const anchorRef = { current: null as HTMLDivElement | null };
+    const menuRef = { current: null as HTMLDivElement | null };
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    const rect = (parts: Partial<DOMRect>): DOMRect =>
+        ({
+            x: 0,
+            y: 0,
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            width: 0,
+            height: 0,
+            toJSON: () => ({}),
+            ...parts,
+        }) as DOMRect;
+    const spy = vi
+        .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+        .mockImplementation(function (this: HTMLElement) {
+            if (this.dataset.testid === "anchor") {
+                return rect({ left: 100, right: 160, top: 30, bottom: 50, width: 60, height: 20 });
+            }
+            if (this.hasAttribute("data-hs-menu-bar")) {
+                return rect({ left: 0, right: 600, top: 20, bottom: 60, width: 600, height: 40 });
+            }
+            if (this.classList.contains("hs-menu")) {
+                return rect({ left: 0, right: 200, top: 0, bottom: 800, width: 200, height: 800 });
+            }
+            return original.call(this);
+        });
+    try {
+        await render(
+            <div>
+                <div data-hs-menu-bar="">
+                    <div ref={anchorRef} data-testid="anchor" />
+                </div>
+                <AppAnchoredMenu
+                    open
+                    stayBelowAnchor
+                    anchorRef={anchorRef}
+                    menuRef={menuRef}
+                    ariaLabel="Top menu"
+                >
+                    <button type="button" className="hs-menu__item">
+                        Alpha
+                    </button>
+                </AppAnchoredMenu>
+            </div>,
+        );
+        const menu = menuRef.current!;
+        // 整条菜单栏的底边 60（比锚点下缘 50 更低）+ 间距 4 —— 不向上夹紧
+        // （旧算法会把 800 高的菜单顶到 top=8，压住菜单栏）。
+        expect(menu.style.top).toBe("64px");
+        expect(menu.style.maxHeight).toBe(`${window.innerHeight - 64 - 8}px`);
+        // 全屏背板从菜单栏下缘开始：否则它仍会替菜单挡住菜单栏的切换点击。
+        const backdrop = document.querySelector<HTMLElement>("[data-hs-menu-backdrop]")!;
+        expect(backdrop.style.top).toBe("60px");
+    } finally {
+        spy.mockRestore();
+    }
+});
+
+test("AppAnchoredMenu 默认行为不变：未启用 stayBelowAnchor 时仍按原算法夹紧", async () => {
+    const anchorRef = { current: null as HTMLDivElement | null };
+    const menuRef = { current: null as HTMLDivElement | null };
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    const rect = (parts: Partial<DOMRect>): DOMRect =>
+        ({
+            x: 0,
+            y: 0,
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            width: 0,
+            height: 0,
+            toJSON: () => ({}),
+            ...parts,
+        }) as DOMRect;
+    const spy = vi
+        .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+        .mockImplementation(function (this: HTMLElement) {
+            if (this.dataset.testid === "anchor") {
+                return rect({ left: 100, right: 160, top: 30, bottom: 50, width: 60, height: 20 });
+            }
+            if (this.classList.contains("hs-menu")) {
+                return rect({ left: 0, right: 200, top: 0, bottom: 800, width: 200, height: 800 });
+            }
+            return original.call(this);
+        });
+    try {
+        await render(
+            <div>
+                <div ref={anchorRef} data-testid="anchor" />
+                <AppAnchoredMenu
+                    open
+                    anchorRef={anchorRef}
+                    menuRef={menuRef}
+                    ariaLabel="Toolbar menu"
+                >
+                    <button type="button" className="hs-menu__item">
+                        Alpha
+                    </button>
+                </AppAnchoredMenu>
+            </div>,
+        );
+        const menu = menuRef.current!;
+        expect(menu.style.top).toBe("8px");
+        expect(menu.style.maxHeight).toBe("");
+    } finally {
+        spy.mockRestore();
+    }
+});

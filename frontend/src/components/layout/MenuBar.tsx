@@ -125,13 +125,7 @@ import type { AutoBackupSettings } from "../../services/api/project";
 import { AppDialog } from "../../ui/Dialog";
 import { AppChoiceList } from "../../ui/ChoiceList";
 import { togglePanelVisible } from "../../features/dock/dockApi";
-import {
-    PANEL_APPEARANCE,
-    PANEL_HOST_LINK,
-    PANEL_MIDI_EDITOR,
-    PANEL_PARAM_EDITOR,
-} from "../dock/registerBuiltinPanels";
-import { openPanelById } from "../../features/dock/dockApi";
+import { PANEL_APPEARANCE, PANEL_HOST_LINK } from "../dock/registerBuiltinPanels";
 import { openCaptureSettings } from "../../features/capture/captureSettingsBus";
 import { openCalibration } from "../../features/voicebank/library";
 import {
@@ -1027,33 +1021,24 @@ export const MenuBar: React.FC<MenuBarProps> = ({
 
     /* ── 视图 ── */
     const viewMenuItems: AppMenuItemSpec[] = [
+        // 窗口 / 布局：原顶层「布局」选项卡并入视图。窗体显隐收进「窗口」，其余布局级
+        // 操作收进「布局」二级菜单 —— 两个子菜单的停靠订阅都在 DockLayoutMenu 模块内部。
+        ...dockLayoutItems,
+        /*
+         * 「命令带」紧跟在「布局」之后。它此前排在菜单最顶上、还带一条分隔线，
+         * 于是「视图」菜单一展开先是孤立的一条分隔线（用户反馈的"顶上多了个
+         * 分隔符"）。移到「布局」下方后自然归入这一组，也不再需要前导分隔线。
+         */
         {
             key: "view-command-palette",
             label: t("command_palette_title"),
             shortcut: shortcutLabel("commandPalette.open"),
             onSelect: onOpenCommandPalette,
-            separatorBefore: true,
         },
-        // 窗口 / 布局：原顶层「布局」选项卡并入视图。窗体显隐收进「窗口」，其余布局级
-        // 操作收进「布局」二级菜单 —— 两个子菜单的停靠订阅都在 DockLayoutMenu 模块内部。
-        ...dockLayoutItems,
         /*
-         * 两个编辑器**成对出现**，而且挨着（S-13）。
-         *
-         * 【为什么参数编辑器此前没有菜单入口】它靠默认布局"反正已经开着"——
-         * 用户一旦把那个标签关掉，就只能从「布局」里找。而 MIDI 编辑器有直达项，
-         * 于是同一类窗口里"一个有名字、一个没有"。
+         * 「参数编辑器」「MIDI 编辑器」不在这里：它们已经出现在「窗口」二级菜单
+         * （停靠面板显隐的唯一清单）。一级菜单里再放一份直达入口是冗余的。
          */
-        {
-            key: "view-param-editor",
-            label: t("menu_view_param_editor"),
-            onSelect: () => openPanelById(dispatch, store.getState, PANEL_PARAM_EDITOR),
-        },
-        {
-            key: "view-midi-editor",
-            label: t("menu_view_midi_editor"),
-            onSelect: () => openPanelById(dispatch, store.getState, PANEL_MIDI_EDITOR),
-        },
         {
             key: "view-tempo-map",
             label: withCheck(s.tempoMapVisible, tf("menu_view_tempo_map")),
@@ -1666,6 +1651,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             <AppMenuBarItem
                 open={openMenu === "file"}
                 onOpenChange={(open) => setOpenMenu(open ? "file" : null)}
+                peerMenuOpen={openMenu !== null}
                 items={fileMenuItems}
                 ariaLabel={t("menu_file")}
             >
@@ -1676,6 +1662,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             <AppMenuBarItem
                 open={openMenu === "edit"}
                 onOpenChange={(open) => setOpenMenu(open ? "edit" : null)}
+                peerMenuOpen={openMenu !== null}
                 items={editMenuItems}
                 ariaLabel={t("menu_edit")}
             >
@@ -1686,6 +1673,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             <AppMenuBarItem
                 open={openMenu === "track"}
                 onOpenChange={(open) => setOpenMenu(open ? "track" : null)}
+                peerMenuOpen={openMenu !== null}
                 items={trackMenuItems}
                 ariaLabel={t("menu_track")}
             >
@@ -1696,6 +1684,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             <AppMenuBarItem
                 open={openMenu === "view"}
                 onOpenChange={(open) => setOpenMenu(open ? "view" : null)}
+                peerMenuOpen={openMenu !== null}
                 items={viewMenuItems}
                 ariaLabel={t("menu_view")}
             >
@@ -1706,6 +1695,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             <AppMenuBarItem
                 open={openMenu === "options"}
                 onOpenChange={(open) => setOpenMenu(open ? "options" : null)}
+                peerMenuOpen={openMenu !== null}
                 items={optionsMenuItems}
                 ariaLabel={t("menu_options")}
             >
@@ -1716,6 +1706,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             <AppMenuBarItem
                 open={openMenu === "help"}
                 onOpenChange={(open) => setOpenMenu(open ? "help" : null)}
+                peerMenuOpen={openMenu !== null}
                 items={helpMenuItems}
                 ariaLabel={t("menu_help")}
             >
@@ -1726,6 +1717,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                 <AppMenuBarItem
                     open={openMenu === "language"}
                     onOpenChange={(open) => setOpenMenu(open ? "language" : null)}
+                    peerMenuOpen={openMenu !== null}
                     items={languageMenuItems}
                     ariaLabel={t("common_language")}
                     // 菜单栏最右端：右对齐展开才不会横跨整条菜单栏。

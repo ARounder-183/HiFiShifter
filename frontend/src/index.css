@@ -534,6 +534,9 @@
     --qt-menu-edge-gap: 8px;
     --qt-menu-max-h: calc(100vh - var(--qt-menu-edge-gap) * 2);
     --qt-menu-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+    /* 顶部菜单（菜单栏下拉）的投影：沿用统一前 Radix DropdownMenu 的那一档深投影。
+       上下文菜单仍用 --qt-menu-shadow —— 两者是刻意不同的观感，不是漂移。 */
+    --qt-menu-menubar-shadow: 0 20px 44px rgb(0 0 0 / 0.28);
     /* 项高复用控件高度：菜单项与工具栏按钮同高，菜单与周围 chrome 的行距才对齐 */
     --qt-menu-item-h: var(--qt-ctl-md, 24px);
     /* 前导图标列宽：有图标才占位，保证"有的项有图标、有的没有"时文字仍左对齐 */
@@ -1602,6 +1605,84 @@ html[data-form="mobile"]
 .hs-menu__separator {
     margin: var(--qt-space-2) 0;
     border-top: 1px solid var(--qt-border);
+}
+
+/* ===========================================================================
+ * 顶部菜单变体（菜单栏下拉）
+ *
+ * 【为什么单独一个变体，而不是回退到 Radix】统一的共享菜单表面是正确方向
+ * （一套键盘模型、一套滚动、一套定位），但统一时把「菜单栏下拉」的观感也
+ * 一起换成了上下文菜单那套紧凑样式。用户反馈更偏好旧版 Radix 下拉的观感：
+ * 行更高、字更大、块内留白更宽、悬停是强调色带而不是灰色带、分隔线更淡、
+ * 底色用 panel 而不是 window。本块只补回这几处**观感**，交互仍走共享原语
+ * （AppMenuBarItem / AppAnchoredMenu / AppSubMenu）。
+ *
+ * 【作用范围】只有 AppMenuBarItem 给下拉壳挂 `hs-menu--menubar`；上下文菜单、
+ * 工具栏下拉与对话框内的菜单都不挂，因此不受影响。子面板（`hs-menu--submenu`）
+ * 是壳的后代，选择器一并覆盖 —— 旧版 SubContent 与主菜单也共用同一套观感。
+ *
+ * 【取值口径】按统一前 Radix Themes 的 size 2 档与 index.css 里那几条
+ * `.rt-DropdownMenu*` 覆盖换算：content padding 8、项高 32、字号取阶梯里最接近
+ * 旧版 14px 的 --qt-fs-md（13px，阶梯没有 14px 一档）、项圆角 --qt-radius-md、
+ * 壳圆角 --qt-radius-lg、悬停 color-mix(highlight 24%)、分隔线 margin 8/12
+ * 且用 --qt-divider、阴影 0 20px 44px。
+ * ======================================================================== */
+.hs-menu--menubar,
+.hs-menu--menubar .hs-menu--submenu {
+    background: var(--qt-panel);
+    border-radius: var(--qt-radius-lg);
+    box-shadow: var(--qt-menu-menubar-shadow);
+}
+
+.hs-menu--menubar .hs-menu__content {
+    padding: var(--qt-space-4);
+}
+
+.hs-menu--menubar .hs-menu__item {
+    min-height: var(--qt-ctl-lg);
+    gap: var(--qt-space-4);
+    font-size: var(--qt-fs-md);
+    line-height: var(--qt-lh-relaxed);
+    border-radius: var(--qt-radius-md);
+}
+
+/* 悬停带与键盘高亮同色（与基础规则同一条纪律，只是换回旧版的强调色底）。 */
+.hs-menu--menubar .hs-menu__item:hover,
+.hs-menu--menubar .hs-menu__item:focus-visible,
+.hs-menu--menubar .hs-menu__item[data-active="1"] {
+    background: color-mix(in oklab, var(--qt-highlight) 24%, transparent);
+    color: var(--qt-text);
+}
+
+.hs-menu--menubar .hs-menu__separator {
+    margin: var(--qt-space-4) var(--qt-space-5);
+    border-top-color: var(--qt-divider);
+}
+
+/* 旧版快捷键列是 text-qt-xs（11px）而不是条目字号。 */
+.hs-menu--menubar .hs-menu__trail {
+    font-size: var(--qt-fs-xs);
+}
+
+/* 子菜单箭头：旧版 Radix 的 ChevronRight 比共享原语那支细线更粗一号。 */
+.hs-menu--menubar .hs-menu__trail > svg {
+    width: var(--qt-icon-sm);
+    height: var(--qt-icon-sm);
+    opacity: 0.9;
+}
+
+.hs-menu--menubar .hs-menu__trail > svg path {
+    stroke-width: 1.6;
+}
+
+/* 滚动提示行的渐变必须溶进这一变体的底色（panel），否则在上下文菜单的
+   window 底色上是对的、到这里却会出现一条色差。 */
+.hs-menu--menubar .hs-menu__scroll-hint--up::after {
+    background-image: linear-gradient(to bottom, var(--qt-panel) 45%, transparent);
+}
+
+.hs-menu--menubar .hs-menu__scroll-hint--down::after {
+    background-image: linear-gradient(to top, var(--qt-panel) 45%, transparent);
 }
 
 /*

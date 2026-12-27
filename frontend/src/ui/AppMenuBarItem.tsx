@@ -36,6 +36,15 @@ export interface AppMenuBarItemProps {
     contentClassName?: string;
     /** 与触发器的水平对齐。菜单栏右端的下拉应当右对齐。 */
     align?: "start" | "end";
+    /**
+     * 菜单栏里是否另有菜单处于展开状态（由 MenuBar 的单一 open 状态派生）。
+     *
+     * 【为什么需要】菜单栏的标准交互是"有菜单开着时，指针滑过别的菜单标题直接
+     * 切过去"（Windows / macOS / VS Code 都是这样）。不加这一条，用户想从
+     * 「选项」换到「帮助」得先关掉当前菜单；菜单一旦盖住菜单栏更是彻底切不了。
+     * 默认 false —— 独立打开时悬停不切换，旧行为不变。
+     */
+    peerMenuOpen?: boolean;
 }
 
 /** 菜单栏触发器的默认外观（与统一前逐字一致，只是元素从 `<span>` 换成了真按钮）。 */
@@ -52,6 +61,7 @@ export function AppMenuBarItem({
     triggerClassName,
     contentClassName,
     align = "start",
+    peerMenuOpen = false,
 }: AppMenuBarItemProps) {
     const anchorRef = useRef<HTMLButtonElement | null>(null);
     const menuRef = useRef<HTMLDivElement | null>(null);
@@ -82,6 +92,14 @@ export function AppMenuBarItem({
                 aria-expanded={open}
                 data-hs-menu-trigger=""
                 className={cx(TRIGGER_CLASS, triggerClassName)}
+                onPointerEnter={(event) => {
+                    // 触摸没有"滑过切换"：pointerenter 会在点按前到来，正常点按走 click。
+                    if (event.pointerType === "touch") return;
+                    // 只有"另一张菜单正开着"时，滑过才切换；否则悬停不应展开菜单。
+                    if (!peerMenuOpen || open) return;
+                    keyboardOpenRef.current = false;
+                    onOpenChange(true);
+                }}
                 onClick={(event) => {
                     // 键盘合成 click（detail=0）不是指针意图。普通模式下它必须
                     // 被丢弃：自动恢复焦点把触发器选中后，浏览器默认的 keyup-click
@@ -132,6 +150,12 @@ export function AppMenuBarItem({
                 align={align}
                 autoFocus={keyboardOpenRef.current}
                 ariaLabel={ariaLabel}
+                // 顶部菜单（菜单栏下拉）沿用旧版 Radix 下拉的观感：见 index.css 的
+                // 「顶部菜单变体」。上下文菜单与工具栏下拉不挂这个类。
+                className="hs-menu--menubar"
+                // 菜单栏下拉永远钉在锚点下方、高度收到视口底边 —— 绝不向上
+                // 顶到视口上缘把菜单栏盖住（见 AppAnchoredMenu.stayBelowAnchor）。
+                stayBelowAnchor
                 contentClassName={contentClassName}
                 items={items}
             >

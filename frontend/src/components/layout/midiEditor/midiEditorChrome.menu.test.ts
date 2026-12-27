@@ -398,9 +398,14 @@ describe("投影 / 循环区 / 线语言（I41–I52）", () => {
             expect(value("menu_view_param_editor"), loc + " 菜单与面板不同名").toBe(param);
             expect(value("menu_view_midi_editor"), loc + " 菜单与面板不同名").toBe(midi);
         }
+        /*
+         * 两个编辑器的入口在「窗口」二级菜单（停靠面板清单，标签直接用
+         * panel_editor / panel_midi_editor）。「视图」一级菜单不再重复列出它们
+         * —— 用户反馈该入口冗余。
+         */
         const menuBar = readFileSync(join(ROOT, "components", "layout", "MenuBar.tsx"), "utf8");
-        expect(menuBar).toContain("menu_view_param_editor");
-        expect(menuBar).toContain("menu_view_midi_editor");
+        expect(menuBar).not.toContain("menu_view_param_editor");
+        expect(menuBar).not.toContain("menu_view_midi_editor");
     });
 
     it("G-TOOLBAR-GAP-SHARED：两个面板的工具条间距是同一个常量（S-14）", () => {

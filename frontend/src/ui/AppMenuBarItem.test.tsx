@@ -228,3 +228,81 @@ test("菜单条目按声明渲染成 menuitem", async () => {
     const items = Array.from(t.menu()!.querySelectorAll('[role="menuitem"]'));
     expect(items.map((item) => item.textContent)).toEqual(["Alpha", "Beta"]);
 });
+
+test("菜单栏下拉挂的是顶部菜单变体（hs-menu--menubar）", async () => {
+    /*
+     * 顶部菜单的观感（行高 / 字号 / 悬停带）由 .hs-menu--menubar 变体提供；
+     * 其他菜单表面不得挂它 —— 这是"只改顶部菜单"的采纳点。
+     */
+    const t = await render();
+    await t.click(t.trigger);
+    expect(t.menu()!.classList.contains("hs-menu--menubar")).toBe(true);
+});
+
+test("菜单栏有菜单开着时，指针滑过别的标题直接切换；滑过后点一下关闭它", async () => {
+    /*
+     * 菜单栏的标准交互：一张菜单开着时，滑过另一个标题就把那张切换过来 ——
+     * 否则用户只能先关掉当前菜单再打开另一个（菜单矮窗口下甚至被当前菜单盖住）。
+     */
+    const FIRST: AppMenuItemSpec[] = [{ key: "a", label: "Alpha" }];
+    const SECOND: AppMenuItemSpec[] = [{ key: "b", label: "Beta" }];
+    function Pair() {
+        const [open, setOpen] = useState<"first" | "second" | null>(null);
+        return (
+            <div data-hs-menu-bar="">
+                <AppMenuBarItem
+                    open={open === "first"}
+                    onOpenChange={(value) => setOpen(value ? "first" : null)}
+                    peerMenuOpen={open !== null}
+                    items={FIRST}
+                    ariaLabel="First"
+                >
+                    <span>First</span>
+                </AppMenuBarItem>
+                <AppMenuBarItem
+                    open={open === "second"}
+                    onOpenChange={(value) => setOpen(value ? "second" : null)}
+                    peerMenuOpen={open !== null}
+                    items={SECOND}
+                    ariaLabel="Second"
+                >
+                    <span>Second</span>
+                </AppMenuBarItem>
+            </div>
+        );
+    }
+    host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () => root.render(<Pair />));
+    unmount = () => root.unmount();
+    const triggers = Array.from(host.querySelectorAll<HTMLButtonElement>("button"));
+    const click = async (element: Element) => {
+        await act(async () => {
+            element.dispatchEvent(
+                new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }),
+            );
+        });
+    };
+
+    await click(triggers[0]);
+    expect(triggers[0].getAttribute("aria-expanded")).toBe("true");
+
+    // 悬停到第二个标题：React 的 onPointerEnter 由 pointerover 合成。
+    await act(async () => {
+        triggers[1].dispatchEvent(
+            new PointerEvent("pointerover", { bubbles: true, relatedTarget: null }),
+        );
+    });
+    expect(triggers[0].getAttribute("aria-expanded")).toBe("false");
+    expect(triggers[1].getAttribute("aria-expanded")).toBe("true");
+
+    // 滑过展开之后点一下标题：与正常点按一致，关闭当前菜单（不能像以前那样
+    // 被当成"确认切换"而吃掉这一下点击，需要点两次才关）。
+    await click(triggers[1]);
+    expect(triggers[1].getAttribute("aria-expanded")).toBe("false");
+
+    // 再点一下重新打开 —— 触发器始终是正常的切换。
+    await click(triggers[1]);
+    expect(triggers[1].getAttribute("aria-expanded")).toBe("true");
+});
