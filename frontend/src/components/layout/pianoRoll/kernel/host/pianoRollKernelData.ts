@@ -24,6 +24,8 @@
  * - 独立性：纯类型 + 无逻辑，不依赖 DOM / React。
  */
 
+import type { ParamBlockSeam } from "../../paramBlockSeam";
+
 /** 值域边界与跨度（与 `verticalValueScroll` 的入参同形）。 */
 export interface PianoRollValueDomain {
     /** 该参数值域下界。 */
@@ -214,6 +216,10 @@ export interface PianoRollParamBlockSpec {
      * `displayHeightPx`，避免个别块的高度锁定互相串。
      */
     readonly rowHeightPx?: number;
+    /** Adjacent same-source seams, derived from the same sorted block list. */
+    readonly seams: readonly ParamBlockSeam[];
+    /** Transient hover identity; never persisted. */
+    readonly hoveredSeamKey?: string | null;
     readonly blocks: readonly {
         readonly id: string;
         readonly startSec: number;
@@ -273,13 +279,6 @@ export interface PianoRollParamBlockSpec {
         readonly contiguousEnd?: boolean;
         readonly selected: boolean;
         readonly grouped: boolean;
-        /** 相接块边界上的圆滑手柄；只对有邻居的块出现。 */
-        readonly transitionHandle?: {
-            readonly leftId: string;
-            readonly rightId: string;
-            readonly sec: number;
-            readonly widthSec: number;
-        } | null;
         /** 块内平均参数文字；缺省不画（由绘制端按块宽 / 高再决定是否省略）。 */
         readonly label?: string;
     }[];
@@ -298,10 +297,6 @@ export interface PianoRollParamBlockSpec {
     readonly cornerRadiusPx?: number;
     /** 块间过渡曲线颜色；缺省不画。 */
     readonly transitionRgba?: readonly [number, number, number, number];
-    /** 过渡曲线的端点圆点颜色；缺省复用 `transitionRgba`。 */
-    readonly transitionPointRgba?: readonly [number, number, number, number];
-    /** 端点圆点半径（CSS px）；缺省 2.5。 */
-    readonly transitionPointRadiusPx?: number;
 }
 
 /**

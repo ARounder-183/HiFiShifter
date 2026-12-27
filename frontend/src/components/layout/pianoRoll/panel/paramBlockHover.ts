@@ -13,15 +13,13 @@
 import type { MutableRefObject, PointerEvent as ReactPointerEvent, RefObject } from "react";
 import { viewportPxToSec } from "../../renderKernel/timelineAxis.js";
 import {
-    PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_X_PX,
-    PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_Y_PX,
     hitTestParamBlockEdges,
-    hitTestParamBlockTransitionHandles,
     hitTestParamBlocks,
     paramBlockCursorForHover,
     paramBlockEdgeCandidates,
     type ParamBlock,
 } from "../paramBlocks";
+import { hitTestParamBlockSeam } from "../paramBlockSeam";
 import type { PianoRollKernelHost } from "../kernel/host/pianoRollKernelHost";
 
 /** 块悬停处理需要的外部状态（全部显式传入，便于逐字段核对）。 */
@@ -31,8 +29,8 @@ export interface ParamBlockHoverDeps {
     readonly paramBlocksWithValues: readonly ParamBlock[];
     readonly hostRef: RefObject<PianoRollKernelHost | null>;
     readonly hoveredParamBlockIdRef: MutableRefObject<string | null>;
-    /** 过渡手柄的 hover 键是**左块 id**（与 paramBlockTransitionHandles 的 leftId 对应）。 */
-    readonly hoveredTransitionLeftIdRef: MutableRefObject<string | null>;
+    /** The seam whose handle is hovered; null outside a seam. */
+    readonly hoveredSeamKeyRef: MutableRefObject<string | null>;
     /**
      * 新建块手势是否进行中（光标是 crosshair 而不是 grabbing）。
      *
@@ -73,20 +71,24 @@ export function handleParamBlockHover(
         paramBlockEdgeCandidates(deps.paramBlocksWithValues).map((block) => block.id),
     );
     const secToX = (value: number) => value * axis.pxPerSec - axis.scrollLeftPx;
-    const transition = hitTestParamBlockTransitionHandles({
-        // 手柄可见时即可抓住；首次 hover 不依赖块已选中。
-        blocks: framedHits,
-        clientX: localX,
-        localY,
-        secToX,
-        outsetPx: PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_X_PX,
-        outsetYPx: PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_Y_PX,
-    });
-    if (transition !== null) {
+    const seamLayouts = deps.hostRef.current?.getParamBlockSeamLayouts() ?? [];
+    const seams = seamLayouts.map((layout) => layout.seam);
+    const seamHit = hitTestParamBlockSeam({ clientX: localX, localY }, seams, seamLayouts, axis);
+    if (seamHit !== null) {
+        const changed =
+            deps.hoveredSeamKeyRef.current !== seamHit.seam.key ||
+            deps.hoveredParamBlockIdRef.current !== null;
         deps.setCanvasCursor(paramBlockCursorForHover("transition"));
-        deps.hoveredParamBlockIdRef.current = transition.leftId;
-        deps.hoveredTransitionLeftIdRef.current = transition.leftId;
+        deps.hoveredParamBlockIdRef.current = null;
+        deps.hoveredSeamKeyRef.current = seamHit.seam.key;
+        deps.hostRef.current?.setHoveredSeamKey?.(seamHit.seam.key);
+        if (changed) deps.invalidate();
         return true;
+    }
+    if (deps.hoveredSeamKeyRef.current !== null) {
+        deps.hoveredSeamKeyRef.current = null;
+        deps.hostRef.current?.setHoveredSeamKey?.(null);
+        deps.invalidate();
     }
     const hit = hitTestParamBlocks({
         blocks: framedHits,
@@ -100,12 +102,8 @@ export function handleParamBlockHover(
          * 否则通用处理器会把「贴近参数线选区」的 grab / ew-resize 光标画回来。
          * 顺手清掉 hover：不写这一笔，块会一直带着上一次的高亮。
          */
-        if (
-            deps.hoveredParamBlockIdRef.current !== null ||
-            deps.hoveredTransitionLeftIdRef.current !== null
-        ) {
+        if (deps.hoveredParamBlockIdRef.current !== null) {
             deps.hoveredParamBlockIdRef.current = null;
-            deps.hoveredTransitionLeftIdRef.current = null;
             deps.invalidate();
         }
         deps.setCanvasCursor(deps.getDefaultCanvasCursor());
@@ -139,11 +137,7 @@ export function handleParamBlockHover(
      * 却拖不动"。这条判据现在由真实命中提供。
      */
     const nextHoverBlockId = hit.id;
-    const nextTransitionId = null;
-    if (
-        deps.hoveredParamBlockIdRef.current !== nextHoverBlockId ||
-        deps.hoveredTransitionLeftIdRef.current !== nextTransitionId
-    ) {
+    if (deps.hoveredParamBlockIdRef.current !== nextHoverBlockId) {
         /*
          * Hover is computed from the **host's frame geometry**, while
          * `invalidateParamBlockSpec()` rebuilds from React state. The two
@@ -152,7 +146,6 @@ export function handleParamBlockHover(
          * visual hover only; do not invalidate the structural spec here.
          */
         deps.hoveredParamBlockIdRef.current = nextHoverBlockId;
-        deps.hoveredTransitionLeftIdRef.current = nextTransitionId;
         deps.invalidate();
     }
     return true;

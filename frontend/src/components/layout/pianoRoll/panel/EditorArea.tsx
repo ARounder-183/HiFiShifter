@@ -38,6 +38,7 @@ import { useAppDispatch } from "../../../../app/hooks";
 import { hydrateMidiTakeNotes } from "../../../../features/session/sessionSlice";
 import { useMidiTakeNoteHydration } from "./useMidiTakeNoteHydration";
 import { ParamA11yLayer } from "../a11y/ParamA11yLayer";
+import { ParamBlockSeamA11y } from "../a11y/ParamBlockSeamA11y";
 
 /** 本文件用到的模型字段（AST 扫描得出）；`Pick<>` 保证它不会悄悄变宽。 */
 type Props = {
@@ -79,6 +80,9 @@ type Props = {
         | "onCanvasPointerMoveForBlocks"
         | "orderedProcessorParams"
         | "paddedContentWidth"
+        | "paramBlockSeamA11yItems"
+        | "paramBlockToolActive"
+        | "paramBlocksLayerVisible"
         | "paramValuePreview"
         | "pianoRollAmplitudeMap"
         | "prTickAxis"
@@ -90,6 +94,7 @@ type Props = {
         | "s"
         | "scrollLeft"
         | "scrollerRef"
+        | "setParamBlockSeamHalfWidth"
         | "setTimeDisplaySettingsOpen"
         | "t"
         | "tf"
@@ -140,6 +145,9 @@ export function EditorArea({ m }: Props) {
         onCanvasPointerMoveForBlocks,
         orderedProcessorParams,
         paddedContentWidth,
+        paramBlockSeamA11yItems,
+        paramBlockToolActive,
+        paramBlocksLayerVisible,
         paramValuePreview,
         pianoRollAmplitudeMap,
         prTickAxis,
@@ -151,6 +159,7 @@ export function EditorArea({ m }: Props) {
         s,
         scrollLeft,
         scrollerRef,
+        setParamBlockSeamHalfWidth,
         setTimeDisplaySettingsOpen,
         t,
         tf,
@@ -229,6 +238,12 @@ export function EditorArea({ m }: Props) {
                 formatValue={formatParamValuePreview}
                 range={currentParamRange}
             />
+            {paramBlockToolActive && paramBlocksLayerVisible ? (
+                <ParamBlockSeamA11y
+                    items={paramBlockSeamA11yItems}
+                    onSetHalfWidth={setParamBlockSeamHalfWidth}
+                />
+            ) : null}
             {/* Left axis + corner */}
             <Flex direction="column" className="shrink-0">
                 <Box

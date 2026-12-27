@@ -64,9 +64,11 @@ import { buildPolylineVertices } from "../../../renderKernel/gl/polylineGeometry
 import { buildSelectionBandInstances } from "../scene/selectionBandInstances";
 import {
     buildParamBlockScene,
+    buildParamBlockSeamScene,
     snapParamBlockRect,
     type ParamBlockRectInput,
 } from "../scene/blockInstances";
+import { layoutParamBlockSeam, type ParamBlockSeamGeometry } from "../../paramBlockSeam";
 import {
     blockRowHeightPx,
     projectParamBlockCenterY,
@@ -405,19 +407,19 @@ export interface PianoRollKernelHost {
         readonly heightPx: number;
         /** 与像素同源的代表值（live 曲线主簇中心）。 */
         readonly averageValue: number;
-        /** 块是否被完整选中 / 悬停；过渡手柄只在可见时参与命中。 */
+        /** 块是否被完整选中 / 悬停。 */
         readonly selected?: boolean;
         readonly hovered?: boolean;
         /** 与像素同源的块中心 y（CSS px，视口坐标）。 */
         readonly centerYPx: number;
-        /** 相接块边界的圆滑手柄；null = 该块右侧没有相接邻居。 */
-        readonly transitionHandle?: {
-            readonly sec: number;
-            readonly leftId: string;
-            readonly rightId: string;
-            readonly widthSec: number;
-        } | null;
     }>;
+    /**
+     * Read this frame's seam geometry. Built from the same block rects + axis as
+     * the scene, so hover, hit tests and drawing cannot drift apart.
+     */
+    getParamBlockSeamLayouts(): readonly ParamBlockSeamGeometry[];
+    /** Hover seam key for a lightweight redraw (no React spec rebuild required). */
+    setHoveredSeamKey(key: string | null): void;
     /**
      * 按当前外部边界重新钳制两轴位置。
      *
@@ -806,6 +808,9 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
         averageValue: number;
         centerYPx: number;
     }> = [];
+    /** Seam geometry for the current frame; same source as the drawn scene. */
+    let blockSeamLayouts: ParamBlockSeamGeometry[] = [];
+    let hoveredSeamKey: string | null = null;
     /** 块层文字四边形；块边框与文字共用同一个 GL 画布。 */
     let glBlockTextQuads: GlyphQuad[] = [];
 
@@ -1294,10 +1299,12 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
         glBlockUploadedCount = 0;
         glBlockTextQuads = [];
         blockHitRects = [];
+        blockSeamLayouts = [];
         if (data().paramBlocksVisible === false) return;
         if (glSelectionProgram === null || glHandle === null) return;
         const renderFrame = data().paramEditorFrame;
         const spec = renderFrame ? renderFrame.blocks : data().paramBlocks;
+        const activeHoveredSeamKey = spec?.hoveredSeamKey ?? hoveredSeamKey;
         const target = glHandle.resize(viewportWidthPx, viewportHeightPx, readDevicePixelRatio());
         if (spec === null || spec === undefined) return;
         if (spec.blocks.length === 0) return;
@@ -1314,12 +1321,6 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
             selected?: boolean;
             hovered?: boolean;
             centerYPx: number;
-            transitionHandle?: {
-                readonly sec: number;
-                readonly leftId: string;
-                readonly rightId: string;
-                readonly widthSec: number;
-            } | null;
         }> = [];
         /*
          * 拖动期间，参与拖动的块已经由面板冻结成**各自的矩形**（见
@@ -1451,7 +1452,6 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
                 selected: block.selected === true,
                 hovered: (block as { hovered?: boolean }).hovered === true,
                 centerYPx,
-                transitionHandle: block.transitionHandle ?? null,
             });
             liveBlocks.push({
                 ...block,
@@ -1469,6 +1469,25 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
             });
         }
         blockHitRects = hitRects;
+        const hitRectById = new Map(hitRects.map((rect) => [rect.id, rect]));
+        blockSeamLayouts = [];
+        for (const seam of spec.seams ?? []) {
+            const left = hitRectById.get(seam.leftId);
+            const right = hitRectById.get(seam.rightId);
+            if (left === undefined || right === undefined) continue;
+            blockSeamLayouts.push(
+                layoutParamBlockSeam({
+                    seam,
+                    left,
+                    right,
+                    axis: blockAxis,
+                    viewportHeightPx,
+                }),
+            );
+        }
+        const selectedBlockIds = new Set(
+            hitRects.filter((rect) => rect.selected === true).map((rect) => rect.id),
+        );
         /*
          * 块与曲线的纵向位置都取**本帧实时值域**。宿主重算之后再做一次视口拼接：
          * 完全离开上下视口的块直接丢掉，绝不把 top 夹到边缘画成假条。
@@ -1485,7 +1504,7 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
         liveBlocks.length = keptCount;
         const drawableBlocks = liveBlocks;
         const scene = buildParamBlockScene({
-            axis: currentAxis(),
+            axis: blockAxis,
             viewportHeightPx,
             blocks: drawableBlocks,
             borderRgba: spec.borderRgba,
@@ -1498,17 +1517,27 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
             groupedFillRgba: spec.groupedFillRgba,
             topHighlightRgba: spec.topHighlightRgba,
             handleRgba: spec.selectedRgba,
-            transitionRgba: spec.transitionRgba,
-            transitionPointRgba: spec.transitionPointRgba,
-            transitionPointRadiusPx: spec.transitionPointRadiusPx,
+            seamLayouts: blockSeamLayouts,
+            hoveredSeamKey: activeHoveredSeamKey,
             topHighlightPx: spec.topHighlightPx,
             cornerRadiusPx: spec.cornerRadiusPx,
         });
+        const seamScene = buildParamBlockSeamScene({
+            geometries: blockSeamLayouts,
+            hoveredSeamKey: activeHoveredSeamKey,
+            selectedBlockIds,
+            viewportWidthPx: blockAxis.viewportWidthPx,
+            viewportHeightPx,
+            handleRgba: spec.selectedRgba,
+            railRgba: spec.transitionRgba ?? spec.selectedRgba,
+            surfaceRgba: spec.fillRgba ?? spec.selectedFillRgba ?? spec.borderRgba,
+        });
+        const handles = scene.handles.concat(seamScene.handles);
         const items = scene.items;
         glBlockTextQuads = mainGlyphSurface?.build(scene.labels) ?? [];
         if (items.length === 0 && scene.fills.length === 0) return;
         const needed =
-            (items.length + scene.fills.length + scene.highlights.length + scene.handles.length) *
+            (items.length + scene.fills.length + scene.highlights.length + handles.length) *
             CLIP_INSTANCE_FLOATS;
         if (glBlockInstances.length < needed) glBlockInstances = new Float32Array(needed);
         // 先填充、再边框：音符块的底必须是圆角柔色，边框最后压在上面。
@@ -1525,41 +1554,12 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
             writeFlatInstance(glBlockInstances, writeIndex, item);
             writeIndex += 1;
         }
-        for (const handle of scene.handles) {
+        for (const handle of handles) {
             writeBoxFillInstance(glBlockInstances, writeIndex, handle);
             writeIndex += 1;
         }
         glBlockUploadedCount = writeIndex;
         glSelectionProgram.render(glBlockInstances, glBlockUploadedCount, target, 0, 0);
-        /*
-         * 过渡曲线与常规曲线共用 polyline program：一次上传、一次 draw call，
-         * 且与块在同一帧里投影。端点点已在上面作为圆角实例画出。
-         */
-        if (glCurveProgram !== null) {
-            const color = spec.transitionRgba;
-            if (color !== undefined) {
-                for (const points of scene.transitions) {
-                    if (points.length < 2) continue;
-                    const vertices = buildPolylineVertices({
-                        points,
-                        lineWidth: 1.5,
-                        miterLimit: 10,
-                    });
-                    if (vertices.length === 0) continue;
-                    glCurveProgram.draw({
-                        vertices,
-                        vertexCount: vertices.length / 4,
-                        target,
-                        viewOriginX: 0,
-                        viewOriginY: 0,
-                        halfWidthPx: 0.75,
-                        color,
-                        aaWidthPx: 1 / readDevicePixelRatio(),
-                        dash: null,
-                    });
-                }
-            }
-        }
         if (mainGlyphSurface !== null && glBlockTextQuads.length > 0) {
             mainGlyphSurface.render(glBlockTextQuads, target, 0, 0, glHandle.gl);
         }
@@ -2736,6 +2736,16 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
 
         getParamBlockHitRects() {
             return blockHitRects;
+        },
+
+        getParamBlockSeamLayouts() {
+            return blockSeamLayouts;
+        },
+
+        setHoveredSeamKey(key) {
+            if (hoveredSeamKey === key) return;
+            hoveredSeamKey = key;
+            invalidateFull();
         },
 
         reclamp() {

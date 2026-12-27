@@ -51,7 +51,12 @@ export function MidiPitchSourceBakeDialog({
                 if (!next) onClose();
             }}
             title={t("midi_pitch_source_bake")}
-            size="md"
+            description={
+                plan.error
+                    ? t("midi_pitch_source_mask_none")
+                    : tVars("midi_pitch_source_bake_summary", { notes: plan.notes })
+            }
+            size="sm"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 {
@@ -66,7 +71,7 @@ export function MidiPitchSourceBakeDialog({
                 },
             ]}
         >
-            <AppForm>
+            <AppForm labelWidth="md" booleanRow="aligned">
                 <AppField label={t("midi_new_clip_track")}>
                     <AppSelect
                         value={draft.target}
@@ -91,11 +96,6 @@ export function MidiPitchSourceBakeDialog({
                         }
                     />
                 </AppField>
-                <div className="text-qt-xs leading-relaxed text-qt-text-muted">
-                    {plan.error
-                        ? t("midi_pitch_source_mask_none")
-                        : tVars("midi_pitch_source_bake_summary", { notes: plan.notes })}
-                </div>
             </AppForm>
         </AppDialog>
     );

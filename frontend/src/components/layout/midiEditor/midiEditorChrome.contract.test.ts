@@ -442,7 +442,7 @@ describe("★ 门禁：位置真实性 / 播放窗口 / 表面收敛（I300–I3
          * 两枚 4×4 是旧形状（可见一枚、试听一枚），它让"第 13 个是哪一位"
          * 在两枚矩阵之间可以不一致。
          */
-        expect(settings.match(/<MidiChannelMatrix/g)?.length ?? 0).toBe(1);
+        expect(settings.match(/<MidiChannelTable/g)?.length ?? 0).toBe(1);
         // 试听参数（增益 / 音色 / 复音）住在这里，不再是第二个对话框。
         for (const key of ["midi_monitor_gain", "midi_monitor_timbre", "midi_monitor_polyphony"]) {
             expect(settings).toContain(key);

@@ -51,7 +51,8 @@ export function MidiPitchSourceDialog({
                 if (!next) onClose();
             }}
             title={t("midi_pitch_source_rules_title")}
-            size="md"
+            description={t("midi_pitch_source_help")}
+            size="sm"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },

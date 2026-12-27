@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { hitTestParamBlockTransitionHandles } from "../../paramBlocks";
-
 import { createTimelineAxis } from "../../../renderKernel/timelineAxis";
+import {
+    hitTestParamBlockSeam,
+    layoutParamBlockSeam,
+    listParamBlockSeams,
+} from "../../paramBlockSeam";
 import {
     buildParamBlockInstances,
     buildParamBlockScene,
+    buildParamBlockSeamScene,
     snapParamBlockRect,
 } from "./blockInstances";
 
@@ -315,76 +319,192 @@ describe("buildParamBlockInstances", () => {
         expect(scene.items).toHaveLength(4);
     });
 
-    it("选中块的过渡手柄位于右边界外侧上方，由圆点 + 横线组成", () => {
-        const scene = buildParamBlockScene({
+    it("接缝视觉由 seam 场景统一生成，块场景不再自带圆点或假曲线", () => {
+        const blockInputs = [
+            {
+                id: "a",
+                startSec: 1,
+                endSec: 2,
+                topPx: 100,
+                heightPx: 24,
+                selected: false,
+                grouped: false,
+                sourceKey: "clip|take|0",
+                transitionSec: 0.1,
+            },
+            {
+                id: "b",
+                startSec: 2,
+                endSec: 3,
+                topPx: 130,
+                heightPx: 24,
+                selected: false,
+                grouped: false,
+                sourceKey: "clip|take|0",
+            },
+        ];
+        const blockScene = buildParamBlockScene({
             axis,
             viewportHeightPx: 400,
-            blocks: [
-                {
-                    id: "a",
-                    startSec: 1,
-                    endSec: 2,
-                    topPx: 100,
-                    heightPx: 24,
-                    selected: true,
-                    grouped: false,
-                    transitionHandle: { sec: 2, leftId: "a", rightId: "b", widthSec: 0.1 },
-                },
-                {
-                    id: "b",
-                    startSec: 2,
-                    endSec: 3,
-                    topPx: 130,
-                    heightPx: 24,
-                    selected: false,
-                    grouped: false,
-                },
-            ],
+            blocks: blockInputs,
             borderRgba: rgba,
             selectedRgba,
             groupedRgba,
-            transitionRgba: selectedRgba,
         });
-        // 横线 + 柔光 + 圆点 + 相接点圆点：共 4 个实例。
-        expect(scene.handles).toHaveLength(4);
-        // 圆点中心与右边界对齐，只向上抬到块外：右边界 x=200、块顶 y=100。
-        expect(scene.handles[0]).toMatchObject({ x: 192, y: 93.5, w: 8, h: 1 });
-        expect(scene.handles[1]).toMatchObject({ x: 194.5, y: 88.5, w: 11, h: 11 });
-        expect(scene.handles[2]).toMatchObject({ x: 196.5, y: 90.5, w: 7, h: 7 });
-        expect(scene.handles[2].rgba).toBe(selectedRgba);
-        expect(scene.transitions).toHaveLength(1);
-        // 过渡以相接点为中心向两侧展开：0.1s × 100px/s = 每侧 10px。
-        expect(scene.transitions[0]?.[0]).toMatchObject({ x: 190, y: 112 });
-        expect(scene.transitions[0]?.at(-1)).toMatchObject({ x: 210, y: 142 });
+        expect(blockScene.handles).toEqual([]);
+        const seams = listParamBlockSeams(blockInputs);
+        expect(seams).toHaveLength(1);
+        const geometry = layoutParamBlockSeam({
+            seam: seams[0]!,
+            left: blockInputs[0]!,
+            right: blockInputs[1]!,
+            axis,
+            viewportHeightPx: 400,
+        });
+        const seamScene = buildParamBlockSeamScene({
+            geometries: [geometry],
+            hoveredSeamKey: null,
+            selectedBlockIds: new Set<string>(),
+            viewportWidthPx: 800,
+            viewportHeightPx: 400,
+            handleRgba: selectedRgba,
+            railRgba: selectedRgba,
+            surfaceRgba: rgba,
+        });
+        // 边界 x=200；锚点中心在 union top (100) 上方 20，即 y=80。
+        expect(geometry.anchorRect).toMatchObject({ x: 188, y: 68, w: 24, h: 24 });
+        expect(
+            seamScene.handles.some(
+                (item) => item.w === 16 && item.h === 16 && item.x === 192 && item.y === 72,
+            ),
+        ).toBe(true);
+        expect(
+            seamScene.handles.some(
+                (item) => item.w === 20 && item.h === 2 && item.x === 190 && item.y === 87,
+            ),
+        ).toBe(true);
+        expect(
+            seamScene.handles.some(
+                (item) => item.w === 6 && item.h === 14 && item.x === 187 && item.y === 81,
+            ),
+        ).toBe(true);
     });
 
-    it("未选中的相接块不画手柄，避免整层出现铆钉", () => {
+    it("hover 的接缝只在两块顶部加 1px 亮边，不刷块体填充", () => {
+        const blockInputs = [
+            {
+                id: "a",
+                startSec: 0,
+                endSec: 1,
+                topPx: 100,
+                heightPx: 24,
+                selected: false,
+                grouped: false,
+                sourceKey: "clip|take|0",
+                transitionSec: 0.1,
+            },
+            {
+                id: "b",
+                startSec: 1,
+                endSec: 2,
+                topPx: 100,
+                heightPx: 24,
+                selected: false,
+                grouped: false,
+                sourceKey: "clip|take|0",
+            },
+        ];
+        const seam = listParamBlockSeams(blockInputs)[0]!;
+        const geometry = layoutParamBlockSeam({
+            seam,
+            left: blockInputs[0]!,
+            right: blockInputs[1]!,
+            axis,
+            viewportHeightPx: 400,
+        });
         const scene = buildParamBlockScene({
             axis,
             viewportHeightPx: 400,
-            blocks: [
-                {
-                    id: "a",
-                    startSec: 1,
-                    endSec: 2,
-                    topPx: 100,
-                    heightPx: 24,
-                    selected: false,
-                    grouped: false,
-                    transitionHandle: { sec: 2, leftId: "a", rightId: "b", widthSec: 0.1 },
-                },
-            ],
+            blocks: blockInputs,
             borderRgba: rgba,
             selectedRgba,
             groupedRgba,
+            seamLayouts: [geometry],
+            hoveredSeamKey: seam.key,
+            handleRgba: selectedRgba,
         });
-        expect(scene.handles).toEqual([]);
-        expect(scene.transitions).toEqual([]);
+        expect(scene.highlights).toHaveLength(2);
+        expect(scene.highlights.every((item) => item.h === 1 && item.rgba === selectedRgba)).toBe(
+            true,
+        );
+    });
+
+    it("未选中且宽度为零时不画手柄；有宽度时即使未选中也常显轨道", () => {
+        const base = {
+            id: "a",
+            startSec: 1,
+            endSec: 2,
+            topPx: 100,
+            heightPx: 24,
+            selected: false,
+            grouped: false,
+            sourceKey: "clip|take|0",
+        };
+        const zero = buildParamBlockSeamScene({
+            geometries: [
+                layoutParamBlockSeam({
+                    seam: {
+                        key: "a@200",
+                        leftId: "a",
+                        rightId: "b",
+                        boundarySec: 2,
+                        halfWidthSec: 0,
+                    },
+                    left: base,
+                    right: { ...base, id: "b", startSec: 2, endSec: 3 },
+                    axis,
+                    viewportHeightPx: 400,
+                }),
+            ],
+            hoveredSeamKey: null,
+            selectedBlockIds: new Set<string>(),
+            viewportWidthPx: 800,
+            viewportHeightPx: 400,
+            handleRgba: selectedRgba,
+            railRgba: selectedRgba,
+            surfaceRgba: rgba,
+        });
+        expect(zero.handles).toEqual([]);
+        const wide = buildParamBlockSeamScene({
+            geometries: [
+                layoutParamBlockSeam({
+                    seam: {
+                        key: "a@200",
+                        leftId: "a",
+                        rightId: "b",
+                        boundarySec: 2,
+                        halfWidthSec: 0.1,
+                    },
+                    left: base,
+                    right: { ...base, id: "b", startSec: 2, endSec: 3 },
+                    axis,
+                    viewportHeightPx: 400,
+                }),
+            ],
+            hoveredSeamKey: null,
+            selectedBlockIds: new Set<string>(),
+            viewportWidthPx: 800,
+            viewportHeightPx: 400,
+            handleRgba: selectedRgba,
+            railRgba: selectedRgba,
+            surfaceRgba: rgba,
+        });
+        expect(wide.handles.length).toBeGreaterThan(0);
     });
 });
 
-it("at a small zoom the grip stays above an ascending transition and hit testing follows it", () => {
-    const axis = createTimelineAxis({ pxPerSec: 10, scrollLeftPx: 0, viewportWidthPx: 800 });
+it("at a small zoom the seam anchor stays above the higher block and hit testing follows it", () => {
+    const smallAxis = createTimelineAxis({ pxPerSec: 10, scrollLeftPx: 0, viewportWidthPx: 800 });
     const blocks = [
         {
             id: "left",
@@ -392,9 +512,10 @@ it("at a small zoom the grip stays above an ascending transition and hit testing
             endSec: 1,
             topPx: 100,
             heightPx: 24,
-            selected: true,
+            selected: false,
             grouped: false,
-            transitionHandle: { sec: 1, leftId: "left", rightId: "right", widthSec: 0 },
+            sourceKey: "clip|take|0",
+            transitionSec: 0,
         },
         {
             id: "right",
@@ -404,37 +525,25 @@ it("at a small zoom the grip stays above an ascending transition and hit testing
             heightPx: 24,
             selected: false,
             grouped: false,
+            sourceKey: "clip|take|0",
         },
     ];
-    const scene = buildParamBlockScene({
-        axis,
+    const seams = listParamBlockSeams(blocks);
+    const geometry = layoutParamBlockSeam({
+        seam: seams[0]!,
+        left: blocks[0]!,
+        right: blocks[1]!,
+        axis: smallAxis,
         viewportHeightPx: 400,
-        blocks,
-        borderRgba: rgba,
-        selectedRgba,
-        groupedRgba,
-        transitionRgba: selectedRgba,
     });
-    const grip = scene.handles[2];
-    expect(grip.y + grip.h).toBeLessThan(60);
-    expect(scene.transitions[0].every((point) => point.y > grip.y + grip.h)).toBe(true);
-    expect(scene.transitions[0][0].x).toBe(5);
-    expect(scene.transitions[0].at(-1)?.x).toBe(15);
+    expect(geometry.topY).toBe(60);
+    expect(geometry.anchorRect.y + geometry.anchorRect.h).toBe(52);
     expect(
-        hitTestParamBlockTransitionHandles({
-            blocks,
-            clientX: 10,
-            localY: 54,
-            secToX: (sec) => sec * 10,
-        })?.leftId,
+        hitTestParamBlockSeam({ clientX: 10, localY: 40 }, seams, [geometry], smallAxis)?.seam
+            .leftId,
     ).toBe("left");
     expect(
-        hitTestParamBlockTransitionHandles({
-            blocks,
-            clientX: 10,
-            localY: 94,
-            secToX: (sec) => sec * 10,
-        }),
+        hitTestParamBlockSeam({ clientX: 10, localY: 94 }, seams, [geometry], smallAxis),
     ).toBeNull();
 });
 

@@ -163,13 +163,14 @@ export function MidiQuantizeDialog({
                 if (!next) onClose();
             }}
             title={t(dialog.target === "scale" ? "midi_align_pitch_to_scale" : "midi_quantize")}
+            description={t("midi_quantize_desc")}
             size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
             ]}
         >
-            <AppForm>
+            <AppForm labelWidth="md" booleanRow="aligned">
                 <AppField label={t("midi_quantize_target")}>
                     <AppSegmentedControl
                         className="w-full"
@@ -268,13 +269,14 @@ export function MidiTransposeDialog({
                 if (!next) onClose();
             }}
             title={t("midi_transpose")}
-            size="md"
+            description={t("midi_transpose_desc")}
+            size="sm"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
             ]}
         >
-            <AppForm>
+            <AppForm labelWidth="md" booleanRow="aligned">
                 <AppField label={t("midi_transpose_semitones")}>
                     <AppNumberField
                         value={dialog.semitones}
@@ -325,13 +327,14 @@ export function MidiLegatoDialog({
                 if (!next) onClose();
             }}
             title={t("midi_legato")}
+            description={t("midi_legato_desc")}
             size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
             ]}
         >
-            <AppForm>
+            <AppForm labelWidth="md" booleanRow="aligned">
                 <AppField label={t("midi_legato_mode")}>
                     <AppSelect
                         value={dialog.mode}
@@ -420,13 +423,14 @@ export function MidiHumanizeDialog({
                 if (!next) onClose();
             }}
             title={t("midi_humanize")}
+            description={t("midi_humanize_desc")}
             size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
             ]}
         >
-            <AppForm>
+            <AppForm labelWidth="md" booleanRow="aligned">
                 <AppField label={t("midi_humanize_velocity")}>
                     <AppNumberField
                         value={dialog.velocityRange}

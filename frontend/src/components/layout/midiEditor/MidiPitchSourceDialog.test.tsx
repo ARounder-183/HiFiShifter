@@ -123,4 +123,50 @@ describe("音高参考规则对话框", () => {
         const { dialog } = render(ctx);
         expect(dialog.textContent).toContain("42");
     });
+
+    it("用 4x4 通道选择器，不再用单列通道矩阵", () => {
+        const ctx = makeContext();
+        const { dialog } = render(ctx);
+        const picker = dialog.querySelector<HTMLElement>("[data-hs-midi-channel-picker]");
+        expect(picker).not.toBeNull();
+        expect(picker!.querySelectorAll("[data-hs-midi-channel-picker-button]")).toHaveLength(16);
+        expect(picker!.querySelector(".grid-cols-4")).not.toBeNull();
+        expect(dialog.querySelector("[data-hs-midi-channel-matrix]")).toBeNull();
+        expect(dialog.textContent).toContain("16 / 16");
+    });
+
+    it("点通道选择器的一格只改那份草稿，不提交", () => {
+        const ctx = makeContext();
+        const onPatch = vi.fn();
+        const { dialog } = render(
+            ctx,
+            { ...DEFAULT_MIDI_PITCH_SOURCE, channels: 0xffff },
+            vi.fn(),
+            onPatch,
+        );
+        const first = dialog.querySelector<HTMLElement>("[data-hs-midi-channel-picker-button]");
+        act(() => first!.click());
+        expect(onPatch).toHaveBeenCalledWith({
+            kind: "pitchSourceRules",
+            options: { ...DEFAULT_MIDI_PITCH_SOURCE, channels: 0xfffe },
+        });
+        expect(ctx.setPitchSourceOptions).not.toHaveBeenCalled();
+    });
+
+    it("重叠时用分段控制，说明在对话框顶部", () => {
+        const ctx = makeContext();
+        const onPatch = vi.fn();
+        const { dialog } = render(ctx, DEFAULT_MIDI_PITCH_SOURCE, vi.fn(), onPatch);
+        expect(dialog.textContent).toContain(String(enUS.midi_pitch_source_overlap_label));
+        expect(dialog.textContent).toContain(String(enUS.midi_pitch_source_help));
+        const low = Array.from(dialog.querySelectorAll<HTMLElement>('[role="radio"]')).find(
+            (button) => (button.textContent ?? "").trim() === String(enUS.midi_pitch_source_lowest),
+        );
+        expect(low).not.toBeUndefined();
+        act(() => low!.click());
+        expect(onPatch).toHaveBeenCalledWith({
+            kind: "pitchSourceRules",
+            options: { ...DEFAULT_MIDI_PITCH_SOURCE, flatten: "lowest" },
+        });
+    });
 });

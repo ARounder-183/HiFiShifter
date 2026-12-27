@@ -74,6 +74,7 @@ import {
     enqueueParamBlockCreateCommit,
 } from "../paramBlockCreationTransaction";
 import { frontendLog } from "../../../../services/frontendLog";
+import type { MessageKey } from "../../../../i18n/messages";
 import { planParamBlockGesture, type ParamBlockGesturePlan } from "../paramBlockGesture";
 import { reportParamBlockDiagnostic } from "../paramBlockDiagnostics";
 import { createParamBlockWritePlan } from "./paramBlockCreateWritePlan";
@@ -87,7 +88,6 @@ import {
     clearParamBlockValues,
     paramBlockEdgeCandidates,
     hitTestParamBlockEdges,
-    hitTestParamBlockTransitionHandles,
     hitTestParamBlocksAtPoint,
     blocksFromViewForPanel,
     applyFullResSegmentsToParamView,
@@ -97,8 +97,6 @@ import {
     resolveParamBlockCreateSpan,
     resolveParamBlockResizeTarget,
     buildParamBlockTransitionPreview,
-    PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_X_PX,
-    PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_Y_PX,
     sortParamBlocksByTime,
     createParamBlock,
     clipAtParamBlockCreateSpan,
@@ -107,6 +105,12 @@ import {
 } from "../paramBlocks";
 import { resolveParamBlockPanelValues } from "../paramBlockFrame";
 import { buildParamBlockRenderSpec, type ParamBlockRenderBlock } from "../paramBlockRenderSpec";
+import { hitTestParamBlockSeam, seamReadoutText } from "../paramBlockSeam";
+import {
+    isParamBlockSeamDragBeyondDeadzone,
+    resolveParamBlockSeamGestureOutcome,
+    resolveSeamHalfWidthFrames,
+} from "./useParamBlockSeamDrag";
 import {
     adoptParamBlockVisualStructureAfterCreate,
     adoptParamBlockVisualStructureAfterEdits,
@@ -246,6 +250,7 @@ export interface ParamBlockPointerDownDeps {
     store: ReturnType<typeof useAppStore>;
     suppressBlockDoubleClickUntilRef: RefObject<number>;
     tf: (key: string) => string;
+    tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
     valueToY: (param: ParamName, v: number, h: number) => number;
     yToValue: (param: ParamName, y: number, h: number) => number;
 }
@@ -320,6 +325,7 @@ export function useParamBlockPointerDown(deps: ParamBlockPointerDownDeps) {
         store,
         suppressBlockDoubleClickUntilRef,
         tf,
+        tVars,
         valueToY,
         yToValue,
     } = deps;
@@ -415,20 +421,25 @@ export function useParamBlockPointerDown(deps: ParamBlockPointerDownDeps) {
                                   sec * axisForRight.pxPerSec - axisForRight.scrollLeftPx,
                               hitPx: 8,
                           });
+                const rightSeamLayouts = hostRef.current?.getParamBlockSeamLayouts() ?? [];
                 const rightTransition =
                     axisForRight === undefined
                         ? null
-                        : hitTestParamBlockTransitionHandles({
-                              blocks: framedHits,
-                              clientX: hit.clientX - hit.captureTarget.getBoundingClientRect().left,
-                              localY: hit.localY,
-                              secToX: (sec) =>
-                                  sec * axisForRight.pxPerSec - axisForRight.scrollLeftPx,
-                              outsetPx: PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_X_PX,
-                              outsetYPx: PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_Y_PX,
-                          });
+                        : hitTestParamBlockSeam(
+                              {
+                                  clientX:
+                                      hit.clientX - hit.captureTarget.getBoundingClientRect().left,
+                                  localY: hit.localY,
+                              },
+                              rightSeamLayouts.map((layout) => layout.seam),
+                              rightSeamLayouts,
+                              axisForRight,
+                          );
                 const rightBlockId =
-                    rightHitRect?.id ?? rightEdgeHit?.block.id ?? rightTransition?.leftId ?? null;
+                    rightHitRect?.id ??
+                    rightEdgeHit?.block.id ??
+                    rightTransition?.seam.leftId ??
+                    null;
                 const rightBlock =
                     rightBlockId === null
                         ? null
@@ -584,49 +595,29 @@ export function useParamBlockPointerDown(deps: ParamBlockPointerDownDeps) {
                         ? Math.min(1, paramBlockHitSlopPx)
                         : paramBlockHitSlopPx,
             });
-            /*
-             * 手柄优先于块体：它画在右边界外侧，已经离开块矩形。若先做块体
-             * 命中，手柄区域会被当成空白，后面的手柄手势永远进不去。
-             * 手柄可见时即可拖，不要求块已经选中。
-             */
             const axisForHandle = hostRef.current?.getAxis();
-            const touchedHandle =
+            const localPointerX = hit.clientX - hit.captureTarget.getBoundingClientRect().left;
+            const seamLayouts = hostRef.current?.getParamBlockSeamLayouts() ?? [];
+            const touchedSeam =
                 axisForHandle === undefined
                     ? null
-                    : hitTestParamBlockTransitionHandles({
-                          blocks: framedHits,
-                          clientX: hit.clientX - hit.captureTarget.getBoundingClientRect().left,
-                          localY: hit.localY,
-                          secToX: (sec) =>
-                              sec * axisForHandle.pxPerSec - axisForHandle.scrollLeftPx,
-                          outsetPx: PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_X_PX,
-                          outsetYPx: PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_Y_PX,
-                      });
+                    : hitTestParamBlockSeam(
+                          { clientX: localPointerX, localY: hit.localY },
+                          seamLayouts.map((layout) => layout.seam),
+                          seamLayouts,
+                          axisForHandle,
+                      );
             const handleEdgeHit =
                 axisForHandle === undefined
                     ? null
                     : hitTestParamBlockEdges({
                           blocks: framedHits.filter((rect) => edgeCandidateIds.has(rect.id)),
-                          clientX: hit.clientX - hit.captureTarget.getBoundingClientRect().left,
+                          clientX: localPointerX,
                           localY: hit.localY,
                           secToX: (sec) =>
                               sec * axisForHandle.pxPerSec - axisForHandle.scrollLeftPx,
                           hitPx: 8,
                       });
-            /*
-             * 手柄圆点与左侧块的右边界共线，横向命中区必然覆盖那条伸缩热区。
-             * 因此不能因为“命中了左块右边界”就放弃手柄；只有指针落在**另一块**
-             * （通常是右邻居）的左边界附近，才应优先让边缘伸缩接管。
-             */
-            const handleStealsEdge =
-                handleEdgeHit !== null &&
-                touchedHandle !== null &&
-                handleEdgeHit.block.id !== touchedHandle.leftId;
-            /*
-             * 手柄在右边界正上方；当它离右块的左边界很近时，用户真正想抓的
-             * 可能是左边界。边缘（左/右边界）在这些位置优先：手柄只在
-             * 不落在任何边缘热区内时才接管。
-             */
             /*
              * Alt + 左键点击块内 = 在点击位置分割。它必须优先于边缘伸缩、
              * 过渡手柄与普通块拖动；拖动越过 3px 死区后由 beginBlockDrag
@@ -718,41 +709,56 @@ export function useParamBlockPointerDown(deps: ParamBlockPointerDownDeps) {
                 return { handled: true, seekOnClick: false };
             }
 
-            if (touchedHandle !== null && !handleStealsEdge && !hit.contextMenu) {
+            if (touchedSeam !== null && !hit.contextMenu) {
                 const leftBlock = paramBlocksWithValues.find(
-                    (block) => block.id === touchedHandle.leftId,
+                    (block) => block.id === touchedSeam.seam.leftId,
                 );
                 const rightBlock = paramBlocksWithValues.find(
-                    (block) => block.id === touchedHandle.rightId,
+                    (block) => block.id === touchedSeam.seam.rightId,
                 );
                 if (leftBlock !== undefined && rightBlock !== undefined) {
-                    const transitionPress = resolveBlockPressPlan({
-                        blocks: selectionFrameBlocks,
-                        selection: selectionRef.current,
-                        anchor: paramBlockAnchorRef.current,
-                        targetBlockId: leftBlock.id,
-                        targetFrame: toFrame(hit.sec, paramBlockStateRef.current.framePeriodMs),
-                        mode: "replace",
-                    });
-                    if (transitionPress.downSelection !== selectionRef.current) {
-                        setParamBlockSelection(transitionPress.downSelection);
-                    }
-                    if (transitionPress.downAnchor !== null) {
-                        paramBlockAnchorRef.current = transitionPress.downAnchor;
-                    }
+                    paramBlockClickCandidateRef.current = null;
+                    const framePeriodMs =
+                        paramViewRef.current?.framePeriodMs ??
+                        paramBlockStateRef.current.framePeriodMs;
+                    const boundarySec = touchedSeam.seam.boundarySec;
+                    const boundaryFrame = Math.round((boundarySec * 1000) / framePeriodMs);
+                    const leftFrames = Math.max(
+                        1,
+                        Math.round(
+                            ((leftBlock.endSec - leftBlock.startSec) * 1000) / framePeriodMs,
+                        ),
+                    );
+                    const rightFrames = Math.max(
+                        1,
+                        Math.round(
+                            ((rightBlock.endSec - rightBlock.startSec) * 1000) / framePeriodMs,
+                        ),
+                    );
+                    const maxSeamFrames = Math.max(
+                        1,
+                        Math.floor(Math.min(leftFrames, rightFrames) / 2),
+                    );
+                    const startFrames = Math.min(
+                        maxSeamFrames,
+                        Math.max(
+                            0,
+                            Math.round((touchedSeam.seam.halfWidthSec * 1000) / framePeriodMs),
+                        ),
+                    );
+                    let targetFrames = startFrames;
+                    let started = false;
+                    let aborted = false;
+                    let lastClientX = hit.clientX;
+                    let lastClientY = hit.clientY;
+                    const startClientX = hit.clientX;
+                    const startClientY = hit.clientY;
                     hit.captureTarget.setPointerCapture?.(hit.pointerId);
-                    const startX = hit.clientX;
-                    const pointerStartSec = hit.secAtClientX(hit.clientX);
-                    const startWidth = Math.max(0, touchedHandle.widthSec);
-                    let targetWidth = startWidth;
-                    let activated = false;
-                    let lastClientX = startX;
-                    let lastTransitionEvent: globalThis.PointerEvent | null = null;
-                    const transitionFramePeriodMs = paramViewRef.current?.framePeriodMs ?? 5;
+
                     /*
-                     * 手柄拖动只改过渡曲线，不改两个块的高度。
-                     * 手势开始时冻结两块代表值与行高，防止 live 主簇变化
-                     * 让块跟随新重心上下漂移；松手后由正式派生值接替。
+                     * Freeze the two block centers and heights while the seam preview
+                     * changes the live curve. Without this the block follows its new
+                     * representative value and leaves the pointer behind.
                      */
                     const lockedLeftCenter = leftBlock.averageValue;
                     const lockedRightCenter = rightBlock.averageValue;
@@ -760,32 +766,28 @@ export function useParamBlockPointerDown(deps: ParamBlockPointerDownDeps) {
                         hostRef.current
                             ?.getParamBlockHitRects()
                             .find((rect) => rect.id === leftBlock.id)?.heightPx ?? null;
-                    const transitionBoundaryFrame = Math.round(
-                        (rightBlock.startSec * 1000) / transitionFramePeriodMs,
-                    );
+                    const seamBaseSpec =
+                        paramBlockSpec ?? kernelDataRef.current.paramBlocks ?? null;
                     const transitionStartBase = (() => {
                         const pv = paramViewRef.current;
                         if (pv === null) return null;
                         ensureLiveEditBase(pv);
-                        // 过渡以相接点为对称中心：冻结两侧最大宽度内的原曲线。
                         const leftMaxFrames = Math.max(
                             1,
                             Math.ceil(
-                                ((leftBlock.endSec - leftBlock.startSec) * 1000) /
-                                    transitionFramePeriodMs,
+                                ((leftBlock.endSec - leftBlock.startSec) * 1000) / framePeriodMs,
                             ),
                         );
                         const rightMaxFrames = Math.max(
                             1,
                             Math.ceil(
-                                ((rightBlock.endSec - rightBlock.startSec) * 1000) /
-                                    transitionFramePeriodMs,
+                                ((rightBlock.endSec - rightBlock.startSec) * 1000) / framePeriodMs,
                             ),
                         );
-                        const readStart = Math.max(0, transitionBoundaryFrame - leftMaxFrames);
+                        const readStart = Math.max(0, boundaryFrame - leftMaxFrames);
                         const readEnd = Math.min(
-                            Math.round((rightBlock.endSec * 1000) / transitionFramePeriodMs) - 1,
-                            transitionBoundaryFrame + rightMaxFrames,
+                            Math.round((rightBlock.endSec * 1000) / framePeriodMs) - 1,
+                            boundaryFrame + rightMaxFrames,
                         );
                         return {
                             pv,
@@ -793,31 +795,33 @@ export function useParamBlockPointerDown(deps: ParamBlockPointerDownDeps) {
                             readStart,
                         };
                     })();
-                    const applyTransitionPreview = (widthSec: number) => {
+
+                    const applyTransitionPreview = (widthFrames: number) => {
                         const frozen = transitionStartBase;
                         const pv = paramViewRef.current;
                         if (frozen === null || pv === null) return;
-                        const source = frozen.pv;
-                        const widthFrames = Math.max(
-                            1,
-                            Math.round((widthSec * 1000) / transitionFramePeriodMs),
-                        );
+                        // Each frame starts from the original preview base, otherwise a
+                        // shrinking width leaves the previous wider preview behind.
+                        resetLiveEditPreview(pv);
+                        if (widthFrames <= 0) {
+                            requestWaveformRepaint();
+                            return;
+                        }
                         const segments = buildParamBlockTransitionPreview({
-                            boundaryFrame: transitionBoundaryFrame,
+                            boundaryFrame,
                             widthFrames,
                             targetValue: rightBlock.averageValue ?? leftBlock.averageValue ?? 60,
                             leftStartFrame: Math.max(
                                 0,
-                                Math.floor((leftBlock.startSec * 1000) / transitionFramePeriodMs),
+                                Math.floor((leftBlock.startSec * 1000) / framePeriodMs),
                             ),
                             rightEndFrame:
-                                Math.round((rightBlock.endSec * 1000) / transitionFramePeriodMs) -
-                                1,
+                                Math.round((rightBlock.endSec * 1000) / framePeriodMs) - 1,
                             leftValue: leftBlock.averageValue ?? 60,
                             rightValue: rightBlock.averageValue ?? 60,
                             paramView: {
                                 startFrame: frozen.readStart,
-                                stride: source.stride,
+                                stride: frozen.pv.stride,
                                 edit: frozen.base,
                             },
                         });
@@ -833,155 +837,183 @@ export function useParamBlockPointerDown(deps: ParamBlockPointerDownDeps) {
                         }
                         requestWaveformRepaint();
                     };
-                    const transitionGesture = startPointerGesture({
+
+                    const applySeamSpec = (widthFrames: number) => {
+                        if (seamBaseSpec === null) return;
+                        const halfWidthSec = (widthFrames * framePeriodMs) / 1000;
+                        const nextSpec = {
+                            ...seamBaseSpec,
+                            blocks: seamBaseSpec.blocks.map((block) =>
+                                block.id === touchedSeam.seam.leftId ||
+                                block.id === touchedSeam.seam.rightId
+                                    ? {
+                                          ...block,
+                                          displayCenterValue:
+                                              block.id === touchedSeam.seam.leftId
+                                                  ? lockedLeftCenter
+                                                  : lockedRightCenter,
+                                          displayHeightPx: lockedHeightPx,
+                                          centerPolicy: "locked" as const,
+                                      }
+                                    : block,
+                            ),
+                            seams: seamBaseSpec.seams.map((seam) =>
+                                seam.key === touchedSeam.seam.key
+                                    ? { ...seam, halfWidthSec }
+                                    : seam,
+                            ),
+                            hoveredSeamKey: touchedSeam.seam.key,
+                        };
+                        kernelDataRef.current.paramBlocks = nextSpec;
+                        publishParamBlockVisualTransaction("transition", nextSpec);
+                    };
+
+                    const updateSeamAt = (clientX: number, clientY: number) => {
+                        const pointerSec = hit.secAtClientX(clientX);
+                        targetFrames = resolveSeamHalfWidthFrames({
+                            pointerSec,
+                            boundarySec,
+                            framePeriodMs,
+                            leftFrames,
+                            rightFrames,
+                        });
+                        applyTransitionPreview(targetFrames);
+                        applySeamSpec(targetFrames);
+                        if (sLive.showParamValuePopup) {
+                            publishParamValuePreview({
+                                clientX,
+                                clientY,
+                                value: targetFrames * 2 * framePeriodMs,
+                                displayText: seamReadoutText({
+                                    halfWidthSec: (targetFrames * framePeriodMs) / 1000,
+                                    tVars,
+                                }),
+                            });
+                        }
+                        invalidate();
+                    };
+
+                    const restoreSeamPreview = () => {
+                        paramBlockVisualTransactionRef.current = null;
+                        const pvNow = paramViewRef.current;
+                        if (pvNow !== null) resetLiveEditPreview(pvNow);
+                        invalidateParamBlockSpec();
+                        invalidate();
+                    };
+
+                    let seamGesture: ReturnType<typeof startPointerGesture> | null = null;
+                    seamGesture = startPointerGesture({
                         pointerId: hit.pointerId,
                         captureTarget: hit.captureTarget,
+                        extra: [
+                            {
+                                type: "keydown",
+                                listener: (rawEvent: Event) => {
+                                    if ((rawEvent as KeyboardEvent).key !== "Escape") return;
+                                    rawEvent.preventDefault();
+                                    rawEvent.stopPropagation();
+                                    aborted = true;
+                                    seamGesture?.end("cancel");
+                                },
+                            },
+                        ],
                         onMove: (event) => {
                             if ((event.buttons & 1) !== 1) {
-                                transitionGesture.end();
+                                seamGesture?.end("up", event);
                                 return;
                             }
-                            const dx = event.clientX - startX;
                             lastClientX = event.clientX;
-                            if (!activated) {
-                                if (Math.abs(dx) < 3) return;
-                                activated = true;
+                            lastClientY = event.clientY;
+                            if (!started) {
+                                if (
+                                    !isParamBlockSeamDragBeyondDeadzone(
+                                        { clientX: startClientX, clientY: startClientY },
+                                        { clientX: event.clientX, clientY: event.clientY },
+                                    )
+                                )
+                                    return;
+                                started = true;
                             }
-                            lastTransitionEvent = event;
-                            const applyTransitionAt = (clientX: number) => {
-                                const pointerNowSec = hit.secAtClientX(clientX);
-                                targetWidth = Math.max(
-                                    0,
-                                    Math.min(
-                                        (rightBlock.endSec - rightBlock.startSec) / 2,
-                                        startWidth + (pointerStartSec - pointerNowSec),
-                                    ),
-                                );
-                                const widthSpec =
-                                    paramBlockSpec ?? kernelDataRef.current.paramBlocks ?? null;
-                                if (widthSpec !== null) {
-                                    kernelDataRef.current.paramBlocks = {
-                                        ...widthSpec,
-                                        blocks: widthSpec.blocks.map((block) =>
-                                            block.id === touchedHandle.leftId ||
-                                            block.id === touchedHandle.rightId
-                                                ? {
-                                                      ...block,
-                                                      displayCenterValue:
-                                                          block.id === touchedHandle.leftId
-                                                              ? lockedLeftCenter
-                                                              : lockedRightCenter,
-                                                      displayHeightPx: lockedHeightPx,
-                                                      centerPolicy: "locked",
-                                                  }
-                                                : block,
-                                        ),
-                                    };
-                                }
-                                applyTransitionPreview(targetWidth);
-                                /*
-                                 * 每次先写冻结块高 / 中心，再把新手柄宽度叠到同一份
-                                 * 规格上；从 ref 重读会在 React 重绘的间隙拿到旧手柄，
-                                 * 拉动时就会在两个宽度之间闪。
-                                 */
-                                const liveSpec =
-                                    kernelDataRef.current.paramBlocks ?? widthSpec ?? null;
-                                if (liveSpec !== null) {
-                                    const nextSpec = {
-                                        ...liveSpec,
-                                        blocks: liveSpec.blocks.map((block) =>
-                                            block.id === touchedHandle.leftId
-                                                ? {
-                                                      ...block,
-                                                      transitionHandle: {
-                                                          ...touchedHandle,
-                                                          widthSec: targetWidth,
-                                                      },
-                                                  }
-                                                : block,
-                                        ),
-                                    };
-                                    kernelDataRef.current.paramBlocks = nextSpec;
-                                    publishParamBlockVisualTransaction("transition", nextSpec);
-                                }
-                                invalidate();
-                            };
-                            hit.edgeScroll?.track(event.clientX, event.clientY, (clientX) => {
-                                applyTransitionAt(clientX);
-                            });
-                            applyTransitionAt(event.clientX);
+                            hit.edgeScroll?.track(
+                                event.clientX,
+                                event.clientY,
+                                (clientX, clientY) => {
+                                    lastClientX = clientX;
+                                    lastClientY = clientY ?? lastClientY;
+                                    updateSeamAt(lastClientX, lastClientY);
+                                },
+                            );
+                            updateSeamAt(lastClientX, lastClientY);
                         },
                         onEnd: (reason, event) => {
                             hit.edgeScroll?.stop();
-                            if (reason === "up" && !activated) {
-                                const dx = lastClientX - startX;
-                                if (Math.abs(dx) >= 3) {
-                                    activated = true;
-                                    const releaseEvent = event ?? lastTransitionEvent;
-                                    const pointerNowSec =
-                                        releaseEvent === null
-                                            ? pointerStartSec
-                                            : hit.secAtClientX(releaseEvent.clientX);
-                                    targetWidth = Math.max(
-                                        0,
-                                        Math.min(
-                                            (rightBlock.endSec - rightBlock.startSec) / 2,
-                                            startWidth + (pointerStartSec - pointerNowSec),
-                                        ),
-                                    );
+                            if (sLive.showParamValuePopup) publishParamValuePreview(null);
+                            if (reason === "up" && event !== null) {
+                                lastClientX = event.clientX;
+                                lastClientY = event.clientY;
+                                if (
+                                    !started &&
+                                    isParamBlockSeamDragBeyondDeadzone(
+                                        { clientX: startClientX, clientY: startClientY },
+                                        { clientX: event.clientX, clientY: event.clientY },
+                                    )
+                                ) {
+                                    started = true;
                                 }
+                                if (started) updateSeamAt(lastClientX, lastClientY);
                             }
-                            if (reason === "up" && activated) {
-                                const finalSpec = kernelDataRef.current.paramBlocks ?? null;
-                                if (finalSpec !== null) {
-                                    publishParamBlockVisualTransaction("transition", finalSpec);
-                                    // 过渡几何不变：不在此刻宣布"要写曲线"就会被立刻释放。
-                                    stampParamBlockCurveIntent(
-                                        paramBlockVisualTransactionRef.current,
-                                        editParam === "pitch" && targetWidth > 1e-6,
-                                    );
-                                }
-                                paramBlockDragSnapshotRef.current = null;
-                                invalidateParamBlockSpec();
-                                const transitionCommit =
-                                    editParam === "pitch"
-                                        ? targetWidth <= 1e-6
-                                            ? persistPitchTransitionCurve(
-                                                  leftBlock,
-                                                  rightBlock,
-                                                  0,
-                                                  { restoreOriginal: true },
-                                              )
-                                            : persistPitchTransitionCurve(
-                                                  leftBlock,
-                                                  rightBlock,
-                                                  targetWidth,
-                                              )
-                                        : persistBlockTransition(
+                            if (
+                                resolveParamBlockSeamGestureOutcome({
+                                    reason,
+                                    aborted,
+                                    started,
+                                    startFrames,
+                                    targetFrames,
+                                }) !== "commit"
+                            ) {
+                                restoreSeamPreview();
+                                clearParamBlockSnapHighlight();
+                                invalidate();
+                                return;
+                            }
+                            const finalSpec = kernelDataRef.current.paramBlocks ?? null;
+                            if (finalSpec !== null) {
+                                publishParamBlockVisualTransaction("transition", finalSpec);
+                                // Both pitch commits (width > 0 and the width-0 restore)
+                                // write a curve; announce that so preview release waits
+                                // for authority instead of releasing on unchanged geometry.
+                                stampParamBlockCurveIntent(
+                                    paramBlockVisualTransactionRef.current,
+                                    editParam === "pitch",
+                                );
+                            }
+                            paramBlockDragSnapshotRef.current = null;
+                            invalidateParamBlockSpec();
+                            const targetWidthSec = (targetFrames * framePeriodMs) / 1000;
+                            const transitionCommit =
+                                editParam === "pitch"
+                                    ? targetFrames <= 0
+                                        ? persistPitchTransitionCurve(leftBlock, rightBlock, 0, {
+                                              restoreOriginal: true,
+                                          })
+                                        : persistPitchTransitionCurve(
                                               leftBlock,
                                               rightBlock,
-                                              targetWidth,
-                                          );
-                                void transitionCommit.catch((error) => {
-                                    frontendLog(
-                                        "error",
-                                        "[pianoRoll] transition commit failed",
-                                        error,
-                                    );
-                                    reportParamBlockWriteFailure({
-                                        error,
-                                        gesture: "transition",
-                                        rootTrackId,
-                                    });
-                                    const pvNow = paramViewRef.current;
-                                    if (pvNow !== null) resetLiveEditPreview(pvNow);
-                                    bumpRefreshToken();
-                                    invalidate();
+                                              targetWidthSec,
+                                          )
+                                    : persistBlockTransition(leftBlock, rightBlock, targetWidthSec);
+                            void transitionCommit.catch((error) => {
+                                frontendLog("error", "[pianoRoll] seam commit failed", error);
+                                reportParamBlockWriteFailure({
+                                    error,
+                                    gesture: "transition",
+                                    rootTrackId,
                                 });
-                            } else {
                                 const pvNow = paramViewRef.current;
                                 if (pvNow !== null) resetLiveEditPreview(pvNow);
-                            }
+                                bumpRefreshToken();
+                                invalidate();
+                            });
                             invalidate();
                             clearParamBlockSnapHighlight();
                         },
@@ -1254,6 +1286,7 @@ export function useParamBlockPointerDown(deps: ParamBlockPointerDownDeps) {
                                     selected: created,
                                     grouped: block.grouped === true,
                                     transitionSec: block.transitionSec ?? existing?.transitionSec,
+                                    sourceKey: block.sourceKey ?? existing?.sourceKey,
                                     centerPolicy: created ? "locked" : "live",
                                 };
                             });
@@ -1796,6 +1829,7 @@ export function useParamBlockPointerDown(deps: ParamBlockPointerDownDeps) {
                                     block.id !== gestureRef.blockId),
                             grouped: block.kind === "grouped",
                             transitionSec: existing?.transitionSec,
+                            sourceKey: existing?.sourceKey,
                             centerPolicy: block.id === gestureRef.blockId ? "locked" : "live",
                         };
                     });
@@ -2169,6 +2203,7 @@ export function useParamBlockPointerDown(deps: ParamBlockPointerDownDeps) {
             s.pitchSnapToleranceCents,
             s.pitchSnapUnit,
             tf,
+            tVars,
         ],
     );
     return onParamBlockPointerDown;
