@@ -10,7 +10,9 @@ import { describe, expect, it } from "vitest";
 import {
     DEFAULT_MIDI_PITCH_SOURCE,
     DEFAULT_PITCH_SOURCE_STATE,
+    channelNoteCounts,
     normalizePitchSourceState,
+    pitchSourceSignature,
     toBackendPitchSourceUpdate,
 } from "./pitchSource";
 
@@ -57,6 +59,64 @@ describe("normalizePitchSourceState", () => {
         const state = normalizePitchSourceState({ enabled: true });
         expect(state.enabled).toBe(true);
         expect(state.options).toEqual(DEFAULT_MIDI_PITCH_SOURCE);
+    });
+});
+
+describe("channelNoteCounts", () => {
+    it("16 个通道的真实音符数（静音音符也计数；越界通道忽略）", () => {
+        const counts = channelNoteCounts([
+            { channel: 0 },
+            { channel: 0 },
+            { channel: 2 },
+            { channel: 15 },
+            { channel: -1 },
+            { channel: 16 },
+            { channel: Number.NaN },
+        ]);
+        expect(counts).toHaveLength(16);
+        expect(counts[0]).toBe(2);
+        expect(counts[2]).toBe(1);
+        expect(counts[15]).toBe(1);
+        expect(counts.reduce((a, b) => a + b, 0)).toBe(4);
+    });
+
+    it("空音符表 → 16 个 0", () => {
+        expect(channelNoteCounts([])).toEqual(new Array(16).fill(0));
+    });
+});
+
+describe("pitchSourceSignature", () => {
+    const OPTIONS = { channels: 1 << 2, flatten: "lowest" as const, fillGaps: true };
+
+    it("enabled / channels / flatten / fillGaps 每一项变化都会改签名", () => {
+        const base = pitchSourceSignature({ enabled: false, options: OPTIONS });
+        expect(pitchSourceSignature({ enabled: true, options: OPTIONS })).not.toBe(base);
+        expect(
+            pitchSourceSignature({ enabled: false, options: { ...OPTIONS, channels: 1 } }),
+        ).not.toBe(base);
+        expect(
+            pitchSourceSignature({ enabled: false, options: { ...OPTIONS, flatten: "highest" } }),
+        ).not.toBe(base);
+        expect(
+            pitchSourceSignature({ enabled: false, options: { ...OPTIONS, fillGaps: false } }),
+        ).not.toBe(base);
+    });
+
+    it("provenance 的 id / takeId / sourceName 也进签名", () => {
+        const state = { enabled: true, options: OPTIONS };
+        const reference = { clipId: "src", takeId: "t1", sourceName: "Bass" };
+        const base = pitchSourceSignature(state, reference);
+        expect(pitchSourceSignature(state, { ...reference, clipId: "other" })).not.toBe(base);
+        expect(pitchSourceSignature(state, { ...reference, takeId: "t2" })).not.toBe(base);
+        expect(pitchSourceSignature(state, { ...reference, sourceName: "Piano" })).not.toBe(base);
+        // 缺省出处与 null 同义。
+        expect(pitchSourceSignature(state)).toBe(pitchSourceSignature(state, null));
+    });
+
+    it("归一化后相同 → 签名相同（旧形状与新形状）", () => {
+        expect(pitchSourceSignature({ channels: 1 << 2, flatten: "lowest", fill_gaps: true })).toBe(
+            pitchSourceSignature({ enabled: true, options: OPTIONS }),
+        );
     });
 });
 

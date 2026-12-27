@@ -53,7 +53,7 @@ export function MidiPitchSourceBakeDialog({
             title={t("midi_pitch_source_bake")}
             description={
                 plan.error
-                    ? t("midi_pitch_source_mask_none")
+                    ? t(plan.error)
                     : tVars("midi_pitch_source_bake_summary", { notes: plan.notes })
             }
             size="sm"

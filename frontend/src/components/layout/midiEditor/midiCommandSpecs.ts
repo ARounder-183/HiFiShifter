@@ -215,6 +215,13 @@ export interface MidiCommandState {
      * （I8：能力不可用 ⇒ 整项消失，而不是灰着）。
      */
     readonly pointerPitch: number | null;
+    /**
+     * 音符右键**命中的那枚音符**的通道（0..15）；空白 / 控制器 / 琴键菜单为 null。
+     *
+     * 【为什么是值而不是读选区】多选后右键某一枚音符时，选区可能是混合通道，
+     * `single` 为 null；「以通道 N 为参考」必须回答的是**指针下那枚**的通道。
+     */
+    readonly pointerNoteChannel: number | null;
     readonly t: (key: MessageKey) => string;
 }
 
@@ -279,6 +286,10 @@ export interface MidiCommandSpec {
     /** 这条命令对谁施加（见 [`MidiCommandScope`]）。 */
     readonly scope: MidiCommandScope;
     readonly labelKey: MidiCommandLabelKey;
+    /** 菜单标签的插值变量（如「以通道 {channel} 为参考」）；缺省 = 无变量。 */
+    readonly labelVars?: (state: MidiCommandState) => Record<string, string | number>;
+    /** 菜单项点击时由状态推出的载荷（与 `variants[].payload` 同一字段语义）。 */
+    readonly payloadFor?: (state: MidiCommandState) => string | number | undefined;
     /** 键位表里的动作（有键位的命令必须写，见门禁 3）。 */
     readonly actionId?: ActionId;
     readonly surfaces: readonly MidiCommandSurface[];
@@ -373,12 +384,8 @@ export type MidiEditCommand =
     | "hideUnselectedChannels"
     | "showAllChannels"
     | "pitchSourceEnabled"
-    | "pitchSourceHighest"
-    | "pitchSourceLowest"
     | "pitchSourceFromSelection"
-    | "pitchSourceFromChannels"
-    | "pitchSourceAllChannels"
-    | "pitchSourceFillGaps"
+    | "pitchSourceFromNoteChannel"
     | "pitchSourceRules"
     | "bakePitchSource"
     | "pitchReferenceFromClip"

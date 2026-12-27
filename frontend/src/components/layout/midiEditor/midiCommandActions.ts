@@ -75,13 +75,10 @@ export {
 export {
     attachPitchReference,
     currentPitchSourceState,
-    setPitchSourceAllChannels,
-    setPitchSourceFlatten,
-    setPitchSourceFromChannels,
+    setPitchSourceFromNoteChannel,
     setPitchSourceFromSelection,
     setPitchSourceOptions,
     togglePitchSource,
-    togglePitchSourceFillGaps,
 } from "./midiCommandActions/pitchSource";
 
 export {

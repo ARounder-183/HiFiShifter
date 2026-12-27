@@ -76,16 +76,14 @@ function noteToName(note: number): string {
     return `${names[note % 12]}${octave}`;
 }
 
-/** 三种 mode 的标题 / 描述 / 主按钮（唯一一张表）。 */
+/** 三种 mode 的标题 / 主按钮（唯一一张表）。 */
 const MODE_TEXT = {
     replace: {
         title: "midi_replace_title",
-        description: "midi_replace_desc",
         button: "midi_replace_button",
     },
     split: {
         title: "midi_split_tracks_title",
-        description: "midi_split_tracks_desc",
         button: "midi_split_tracks",
     },
 } as const;
@@ -246,7 +244,6 @@ export const MidiTrackSelectDialog: React.FC<MidiTrackSelectDialogProps> = ({
             open={open}
             onOpenChange={onOpenChange}
             title={tf(text.title)}
-            description={tf(text.description)}
             size="md"
             actions={footerActions}
         >

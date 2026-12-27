@@ -1,44 +1,49 @@
 /**
- * Pitch-source rules: participating channels, overlap choice, gap filling and
- * the derived-segment summary.
+ * Pitch-source rules: participating channels (with real per-channel note counts),
+ * overlap choice, gap filling and the live participation summary.
  *
- * This is the shared form behind the rules dialog. It only displays values and
- * emits changes; the caller owns the draft and the single commit (one undo step).
- *
- * The old single-column matrix was 52px wide inside a 520px dialog, leaving ~300px
- * empty and a hint that merely read the selected mask back to the user. The 4x4
- * channel picker fills the width and reports "selected n / 16" directly.
+ * This is the shared form behind the pitch-reference dialog. It only displays values
+ * and emits changes; the caller owns the draft and the single commit (one undo step).
  */
 import { useId } from "react";
 
 import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
 import { AppSegmentedControl } from "../../../ui";
 import { MidiChannelPicker } from "./MidiChannelPicker";
-import { type MidiPitchSourceOptions } from "../../../features/midiEditor/pitchSource";
+import {
+    channelNoteCounts,
+    type MidiPitchSourceOptions,
+} from "../../../features/midiEditor/pitchSource";
 import type { MidiChannelTheme } from "../../../features/midiEditor/channelIdentity";
+import type { MidiNote } from "../../../features/midiEditor/types";
+import { countParticipatingNotes } from "./midiReferenceScope";
 import type { MidiText } from "./midiTransformScope";
 
 export interface MidiPitchSourceFormProps extends MidiText {
     readonly options: MidiPitchSourceOptions;
-    /** How many notes the derived line contains (from the snapshot). */
-    readonly derivedNotes: number;
+    /** 当前音符；`null` = 仍在读取。摘要按草稿 + 当前音符实时计算。 */
+    readonly notes: readonly MidiNote[] | null;
     readonly theme: MidiChannelTheme;
     readonly onChange: (next: MidiPitchSourceOptions) => void;
 }
 
 export function MidiPitchSourceForm({
     options,
-    derivedNotes,
+    notes,
     theme,
     onChange,
     t,
     tVars,
 }: MidiPitchSourceFormProps) {
     const summaryId = useId();
+    const counts = channelNoteCounts(notes ?? []);
+    const kept = notes == null ? 0 : countParticipatingNotes(options, notes);
     const summary =
-        derivedNotes > 0
-            ? tVars("midi_pitch_source_bake_summary", { notes: derivedNotes })
-            : t("midi_pitch_source_mask_none");
+        notes == null
+            ? t("midi_loading")
+            : kept === 0
+              ? t("midi_pitch_source_empty")
+              : tVars("midi_reference_participation", { kept, total: notes.length });
 
     return (
         <AppForm labelWidth="sm" booleanRow="aligned">
@@ -49,14 +54,12 @@ export function MidiPitchSourceForm({
                     theme={theme}
                     ariaLabel={t("midi_pitch_source_channels")}
                     describedBy={summaryId}
+                    noteCounts={counts}
                     t={t}
                     tVars={tVars}
                 />
             </AppField>
-            <AppField
-                label={t("midi_pitch_source_overlap_label")}
-                hint={t("midi_pitch_source_overlap_hint")}
-            >
+            <AppField label={t("midi_pitch_source_overlap_label")}>
                 <AppSegmentedControl
                     value={options.flatten}
                     ariaLabel={t("midi_pitch_source_flatten")}
@@ -74,7 +77,7 @@ export function MidiPitchSourceForm({
                 checked={options.fillGaps === true}
                 onCheckedChange={(checked) => onChange({ ...options, fillGaps: checked })}
             />
-            <div id={summaryId} className="hs-type-label">
+            <div id={summaryId} className="hs-type-label" data-hs-midi-pitch-participation>
                 {summary}
             </div>
         </AppForm>

@@ -370,7 +370,7 @@ Besides audio, a clip can carry **MIDI**. A clip's content has one of three kind
 
 - **Audio**: an ordinary waveform clip;
 - **MIDI take**: MIDI notes owned by the clip, played and exported as musical content;
-- **Pitch reference**: the same MIDI data in another role, used only to override the clip's pitch curve.
+- **Pitch reference**: an optional state, not a third content kind. When on, this MIDI take's notes derive a pitch line through the channel mask / flatten mode / gap-fill rules, and affect only **the same root track group**. The switch and rules live in the clip context menu and the "Pitch reference" settings window.
 
 A MIDI clip has no audio file. An empty `source file` is normal — do not go looking for "audio that has not been assigned yet".
 
@@ -453,13 +453,13 @@ When no binding matches, the wheel is **not** intercepted — native scrolling k
 
 **Playhead**: the roll and the ruler draw the same line — same frame, same pixel mapping, same colour (`--qt-playhead`, theme-aware). Playback does not re-render the whole panel. Auto-scroll is still the global `Auto-scroll` (`F`); there is no second "follow playhead" here.
 
-**Content length**: how long this take is, and the cycle a looped clip wraps on. Two entry points — drag the line in the ruler (`left/right` steps, `Home` fits to content), or type into the numeric field on the inspector's Clip page. There is no dialog, and no third entry point in the toolbar.
+**Content length**: how long this take is, and the cycle a looped clip wraps on. Drag the content-length handle on the ruler (`left/right` steps, `Home` fits to content), or right-click that handle → `Length...` to type a value in the dialog.
 
 **Playback window band**: a 2px band along the bottom of the ruler marks which part of the take this clip plays, with the lap count at its right end (`×4.5`). In the roll, the background *outside* that window is washed slightly — notes keep full contrast: they are still yours, still editable, still exported; this clip simply does not play them.
 
 The most common clip (untrimmed, no loop, rate 1, clip length = content length) gets **nothing extra**: the band coincides with the content end and the wash is zero. Only when the clip and the content are not the same thing does the interface explain it.
 
-The band is **read-only**: to change the clip length drag the clip edge in the timeline; to change the content length drag the content-length handle or edit the toolbar field.
+The band is **read-only**: to change the clip length drag the clip edge in the timeline; to change the content length drag the content-length handle or right-click it → `Length...`.
 
 **Ruler unit**: `bar.beat` by default (changeable in the settings dialog). The roll's grid is musical time and the ruler shares its coordinate system, so there is no "bar of grid with second ticks" situation.
 
@@ -477,17 +477,15 @@ The band is **read-only**: to change the clip length drag the clip edge in the t
 
 **Command palette (`Ctrl + K`)**: the application-wide command entry for vocal editing, available from every editor. Typing filters immediately and supports Chinese, pinyin, romaji, Korean choseong and fuzzy matching (following the Search matching setting); `up` / `down` select, `Enter` runs, `Esc` closes. The default view lists only Recent and commands executable in the current context; commands from other editors are under All editors. Disabled commands stay visible with the reason they cannot run now.
 
-**Inspector rail (four tabs)**: the rail on the right of the roll is the **inspector** — not a floating layer, not a dialog. It is **visible by default**; the ⓘ button at the right of the panel header opens and closes it (there is no eleventh control on the toolbar). Collapsed, the canvas gets the full width; reopened, it gets the same width back. Each tab answers exactly one question:
+**Pitch reference**: this is an optional state, not a third content kind. When on, the notes of this MIDI take derive a pitch line through the channel mask / flatten mode / gap-fill rules, and only affect **the same root track group**. The switch and rules live in the clip context menu and the "Pitch reference" settings window. The clip context menu's `Use as pitch reference` is a fixed-label check item: clicking it flips `enabled`. Turning it off flips only the switch; the channel and flatten rules stay, and turning it back on restores the same rules. `Pitch reference settings...` next to it opens the rules window. In the MIDI editor, right-clicking empty space also offers `Use as pitch reference` / `Pitch reference settings...` / `Bake into a Separate Clip`; the reference banner at the top (shown only while enabled) offers `Pitch reference settings...` and `Turn off pitch reference`. Enabling a reference does not turn on monitoring, and a successful toggle shows no status-bar notice.
 
-- **Notes** tab: the seven editable fields of the selected note (pitch / start / end / velocity / release velocity / channel / muted). With a multi-selection the per-note fields are disabled and marked `—`;
-- **Clip** tab: **content length** (**the only editable field on this page**) plus the clip and take **facts** (length / playback window / laps / rate / reversed / loop / source BPM / ticks per beat / notes / density / controller events);
-- **Source** tab: the **“Use as pitch source” switch** at the top (clickable even when off); once on, the rules appear — channel mask (16 cells), flatten mode, fill gaps, derived-row statistics. Every change applies **immediately**, one click per undo step;
-- **List** tab: the **event list**.
+The `Pitch reference settings...` window is the only place to edit the rules: a 4×4 channel picker (each cell shows that channel's real note count), `When channels overlap` highest / lowest, and `Fill gaps between notes`. The summary is calculated live from the current draft — `n / total notes feeding` — and the primary button is disabled when no notes participate. Only `OK` submits (one submit = one undo step); `Cancel` writes nothing. The window also shows `Scope: root track "..."` at the top: a take's own source only feeds pitch assembly for the same root track group and does not affect vocals on another root track.
 
-- **Notes** tab: the seven editable fields of the selected note (pitch / start / end / velocity / release velocity / channel / muted). With a multi-selection the per-note fields are disabled and marked `—`;
-- **Clip** tab: the clip and take **facts** (length / content length / playback window / laps / rate / reversed / loop / source BPM / ticks per beat / notes / density / controller events), and below them the **event list**.
+**Note right-click reference actions**: `Use channel N as reference` uses the channel of the note under the pointer directly (no need to select the whole channel, and it does not change mute). `Use only selected notes (mute the rest)` mutes the other notes — the side effect is in the action's name. For multiple channels or a different overlap strategy, use right-click empty space → Pitch reference → `Pitch reference settings...`.
 
-The event list is the only precise entry point for notes you cannot click: a 3 ms note is 0.3 pixels wide. Clicking a row selects that note and scrolls the viewport to it — something only a **non-modal** rail can offer, since a dialog would cover the canvas you need to look at.
+**Take from MIDI clip (reference for an audio clip)**: right-click the target audio clip → `Take from MIDI clip` → choose a source Clip / Take. Choosing a candidate first opens the same "Pitch reference" window, showing the source name and the target take to write, prefilling that take's current rules, and explaining `Reference notes are copied into this clip; later edits to the source MIDI will not sync.` Only after picking channels and pressing `OK` does one call copy the notes, write the rules and enable the reference; the candidate's source take is explicit and the active take is never guessed. Use this flow for cross-root-track references to audio; for a MIDI take in the same root track group use `Use as pitch reference` (derived live as its notes change).
+
+**Split MIDI by track...**: in the standalone app, this clip context-menu item appears only when the active take has a MIDI source file path (for example MIDI imported from a file); clips imported from the clipboard without a source path do not show it. In plugin mode it follows the host capability bits and is also hidden without a source path. Failures appear as a visible error in the bottom status bar.
 
 **Channel matrix (16 × 3)**: right-click the toolbar's channel button. The three columns are three questions about one channel — **audible** (which channels sound during playback and audition), **visible** (which are drawn and selectable) and **write** (which channel new notes land on). The first two are switches, the third is a single choice. They share one table so that "I cannot see it, therefore it cannot be heard" is refuted at a glance: they are three independent columns.
 
@@ -495,7 +493,7 @@ The event list is the only precise entry point for notes you cannot click: a 3 m
 
 **Context menus**: notes / empty space / ruler each have their own, and none of them explain why an item is unavailable — structurally impossible commands simply do not appear, temporarily impossible ones are greyed out.
 
-**Note menu**: Cut / Copy / Paste / Duplicate / Delete, then `More ▸` with the Transform / Velocity / Select / View submenus plus Split / Join / Mute / Note properties. File commands (Copy as MIDI / Paste SMF / Import / Export / Open in host editor / Clip info) are **not** in the note menu — they live in the inspector's Clip tab, the source menu and the command palette; menus never go deeper than two levels.
+**Note menu**: Cut / Copy / Paste / Duplicate / Delete, then `More ▸` with the Transform / Velocity / Select / View submenus plus Split / Join / Mute / Note properties. The two note-level pitch reference actions (`Use channel N as reference`, `Use only selected notes (mute the rest)`) are here too. File commands (Copy as MIDI / Paste SMF / Import / Export / Open in host editor / Clip info) are **not** in the note menu — they live in the source menu and the command palette; menus never go deeper than two levels.
 
 | Action                         | How                                                                                        |
 | ------------------------------ | ------------------------------------------------------------------------------------------ |
@@ -745,6 +743,8 @@ This quickly creates harmonies by degree transposition. Similarly, switch to a c
 ### 8. Pitch Reference Clip
 
 A Pitch Reference Clip on a track is a special type of audio clip that stores a pitch curve on the timeline.
+
+Pitch reference on a MIDI take is a different mechanism (not the Pitch Reference Clip described here): `Use as pitch reference` is an optional content state derived live from that take's notes and affects only the same root track group. For a cross-root-track reference to audio, use the clip context menu's `Take from MIDI clip` (it copies notes; it is not a live link). See "MIDI Clips and the MIDI Note Editor".
 
 Pitch Reference Clips can be created through the following methods:
 

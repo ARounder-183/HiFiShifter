@@ -221,7 +221,6 @@ export function NewMidiClipDialog({ open, onOpenChange, onCreated }: Props) {
                     onCheckedChange={setPitchSource}
                 />
                 {error ? <div className="text-qt-xs text-qt-danger-text">{error}</div> : null}
-                <div className="hs-type-caption">{t("midi_new_clip_hint")}</div>
             </AppForm>
         </AppDialog>
     );

@@ -54,12 +54,6 @@ function titleKey(mode: MidiVelocityMode): MessageKey {
     return "midi_velocity_fixed";
 }
 
-function descriptionKey(mode: MidiVelocityMode): MessageKey {
-    if (mode === "scale") return "midi_velocity_mode_scale_desc";
-    if (mode === "ramp") return "midi_velocity_mode_ramp_desc";
-    return "midi_velocity_mode_set_desc";
-}
-
 export function MidiVelocityDialog({
     dialog,
     ctx,
@@ -111,7 +105,6 @@ export function MidiVelocityDialog({
                 if (!next) onClose();
             }}
             title={t(titleKey(dialog.mode))}
-            description={t(descriptionKey(dialog.mode))}
             size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },

@@ -12,6 +12,9 @@ import { coreApi } from "../../../../services/api/core";
 import { paramsApi } from "../../../../services/api/params";
 import { resolveRootTrackId } from "../../../../features/session/trackUtils";
 import { clipHasMidiTake, resolveActiveMidiTake } from "../../../../utils/takeContentKind";
+import { resolveMidiClipSourcePath } from "../../../../features/midiEditor/pitchSourceTarget";
+import { notifyPanel } from "../../../../utils/appNoticeBus";
+import type { MessageKey } from "../../../../i18n/messages";
 import { SCALE_NOTES } from "../../../../utils/musicalScales";
 import type { TimelineSessionSlice } from "./useTimelineState";
 import type { AppDispatch } from "../../../../app/store";
@@ -27,6 +30,7 @@ type Deps = {
     setReplaceMidiDialog: React.Dispatch<React.SetStateAction<ReplaceMidiDialog>>;
     splitMidiDialog: ReplaceMidiDialog;
     setSplitMidiDialog: React.Dispatch<React.SetStateAction<ReplaceMidiDialog>>;
+    t: (key: MessageKey) => string;
 };
 
 export function useTimelineMidiActions({
@@ -37,6 +41,7 @@ export function useTimelineMidiActions({
     setReplaceMidiDialog,
     splitMidiDialog,
     setSplitMidiDialog,
+    t,
 }: Deps) {
     // ── Replace MIDI ──
     const handleReplaceMidiImport = React.useCallback(
@@ -107,22 +112,36 @@ export function useTimelineMidiActions({
             void paramsApi
                 .splitMidiClipTracks(clipId, args.trackIndices)
                 .then((result) => {
-                    if (!result?.ok) return;
+                    if (!result?.ok) {
+                        notifyPanel(t("midi_split_tracks_failed"), {
+                            tone: "danger",
+                            holdMs: 0,
+                            detail: String(result?.error ?? ""),
+                        });
+                        return;
+                    }
                     return dispatch(fetchTimeline());
                 })
                 .finally(() => setSplitMidiDialog({ open: false, clipId: null, midiPath: null }));
         },
-        [dispatch, splitMidiDialog.clipId, setSplitMidiDialog],
+        [dispatch, splitMidiDialog.clipId, setSplitMidiDialog, t],
     );
 
     const openSplitMidiForClip = React.useCallback(
         (clipId: string) => {
             const clip = sessionRef.current.clips.find((item) => item.id === clipId);
-            const midiPath = clip?.midiSourcePath ?? null;
-            if (!midiPath) return;
+            const midiPath = resolveMidiClipSourcePath(clip);
+            if (!midiPath) {
+                notifyPanel(t("midi_split_tracks_failed"), {
+                    tone: "danger",
+                    holdMs: 0,
+                    detail: "midi_split_source_missing",
+                });
+                return;
+            }
             setSplitMidiDialog({ open: true, clipId, midiPath });
         },
-        [sessionRef, setSplitMidiDialog],
+        [sessionRef, setSplitMidiDialog, t],
     );
 
     /**

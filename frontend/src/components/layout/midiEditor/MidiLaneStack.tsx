@@ -221,7 +221,6 @@ export function MidiLaneRow({
                             onContextMenu={(event) => lanes.onLaneContextMenu(spec, event)}
                             onKeyDown={(event) => lanes.onLaneKeyDown(spec, event)}
                             ariaLabel={lanes.t("midi_lane_editor")}
-                            emptyHint={lanes.t("midi_lane_edit_hint")}
                             fontFamily={lanes.fontFamily}
                         />
                     )}

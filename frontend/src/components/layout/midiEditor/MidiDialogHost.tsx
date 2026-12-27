@@ -111,9 +111,10 @@ export interface MidiDialogHostProps extends MidiText {
         readonly readout: (sec: number) => string;
         readonly runCommand: (command: MidiEditCommand) => void;
     };
-    /** 「音高参考规则」：派生段数（快照给出）+ 唯一的写路径。 */
+    /** 「音高参考设置」：当前音符（实时摘要）+ 作用范围 + 唯一的写路径。 */
     readonly pitchSource: {
-        readonly derivedNotes: number;
+        readonly notes: readonly MidiNote[] | null;
+        readonly scopeLabel?: string | null;
         readonly setOptions: (next: MidiPitchSourceOptions) => void;
     };
 }
@@ -312,7 +313,8 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                     ctx={{
                         t,
                         tVars,
-                        derivedNotes: props.pitchSource.derivedNotes,
+                        notes: props.pitchSource.notes,
+                        scopeLabel: props.pitchSource.scopeLabel,
                         theme: props.channelTheme,
                         setPitchSourceOptions: props.pitchSource.setOptions,
                     }}

@@ -1,4 +1,9 @@
-import { normalizePitchSourceState, type MidiPitchSourceState } from "./pitchSource";
+import {
+    normalizeMidiPitchReference,
+    normalizePitchSourceState,
+    type MidiPitchReferenceInfo,
+    type MidiPitchSourceState,
+} from "./pitchSource";
 import { clampMidiChannel, clampNoteVelocity, clampPitchValue } from "./clamps";
 
 export interface MidiNote {
@@ -85,6 +90,13 @@ export interface MidiTakeSnapshot {
     takeId: string;
     /** 音高来源状态（开关 + 规则）。 */
     pitchSource: MidiPitchSourceState;
+    /**
+     * 「取自 MIDI 片段」的出处（只有 id；显示名由 Clip 投影解析）。
+     *
+     * 【为什么在快照里】重读判据要比较 store 与屏幕上的派生状态 —— 出处与开关 /
+     * 规则一样不是内容，不进哈希。`null` = 音高线来自自己的音符。
+     */
+    pitchReference?: MidiPitchReferenceInfo | null;
     /**
      * 已经压平的派生行。
      *
@@ -235,6 +247,7 @@ export function normalizeMidiTakeSnapshot(raw: unknown): MidiTakeSnapshot {
         clipId: String(value.clipId ?? value.clip_id ?? ""),
         takeId: String(value.takeId ?? value.take_id ?? ""),
         pitchSource: normalizePitchSourceState(value.pitchSource ?? value.pitch_source),
+        pitchReference: normalizeMidiPitchReference(data.pitch_target ?? data.pitchTarget),
         pitchSourceNotes: (() => {
             const raw = value.pitchSourceNotes ?? value.pitch_source_notes;
             return (Array.isArray(raw) ? raw : [])

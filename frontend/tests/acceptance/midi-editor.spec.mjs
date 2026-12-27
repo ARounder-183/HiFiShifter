@@ -2053,8 +2053,11 @@ try {
     await settle(page, 400);
     for (let channel = 0; channel < 16; channel += 1) {
         if (channel === 2) continue;
-        // 每次重新定位：矩阵在每次点击后重渲染，缓存的 DOM 节点会失效。
-        await page.locator(`[role="dialog"] [data-hs-midi-channel-button="${channel}"]`).click();
+        // 每次重新定位：选择器在每次点击后重渲染，缓存的 DOM 节点会失效。
+        // 规则窗口用的是 4×4 的 MidiChannelPicker（不是设置里那张三列表）。
+        await page
+            .locator(`[role="dialog"] [data-hs-midi-channel-picker-button="${channel}"]`)
+            .click();
     }
     check(await confirmDialog(page), "G-PITCH-SOURCE 规则对话框有「确定」");
     await settle(page, 1400);
@@ -2073,7 +2076,22 @@ try {
         JSON.stringify(maskedSource),
     );
 
-    await clickPitchSourceItem(zhCN("midi_pitch_source_all_channels"));
+    // 「全部通道」不再是菜单项：重新打开设置窗口 → 全选 → 确定。
+    const reopenRules = await page.evaluate(() => {
+        const button = document.querySelector("[data-hs-midi-reference-rules]");
+        if (!button) return false;
+        button.click();
+        return true;
+    });
+    check(reopenRules, "G-PITCH-SOURCE 能重新打开音高参考设置");
+    await settle(page, 400);
+    await page
+        .locator('[role="dialog"] button', { hasText: zhCN("midi_channel_select_all") })
+        .first()
+        .click();
+    check(await confirmDialog(page), "G-PITCH-SOURCE 全选后能确定");
+    await settle(page, 1400);
+    await applyMockTimeline(page);
     const restoredDerived = await derivedNotes();
     check(
         restoredDerived.some((note) => note.note === 72),

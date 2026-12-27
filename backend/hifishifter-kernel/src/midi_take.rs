@@ -474,7 +474,8 @@ pub struct MidiTakeData {
 
     /// 这条 take 的音高线**取自哪里**（出处，不参与压平）。见 [`PitchSourceTarget`]。
     ///
-    /// 只在 `pitch_source.enabled` 时有意义：关闭来源就回到自己的音符。
+    /// 关闭来源时保留（与 options 一样）；`pitch_reference()` 只在 enabled 时
+    /// 把它暴露给界面，于是关闭后横幅 / 徽标消失，重开仍能看见「取自 X」。
     #[serde(default, skip_serializing_if = "PitchSourceTarget::is_own")]
     pub pitch_target: PitchSourceTarget,
 
@@ -670,12 +671,12 @@ impl MidiTakeData {
     /// `skip_serializing` 抹掉 —— 工程文件因此是单向升级，不产生新旧两份字段。
     pub fn normalize(&mut self) {
         self.migrate_legacy_pitch_source();
-        // 出处只在「来源开着」时有意义：关掉来源就回到自己的音符（参考横幅与
-        // 片段头部的徽标随之消失）。留一条悬空出处会让 UI 显示「取自 X」，
-        // 而实际压平的是自己 —— 那是两个互相矛盾的说法。
-        if !self.pitch_source.enabled {
-            self.pitch_target = PitchSourceTarget::Own;
-        }
+        // 【出处与 options 一样，关闭时保留】`pitch_reference()` 只在 enabled 时
+        // 返回出处（横幅与徽标随之消失），但 `pitch_target` 本身不清：关闭再打开
+        // 必须还能看见「取自 X」。清除只发生在源片段 / 源 take 失效（见
+        // `TimelineState::project_pitch_references`）或用户显式重新 attach 时。
+        // 旧实现在这里把出处清成 Own，于是 set(enabled:false) 后再 set(enabled:true)
+        // 的「取自」时有时无 —— 同一个开关的两次点击得到两种状态。
         self.notes.retain(|n| {
             n.start_sec.is_finite()
                 && n.end_sec.is_finite()
@@ -1794,5 +1795,55 @@ mod parity {
             }
         }
         assert!(checked >= 10, "用例太少：{checked}");
+    }
+
+    /// 关闭音高来源只翻 `enabled`：options 与出处都要原样保留，重开能恢复「取自」。
+    #[test]
+    fn disabling_a_pitch_source_keeps_its_options_and_provenance() {
+        let mut data = MidiTakeData::new_midi_take(
+            vec![MidiNoteEvent {
+                start_sec: 0.0,
+                end_sec: 1.0,
+                note: 60.0,
+                velocity: 100,
+                channel: 0,
+                muted: false,
+                release_velocity: 0,
+            }],
+            1.0,
+            "x".into(),
+        );
+        data.pitch_source = PitchSourceState::enabled_with(PitchSourceOptions {
+            channels: 1 << 2,
+            flatten: MidiFlattenMode::Lowest,
+            fill_gaps: true,
+        });
+        data.pitch_target = PitchSourceTarget::Clip {
+            clip_id: "source-clip".into(),
+            take_id: Some("source-take".into()),
+        };
+        let options = data.pitch_source.options;
+
+        data.pitch_source.enabled = false;
+        data.normalize();
+        assert!(!data.pitch_source.enabled);
+        assert_eq!(data.pitch_source.options, options, "关闭不得丢掉规则");
+        assert_eq!(
+            data.pitch_target,
+            PitchSourceTarget::Clip {
+                clip_id: "source-clip".into(),
+                take_id: Some("source-take".into()),
+            },
+            "关闭不得丢掉出处"
+        );
+        assert!(data.pitch_reference().is_none(), "关闭时界面不显示取自");
+
+        data.pitch_source.enabled = true;
+        data.normalize();
+        assert_eq!(
+            data.pitch_reference().and_then(|target| target.clip_id()),
+            Some("source-clip"),
+            "重开之后「取自」必须回来"
+        );
     }
 }

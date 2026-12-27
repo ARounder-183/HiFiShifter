@@ -163,7 +163,6 @@ export function MidiQuantizeDialog({
                 if (!next) onClose();
             }}
             title={t(dialog.target === "scale" ? "midi_align_pitch_to_scale" : "midi_quantize")}
-            description={t("midi_quantize_desc")}
             size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
@@ -269,7 +268,6 @@ export function MidiTransposeDialog({
                 if (!next) onClose();
             }}
             title={t("midi_transpose")}
-            description={t("midi_transpose_desc")}
             size="sm"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
@@ -327,7 +325,6 @@ export function MidiLegatoDialog({
                 if (!next) onClose();
             }}
             title={t("midi_legato")}
-            description={t("midi_legato_desc")}
             size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
@@ -423,7 +420,6 @@ export function MidiHumanizeDialog({
                 if (!next) onClose();
             }}
             title={t("midi_humanize")}
-            description={t("midi_humanize_desc")}
             size="md"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },

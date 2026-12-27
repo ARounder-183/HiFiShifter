@@ -27,6 +27,8 @@ export interface MidiChannelPickerProps {
     readonly ariaLabel: string;
     /** The derived-segment summary that describes what this mask produces. */
     readonly describedBy?: string;
+    /** 每个通道的真实音符数（16 项）；给了就写进按钮的可视文字与无障碍名称。 */
+    readonly noteCounts?: readonly number[];
     readonly t: (key: MessageKey) => string;
     readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
 }
@@ -37,6 +39,7 @@ export function MidiChannelPicker({
     theme,
     ariaLabel,
     describedBy,
+    noteCounts,
     t,
     tVars,
 }: MidiChannelPickerProps) {
@@ -73,15 +76,22 @@ export function MidiChannelPicker({
                 {MIDI_CHANNEL_INDICES.map((channel) => {
                     const on = (value & (1 << channel)) !== 0;
                     const chip = midiChannelPaint(channel, theme).chip;
+                    const label: string = noteCounts
+                        ? tVars("midi_pitch_source_channel_option", {
+                              channel: channel + 1,
+                              count: noteCounts[channel] ?? 0,
+                          })
+                        : String(channel + 1);
                     return (
                         <button
                             key={channel}
                             type="button"
                             aria-pressed={on}
+                            aria-label={noteCounts ? label : undefined}
                             data-hs-midi-channel-picker-button={channel}
                             data-on={on ? "true" : undefined}
                             className={
-                                "flex h-8 w-12 cursor-pointer items-center justify-center gap-1 rounded border px-1 text-qt-xs tabular-nums transition-colors " +
+                                "flex min-h-8 w-full cursor-pointer flex-wrap items-center justify-center gap-1 rounded border px-1 py-1 text-qt-xs tabular-nums transition-colors " +
                                 (on
                                     ? "border-qt-accent bg-qt-hover text-qt-text"
                                     : "border-qt-border bg-qt-base text-qt-text-muted hover:bg-qt-hover hover:text-qt-text")
@@ -93,7 +103,7 @@ export function MidiChannelPicker({
                                 className="inline-block size-2 shrink-0 rounded-[var(--qt-radius-sm)]"
                                 style={{ background: chip }}
                             />
-                            {channel + 1}
+                            {label}
                         </button>
                     );
                 })}

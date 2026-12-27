@@ -380,7 +380,6 @@ export const MidiPitchImportDialog: React.FC<MidiPitchImportDialogProps> = ({
                 open={open}
                 onOpenChange={onOpenChange}
                 title={tf("midi_pitch_import_title")}
-                description={tf("midi_pitch_import_desc")}
                 size="md"
                 actions={footerActions}
             >

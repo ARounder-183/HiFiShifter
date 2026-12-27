@@ -169,6 +169,8 @@ export function MidiSettingsDialog({
             },
             onAll: () => preview && patchPreview({ channels: MIDI_CHANNEL_ALL }),
             onNone: () => preview && patchPreview({ channels: 0 }),
+            // 没有快照时「监听通道」列没有可写状态：按钮禁用，不留「点了没反应」。
+            disabled: !preview,
         },
         {
             key: "visible" as const,
@@ -202,7 +204,6 @@ export function MidiSettingsDialog({
                 if (!next) onClose();
             }}
             title={t("midi_settings")}
-            description={t("midi_settings_desc_autosave")}
             size="lg"
             bodyLayout="pane"
             actions={[{ id: "close", label: t("close"), onClick: onClose }]}
@@ -253,10 +254,7 @@ export function MidiSettingsDialog({
                     <AppForm labelWidth="md" booleanRow="aligned">
                         {activeSection === "notes" ? (
                             <div data-hs-midi-settings-section="notes">
-                                <AppFormSection
-                                    title={t("midi_settings_section_notes")}
-                                    description={t("midi_settings_section_notes_desc")}
-                                >
+                                <AppFormSection title={t("midi_settings_section_notes")}>
                                     {/*
                                      * No default-channel dropdown here: the write
                                      * column of the channel table is its single home.
@@ -326,10 +324,7 @@ export function MidiSettingsDialog({
 
                         {activeSection === "grid" ? (
                             <div data-hs-midi-settings-section="grid">
-                                <AppFormSection
-                                    title={t("midi_settings_section_grid")}
-                                    description={t("midi_settings_section_grid_desc")}
-                                >
+                                <AppFormSection title={t("midi_settings_section_grid")}>
                                     <AppSwitchRow
                                         label={t("midi_settings_follow_grid")}
                                         checked={settings.followArrangeGrid}
@@ -427,10 +422,7 @@ export function MidiSettingsDialog({
 
                         {activeSection === "display" ? (
                             <div data-hs-midi-settings-section="display">
-                                <AppFormSection
-                                    title={t("midi_settings_section_display")}
-                                    description={t("midi_settings_section_display_desc")}
-                                >
+                                <AppFormSection title={t("midi_settings_section_display")}>
                                     <div className="flex flex-col gap-3">
                                         <h4 className="hs-type-label m-0">
                                             {t("midi_settings_display_roll")}
@@ -508,10 +500,12 @@ export function MidiSettingsDialog({
 
                         {activeSection === "channels" ? (
                             <div data-hs-midi-settings-section="channels">
-                                <AppFormSection
-                                    title={t("midi_settings_section_channels")}
-                                    description={t("midi_settings_section_channels_desc")}
-                                >
+                                <AppFormSection title={t("midi_settings_section_channels")}>
+                                    {!preview ? (
+                                        <p className="hs-type-caption m-0">
+                                            {t("midi_settings_audible_unavailable")}
+                                        </p>
+                                    ) : null}
                                     <div className="flex flex-wrap items-start justify-between gap-2">
                                         <p className="hs-type-caption m-0">
                                             {t("midi_settings_visible_channels_hint")}
@@ -530,19 +524,13 @@ export function MidiSettingsDialog({
                                         tVars={tVars}
                                         theme={channelTheme}
                                     />
-                                    <p className="hs-type-caption m-0">
-                                        {t("midi_settings_audible_channels_hint")}
-                                    </p>
                                 </AppFormSection>
                             </div>
                         ) : null}
 
                         {activeSection === "sound" ? (
                             <div data-hs-midi-settings-section="sound">
-                                <AppFormSection
-                                    title={t("midi_settings_section_sound")}
-                                    description={t("midi_settings_section_sound_desc")}
-                                >
+                                <AppFormSection title={t("midi_settings_section_sound")}>
                                     <AppSwitchRow
                                         label={t("midi_settings_audition_enabled")}
                                         checked={settings.auditionEnabled}

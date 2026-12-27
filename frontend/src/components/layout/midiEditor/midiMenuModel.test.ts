@@ -74,6 +74,7 @@ function input(overrides: Partial<MidiMenuInput> = {}): MidiMenuInput {
         laneValue: null,
         laneBend: false,
         pointerPitch: null,
+        pointerNoteChannel: null,
         pitchSource: false,
         // 循环是片段容器的状态，恒可用（I513）。
         loopEnabled: false,
@@ -341,7 +342,7 @@ describe("勾选态与视图开关", () => {
         expect(find(menu, "toggleGhosts")!.checked).toBe(true);
     });
 
-    it("音高来源子菜单勾选当前规则", () => {
+    it("音高参考盒子只剩开关 / 设置 / 烘焙；开关勾选 enabled", () => {
         const menu = buildEmptyMenu(
             input({
                 surface: "empty",
@@ -350,13 +351,24 @@ describe("勾选态与视图开关", () => {
             }),
         );
         expect(find(menu, "pitchSourceEnabled")!.checked).toBe(true);
-        expect(find(menu, "pitchSourceLowest")!.checked).toBe(true);
-        expect(find(menu, "pitchSourceHighest")!.checked).toBe(false);
-        expect(find(menu, "pitchSourceFillGaps")!.checked).toBe(true);
-        // 不是来源时开关不勾，规则项仍然出现（只是灰着）。
+        const box = find(menu, "pitchSource");
+        expect(box).toBeDefined();
+        expect(
+            (box!.items ?? []).filter((entry) => !entry.heading).map((entry) => entry.key),
+        ).toEqual(["pitchSourceEnabled", "pitchSourceRules", "bakePitchSource"]);
+        for (const gone of [
+            "pitchSourceHighest",
+            "pitchSourceLowest",
+            "pitchSourceFromChannels",
+            "pitchSourceAllChannels",
+            "pitchSourceFillGaps",
+        ]) {
+            expect(find(menu, gone), gone + " 仍在菜单里").toBeUndefined();
+        }
+        // 不是来源时开关不勾；设置入口仍然在（来源关闭时也可先进入设置）。
         const off = buildEmptyMenu(input({ surface: "empty", pitchSource: false }));
         expect(find(off, "pitchSourceEnabled")!.checked).toBe(false);
-        expect(find(off, "pitchSourceLowest")).toBeDefined();
+        expect(find(off, "pitchSourceRules")).toBeDefined();
     });
 });
 
@@ -811,7 +823,7 @@ describe("只读 take 的角色项（G-READONLY-ROLE）", () => {
         expect(find(menu, "pitchSource")).toBeUndefined();
         expect(find(menu, "pitchSourceEnabled")).toBeUndefined();
         expect(find(menu, "pitchSourceFromSelection")).toBeUndefined();
-        expect(find(menu, "pitchSourceSettings")).toBeUndefined();
+        expect(find(menu, "pitchSourceFromNoteChannel")).toBeUndefined();
     });
 
     it("空白菜单同样没有（来源是写入，不是视图）", () => {
@@ -819,17 +831,16 @@ describe("只读 take 的角色项（G-READONLY-ROLE）", () => {
             input({ surface: "empty", canWrite: false, caps: READONLY_CAPS }),
         );
         expect(find(menu, "pitchSource")).toBeUndefined();
-        expect(find(menu, "pitchSourceLowest")).toBeUndefined();
-        expect(find(menu, "pitchSourceSettings")).toBeUndefined();
+        expect(find(menu, "pitchSourceEnabled")).toBeUndefined();
+        expect(find(menu, "pitchSourceRules")).toBeUndefined();
+        expect(find(menu, "bakePitchSource")).toBeUndefined();
     });
 
     it("可写形态下这些项都在（否则上面两条断言是空的）", () => {
         const empty = buildEmptyMenu(input({ surface: "empty" }));
-        expect(find(empty, "pitchSourceFromChannels")).toBeDefined();
+        expect(find(empty, "pitchSourceEnabled")).toBeDefined();
         expect(find(empty, "pitchSourceRules")).toBeDefined();
         expect(find(empty, "bakePitchSource")).toBeDefined();
-        expect(find(empty, "pitchSourceEnabled")).toBeDefined();
-        expect(find(empty, "pitchSourceLowest")).toBeDefined();
         /*
          * 【「以选中音符为参考」只在音符右键里】它没有 submenu，因此作为**顶层命令**
          * 出现在音符菜单（"就这几枚"是关于被点中的那几枚的动作），而不是规则盒子里
@@ -839,6 +850,10 @@ describe("只读 take 的角色项（G-READONLY-ROLE）", () => {
         const note = buildNoteMenu(input());
         expect(find(note, "pitchSourceFromSelection")).toBeDefined();
         expect(find(note, "pitchSource")).toBeUndefined();
+        // 命中音符的通道才会出现「以通道 N 为参考」；没有命中通道时整项消失。
+        expect(find(note, "pitchSourceFromNoteChannel")).toBeUndefined();
+        const hit = buildNoteMenu(input({ pointerNoteChannel: 2 }));
+        expect(find(hit, "pitchSourceFromNoteChannel")).toBeDefined();
     });
 });
 
@@ -882,22 +897,34 @@ describe("音高来源盒子", () => {
         expect(find(menu, "heading:midi_pitch_source_state")).toBeUndefined();
     });
 
-    it("取最高音 / 取最低音永远可点：一次点击即以这条规则打开来源", () => {
+    it("设置入口在来源关闭时也可用；烘焙仍然只在来源开启时可用", () => {
         const menu = buildEmptyMenu(
             input({ surface: "empty", pitchSource: false, pitchSourceOptions: null }),
         );
-        expect(find(menu, "pitchSourceHighest")?.disabled).toBe(false);
-        expect(find(menu, "pitchSourceLowest")?.disabled).toBe(false);
-        // 反过来，"恢复全部通道"在关着时无处可恢复，仍然灰着。
-        expect(find(menu, "pitchSourceAllChannels")?.disabled).toBe(true);
+        expect(find(menu, "pitchSourceRules")?.disabled).toBe(false);
+        expect(find(menu, "bakePitchSource")?.disabled).toBe(true);
     });
 
-    it("插件形态（canMuteOthers=false）里「仅以选中音符为来源」整项消失", () => {
-        const menu = buildEmptyMenu(asSource({ caps: { ...input().caps, canMuteOthers: false } }));
+    it("插件形态（canMuteOthers=false）里「仅用所选音符」消失，按通道的参考仍在", () => {
+        const caps = { ...input().caps, canMuteOthers: false };
+        const menu = buildNoteMenu(input({ caps, pointerNoteChannel: 1 }));
         expect(find(menu, "pitchSourceFromSelection")).toBeUndefined();
-        // 其余来源命令不改音符，照旧出现。
-        expect(find(menu, "pitchSourceHighest")).toBeDefined();
-        expect(find(menu, "pitchSourceFromChannels")).toBeDefined();
+        expect(find(menu, "pitchSourceFromNoteChannel")).toBeDefined();
+        expect(find(menu, "pitchSourceFromNoteChannel")?.disabled).toBe(false);
+        // 空白菜单的规则入口不依赖 canMuteOthers。
+        expect(find(buildEmptyMenu(asSource({ caps })), "pitchSourceRules")).toBeDefined();
+    });
+
+    it("以通道 N 为参考：标签带通道号，不需要选区", () => {
+        const menu = buildNoteMenu(
+            input({ pointerNoteChannel: 2, selectionCount: 0, single: null, common: null }),
+        );
+        const entry = find(menu, "pitchSourceFromNoteChannel");
+        expect(entry).toBeDefined();
+        expect(entry!.label).toContain('"channel":3');
+        expect(entry!.disabled).toBe(false);
+        // 它不带 checked：勾选态是片段级开关的事。
+        expect(entry!.checked).toBeUndefined();
     });
 
     /*
@@ -929,8 +956,8 @@ describe("草稿态的能力位（G-DRAFT-CAPS）", () => {
     it("空白菜单没有音高来源 / 复制 MIDI / 导出 / 信息", () => {
         const menu = buildEmptyMenu(input({ surface: "empty", caps: DRAFT_CAPS }));
         expect(find(menu, "pitchSourceEnabled")).toBeUndefined();
-        expect(find(menu, "pitchSourceLowest")).toBeUndefined();
-        expect(find(menu, "pitchSourceSettings")).toBeUndefined();
+        expect(find(menu, "pitchSourceRules")).toBeUndefined();
+        expect(find(menu, "bakePitchSource")).toBeUndefined();
         expect(find(menu, "copyMidiToClipboard")).toBeUndefined();
         expect(find(menu, "exportMidi")).toBeUndefined();
         expect(find(menu, "midiInfo")).toBeUndefined();

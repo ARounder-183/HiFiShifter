@@ -45,7 +45,6 @@ export function MidiTimeStretchDialog({
                 if (!next) onClose();
             }}
             title={t("midi_time_stretch")}
-            description={t("midi_time_stretch_desc")}
             size="sm"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },

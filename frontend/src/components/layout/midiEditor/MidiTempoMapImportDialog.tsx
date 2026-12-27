@@ -122,7 +122,6 @@ export function MidiTempoMapImportDialog({
             open={open}
             onOpenChange={onOpenChange}
             title={t("midi_tempo_map_import_title")}
-            description={t("midi_tempo_map_import_desc")}
             size="sm"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: () => onOpenChange(false) },

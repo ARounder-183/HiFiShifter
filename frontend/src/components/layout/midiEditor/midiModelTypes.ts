@@ -133,6 +133,7 @@ export interface MidiToolbarModel {
 }
 
 export interface MidiRollModel {
+    readonly takeId: MidiEditorModelFlat["takeId"];
     readonly viewportApi: MidiEditorModelFlat["viewportApi"];
     readonly readViewport: MidiEditorModelFlat["readViewport"];
     readonly subscribePaint: MidiEditorModelFlat["subscribePaint"];

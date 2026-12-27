@@ -268,11 +268,11 @@ export function selectAdjacentNote(ctx: MidiCommandContext, direction: 1 | -1) {
 }
 
 export async function pasteFromSmf(ctx: MidiCommandContext) {
-    const { clip, editorBpm, showError, showNotice, t, takeId } = ctx;
+    const { clip, editorBpm, reportFailure, showNotice, t, takeId } = ctx;
     const result = await paramsApi.pasteMidiNotes(editorBpm);
     if (!result?.ok || !result.data) {
         if (result?.error === "midi_smf_empty") showNotice(t("midi_smf_empty"));
-        else if (result?.error) showError(t("midi_smf_empty"), result.error);
+        else if (result?.error) reportFailure(result.error);
         return;
     }
     const snapshot = normalizeMidiTakeSnapshot({
@@ -294,13 +294,12 @@ export async function pasteFromSmf(ctx: MidiCommandContext) {
  * 【为什么落点是指针】与"粘贴"同一条锚点规则（I22）：菜单里的命令锚定指针。
  */
 export async function importMidiFile(ctx: MidiCommandContext) {
-    const { clip, editorBpm, showError, showNotice, t, takeId } = ctx;
+    const { clip, editorBpm, reportFailure, showNotice, t, takeId } = ctx;
     const picked = await coreApi.openMidiDialog();
     if (!picked.ok || picked.canceled || !picked.path) return;
     const result = await paramsApi.readMidiFileNotes(picked.path, editorBpm);
     if (!result?.ok || !result.data) {
-        if (result?.error === "midi_smf_empty") showNotice(t("midi_smf_empty"));
-        else showError(t("midi_import_failed"), String(result?.error ?? ""));
+        if (result?.error) reportFailure(result.error);
         return;
     }
     const snapshot = normalizeMidiTakeSnapshot({
@@ -310,7 +309,7 @@ export async function importMidiFile(ctx: MidiCommandContext) {
         data: result.data,
     });
     if (snapshot.data.notes.length === 0) {
-        showNotice(t("midi_smf_empty"));
+        showNotice(t("midi_no_notes"));
         return;
     }
     await insertNotesAt(ctx, pasteNotesRelative(snapshot.data.notes, pasteAnchorSec(ctx)));

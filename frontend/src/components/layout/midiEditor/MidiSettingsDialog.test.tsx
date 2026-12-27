@@ -307,13 +307,12 @@ test("通道节是一张真表格：三列、16 行、写列一个 radiogroup", 
     );
 });
 
-test("可见通道的说明写在表前，监听说明写在表后", async () => {
+test("通道节的说明写在表前，摘要保留", async () => {
     await mountDialog(makeProps());
     await selectTab("channels");
     const channels = section("channels");
     const text = channels.textContent ?? "";
     expect(text).toContain("midi_settings_visible_channels_hint");
-    expect(text).toContain("midi_settings_audible_channels_hint");
     expect(channels.textContent).toContain("midi_settings_channel_summary");
 });
 
@@ -430,4 +429,23 @@ test("每个 tab 都有 aria-controls 与一个 visible tabpanel", async () => {
     for (const tab of Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]'))) {
         expect(tab.getAttribute("aria-controls")).toBe(panel.id);
     }
+});
+
+test("没有 MIDI 快照时，监听列禁用并说明原因（可见 / 写入列不受影响）", async () => {
+    await mountDialog(makeProps({ preview: null }));
+    await selectTab("channels");
+    const channels = section("channels");
+    expect(channels.textContent).toContain("midi_settings_audible_unavailable");
+    const audible = channels.querySelector<HTMLButtonElement>(
+        '[data-hs-midi-channel-column="audible"]',
+    );
+    expect(audible?.disabled).toBe(true);
+    const audibleAll = channels.querySelector<HTMLButtonElement>(
+        '[data-hs-midi-channel-all="audible"]',
+    );
+    expect(audibleAll?.disabled).toBe(true);
+    const visible = channels.querySelector<HTMLButtonElement>(
+        '[data-hs-midi-channel-column="visible"]',
+    );
+    expect(visible?.disabled).toBe(false);
 });

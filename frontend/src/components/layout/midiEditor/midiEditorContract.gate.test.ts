@@ -540,6 +540,7 @@ function readyMenuInput(): MidiMenuInput {
          * 否则 G-KEYS-SURFACE / G-COMMAND-DISPATCHED 会把"按设计消失"当成"没家"。
          */
         pointerPitch: 60,
+        pointerNoteChannel: 0,
         pointer: { sec: 1, pitch: 60 },
         shortcuts: {},
         onCommand: () => undefined,
@@ -1068,8 +1069,10 @@ describe("门禁：三层表面（画布 / 命令面 / 对话框）", () => {
         // 「规则...」与「关闭参考」都必须真的发命令，而不是占位按钮。
         expect(code).toContain('runMenuCommand("pitchSourceRules")');
         expect(code).toContain('runMenuCommand("pitchSourceEnabled")');
-        // 「取自「X」」那一段读的是片段级出处（不是快照）。
-        expect(code).toContain("midiPitchReference");
+        // 「取自「X」」那一段从**绑定的 Take** 读出处，不再读 Clip 的 active 扁平投影。
+        expect(code).toContain("resolveMidiClipPitchReferenceSourceName");
+        const target = strip(read(join("src", "features", "midiEditor", "pitchSourceTarget.ts")));
+        expect(target).toContain("?.midiPitchReference?.sourceName");
     });
 });
 

@@ -42,6 +42,8 @@ export interface MidiChannelMatrixColumn {
     /** All row: only multi columns have it (the single column prints a dash). */
     readonly onAll?: () => void;
     readonly onNone?: () => void;
+    /** No writable state to change (e.g. the audible column before a take is loaded). */
+    readonly disabled?: boolean;
 }
 
 export interface MidiChannelMatrixProps {
@@ -151,6 +153,7 @@ export function MidiChannelTable(props: MidiChannelMatrixProps) {
                                                 on={cellOn(column, channel)}
                                                 chip={chip}
                                                 tVars={tVars}
+                                                disabled={column.disabled === true}
                                             />
                                         </td>
                                     );
@@ -184,6 +187,7 @@ export function MidiChannelTable(props: MidiChannelMatrixProps) {
                                                                 .chip
                                                         }
                                                         tVars={tVars}
+                                                        disabled={column.disabled === true}
                                                     />
                                                 </div>
                                             ))}
@@ -230,16 +234,19 @@ function ChannelMultiCell({
     on,
     chip,
     tVars,
+    disabled,
 }: {
     readonly channel: number;
     readonly column: MidiChannelMatrixColumn;
     readonly on: boolean;
     readonly chip: string;
     readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
+    readonly disabled: boolean;
 }) {
     return (
         <button
             type="button"
+            disabled={disabled}
             aria-pressed={on}
             aria-label={tVars("midi_channel_cell", {
                 channel: channel + 1,
@@ -249,11 +256,13 @@ function ChannelMultiCell({
             data-hs-midi-channel-column={column.key}
             data-on={on ? "true" : undefined}
             className={
-                "mx-auto flex size-7 cursor-pointer items-center justify-center rounded border p-0 transition-colors " +
+                "mx-auto flex size-7 cursor-pointer items-center justify-center rounded border p-0 transition-colors disabled:cursor-not-allowed disabled:opacity-50 " +
                 (on ? "bg-qt-hover" : "bg-qt-base hover:bg-qt-hover")
             }
             style={{ borderColor: on ? chip : "var(--qt-border)" }}
-            onClick={() => column.onToggle(channel)}
+            onClick={() => {
+                if (!disabled) column.onToggle(channel);
+            }}
         >
             <span
                 aria-hidden
@@ -276,6 +285,7 @@ function WriteChannelRadio({
     on,
     chip,
     tVars,
+    disabled,
 }: {
     readonly id: string;
     readonly channel: number;
@@ -283,12 +293,14 @@ function WriteChannelRadio({
     readonly on: boolean;
     readonly chip: string;
     readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
+    readonly disabled: boolean;
 }) {
     return (
         <button
             id={id}
             type="button"
             role="radio"
+            disabled={disabled}
             aria-checked={on}
             aria-label={tVars("midi_channel_cell", {
                 channel: channel + 1,
@@ -298,11 +310,13 @@ function WriteChannelRadio({
             data-hs-midi-channel-column={column.key}
             data-on={on ? "true" : undefined}
             className={
-                "flex size-7 cursor-pointer items-center justify-center rounded border p-0 transition-colors " +
+                "flex size-7 cursor-pointer items-center justify-center rounded border p-0 transition-colors disabled:cursor-not-allowed disabled:opacity-50 " +
                 (on ? "bg-qt-hover" : "bg-qt-base hover:bg-qt-hover")
             }
             style={{ borderColor: on ? chip : "var(--qt-border)" }}
-            onClick={() => column.onToggle(channel)}
+            onClick={() => {
+                if (!disabled) column.onToggle(channel);
+            }}
         >
             <span aria-hidden style={on ? { color: chip } : undefined}>
                 {on ? <DotGlyph /> : <RingGlyph />}
@@ -325,6 +339,7 @@ function AllCell({
                 intent="default"
                 data-hs-midi-channel-all={column.key}
                 className="h-6 px-1.5"
+                disabled={column.disabled === true}
                 onClick={() => column.onAll?.()}
             >
                 {t("midi_channel_select_all")}
@@ -334,6 +349,7 @@ function AllCell({
                 intent="default"
                 data-hs-midi-channel-none={column.key}
                 className="h-6 px-1.5"
+                disabled={column.disabled === true}
                 onClick={() => column.onNone?.()}
             >
                 {t("midi_channel_select_none")}

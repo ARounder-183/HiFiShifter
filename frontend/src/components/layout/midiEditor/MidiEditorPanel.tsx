@@ -51,6 +51,7 @@ import { MidiDialogHost } from "./MidiDialogHost";
 import { setActiveMidiEditorRoot, useMidiEditorModel } from "./useMidiEditorModel";
 import { registerMidiCommandTarget } from "../../../features/commandPalette/midiCommandTargets";
 import { beginMiddlePan } from "../shared/middlePan";
+import { resolveRootTrackId } from "../../../features/session/trackUtils";
 
 interface Props {
     dockFormId?: string;
@@ -67,6 +68,7 @@ export function MidiEditorPanel(_props: Props) {
     const showMidiLayer = useAppSelector(
         (state) => state.session.timelineSnap.showMidiNotesInParamEditor,
     );
+    const tracks = useAppSelector((state) => state.session.tracks);
 
     /*
      * 【绑定只有一个来源：`session.midiEditorBinding`】
@@ -93,6 +95,18 @@ export function MidiEditorPanel(_props: Props) {
      * 它只做一件事 —— 把每个窗口交给唯一该读它的组件。
      */
     const { shell, toolbar, roll, lanes, dialogs, readout } = model;
+
+    /*
+     * 自身来源的作用范围：音高来源只进入**同一根轨组**的 `pitch_orig` 组装。
+     * 设置窗口把真实根轨名说出来，避免「在另一根轨上打开参考却以为它驱动了人声」。
+     */
+    const pitchSourceScopeLabel = React.useMemo(() => {
+        if (!clip) return null;
+        const rootId = resolveRootTrackId(tracks, clip.trackId);
+        const name = tracks.find((track) => track.id === rootId)?.name?.trim() || rootId;
+        if (!name) return null;
+        return shell.tVars("midi_pitch_source_scope", { name });
+    }, [clip, tracks, shell]);
 
     /*
      * 应用级命令带的 MIDI 目标。getter 读最新一次 render 的 shell；不复制命令带所需的
@@ -328,7 +342,8 @@ export function MidiEditorPanel(_props: Props) {
                     runCommand: shell.runCommand,
                 }}
                 pitchSource={{
-                    derivedNotes: roll.pitchSourceNotes.length,
+                    notes: roll.notes,
+                    scopeLabel: pitchSourceScopeLabel,
                     setOptions: shell.setPitchSourceOptions,
                 }}
                 pitchBake={shell.pitchBake}

@@ -315,3 +315,44 @@ export function toBackendPitchSourceUpdate(update: {
     if (update.options !== undefined) out.options = toBackendPitchSource(update.options);
     return out;
 }
+
+/**
+ * 一条 Take 的**派生状态签名**（重读判据用）。
+ *
+ * 【为什么需要它】内容哈希只回答「音符变了吗」。开关、通道掩码、压平方式与
+ * 「取自」出处都不是内容，不进哈希；时间轴改了它们之后，已打开的编辑器如果只
+ * 比较哈希，就会停在旧的横幅与旧画布上。签名把这四件事放进同一个可比较的串里。
+ *
+ * 出处（provenance）只比较 id / sourceName：它们是横幅上「取自」那一段的全部输入。
+ */
+export function pitchSourceSignature(state: unknown, reference?: unknown): string {
+    const normalized = normalizePitchSourceState(state);
+    const ref = normalizeMidiPitchReference(reference);
+    const options = normalized.options;
+    return [
+        normalized.enabled ? "1" : "0",
+        clampPitchSourceMask(options.channels),
+        options.flatten,
+        options.fillGaps ? "1" : "0",
+        ref?.clipId ?? "",
+        ref?.takeId ?? "",
+        ref?.sourceName ?? "",
+    ].join("|");
+}
+
+/** 每个通道里有多少枚音符（16 项；越界通道忽略）。 */
+export function channelNoteCounts(notes: readonly { readonly channel?: number }[]): number[] {
+    const counts = new Array<number>(MIDI_PITCH_SOURCE_CHANNEL_COUNT).fill(0);
+    for (const note of notes) {
+        const channel = Math.round(Number(note.channel));
+        if (
+            !Number.isFinite(channel) ||
+            channel < 0 ||
+            channel >= MIDI_PITCH_SOURCE_CHANNEL_COUNT
+        ) {
+            continue;
+        }
+        counts[channel] += 1;
+    }
+    return counts;
+}

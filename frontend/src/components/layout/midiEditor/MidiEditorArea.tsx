@@ -38,6 +38,7 @@ import { MidiMarqueeOverlay } from "./MidiMarqueeOverlay";
 import { MidiLaneStack } from "./MidiLaneStack";
 import { MidiReferenceBanner, MIDI_REFERENCE_BANNER_PX } from "./MidiReferenceBanner";
 import { resolveMidiReferenceScope } from "./midiReferenceScope";
+import { resolveMidiClipPitchReferenceSourceName } from "../../../features/midiEditor/pitchSourceTarget";
 import { maxScrollLeftPx } from "./midiViewport";
 import { useMidiAreaScrollbars } from "./useMidiAreaScrollbars";
 import { useMidiLaneStackHeight } from "./useMidiLaneStackHeight";
@@ -97,6 +98,11 @@ export function MidiEditorArea({
     const reference = React.useMemo(
         () => resolveMidiReferenceScope(snapshot?.pitchSource, notes, pitchSourceNotes.length),
         [snapshot?.pitchSource, notes, pitchSourceNotes.length],
+    );
+    // 「取自 X」的显示名从**绑定的 Take** 读（见 resolveMidiClipPitchReferenceSourceName）。
+    const referenceSourceName = React.useMemo(
+        () => resolveMidiClipPitchReferenceSourceName(clip, roll.takeId || snapshot?.takeId),
+        [clip, roll.takeId, snapshot?.takeId],
     );
 
     const { t, tf } = useI18n();
@@ -538,13 +544,7 @@ export function MidiEditorArea({
                             >
                                 <MidiReferenceBanner
                                     scope={reference}
-                                    /*
-                                     * 「取自「Bass」」那一段的输入：**片段级**的出处
-                                     * （后端载荷已经解析好源片段名）。读 clip 而不是
-                                     * 快照，是因为出处描述的是"哪条片段在喂这条 take"，
-                                     * 而快照只描述 take 自己的内容。
-                                     */
-                                    sourceName={clip?.midiPitchReference?.sourceName ?? null}
+                                    sourceName={referenceSourceName}
                                     onOpenRules={() => runMenuCommand("pitchSourceRules")}
                                     onDisable={() => runMenuCommand("pitchSourceEnabled")}
                                     t={roll.t}
