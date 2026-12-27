@@ -364,13 +364,30 @@ mod tests {
         assert_eq!(value["contract_version"], AGENT_CONTRACT_VERSION);
         assert_eq!(value["guide"]["topic"], AGENT_GUIDE_TOPIC);
         assert_eq!(value["guide"]["command"], AGENT_GUIDE_COMMAND);
-        assert!(value["workflow"].as_array().unwrap().iter().any(|v| v == "dry_run"));
-        assert!(value["workflow"].as_array().unwrap().iter().any(|v| v == "capabilities"));
+        assert!(value["workflow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "dry_run"));
+        assert!(value["workflow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "capabilities"));
         assert_eq!(value["failure"]["reason_field"], "details.reason");
         assert_eq!(value["failure"]["remedies_field"], "details.remedies");
-        assert_eq!(value["preflight"]["verdict_field"], "result.preflight.verdict");
-        assert_eq!(value["preflight"]["action_field"], "result.preflight.action");
-        assert_eq!(value["preflight"]["unverified_field"], "result.preflight.unverified_steps");
+        assert_eq!(
+            value["preflight"]["verdict_field"],
+            "result.preflight.verdict"
+        );
+        assert_eq!(
+            value["preflight"]["action_field"],
+            "result.preflight.action"
+        );
+        assert_eq!(
+            value["preflight"]["unverified_field"],
+            "result.preflight.unverified_steps"
+        );
         let back: AgentContract = serde_json::from_value(value).unwrap();
         assert_eq!(back, contract);
     }
@@ -396,7 +413,10 @@ mod tests {
         let value = serde_json::to_value(&remedy).unwrap();
         assert_eq!(value["operations"][0]["kind"], "patch_track");
         let back: Remedy = serde_json::from_value(value).unwrap();
-        assert_eq!(serde_json::to_value(&back).unwrap(), serde_json::to_value(&remedy).unwrap());
+        assert_eq!(
+            serde_json::to_value(&back).unwrap(),
+            serde_json::to_value(&remedy).unwrap()
+        );
     }
 
     #[test]
@@ -457,16 +477,31 @@ mod tests {
     #[test]
     fn preflight_action_is_the_pure_function_of_the_verdict() {
         for (verdict, action, name) in [
-            (PreflightVerdict::Passed, PreflightAction::Execute, "execute"),
-            (PreflightVerdict::Incomplete, PreflightAction::ExecuteAndVerify, "execute_and_verify"),
-            (PreflightVerdict::Blocked, PreflightAction::FixFirst, "fix_first"),
+            (
+                PreflightVerdict::Passed,
+                PreflightAction::Execute,
+                "execute",
+            ),
+            (
+                PreflightVerdict::Incomplete,
+                PreflightAction::ExecuteAndVerify,
+                "execute_and_verify",
+            ),
+            (
+                PreflightVerdict::Blocked,
+                PreflightAction::FixFirst,
+                "fix_first",
+            ),
         ] {
             assert_eq!(PreflightAction::from_verdict(verdict), action);
             assert_eq!(action.as_str(), name);
             assert_eq!(serde_json::to_value(action).unwrap(), json!(name));
             let report = PreflightReport::new(verdict, 1, Vec::new());
             assert_eq!(report.action, action);
-            assert_eq!(serde_json::to_value(&report).unwrap()["action"], json!(name));
+            assert_eq!(
+                serde_json::to_value(&report).unwrap()["action"],
+                json!(name)
+            );
         }
     }
 

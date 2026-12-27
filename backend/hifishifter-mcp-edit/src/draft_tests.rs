@@ -152,7 +152,10 @@ fn compose_disabled_remedy_is_executable() {
     assert_eq!(remedies.len(), 1);
     let remedy: hifishifter_mcp_contract::Remedy =
         serde_json::from_value(remedies[0].clone()).expect("executable remedy");
-    assert_eq!(remedy.kind, hifishifter_mcp_contract::RemedyKind::InsertOperationsBefore);
+    assert_eq!(
+        remedy.kind,
+        hifishifter_mcp_contract::RemedyKind::InsertOperationsBefore
+    );
     assert_eq!(remedy.operation_index, Some(0));
     assert_eq!(remedy.operations.len(), 1);
     let patch = serde_json::to_value(&remedy.operations[0]).unwrap();
@@ -190,7 +193,10 @@ fn harmonic_separation_disabled_remedy_is_executable() {
     let remedy: hifishifter_mcp_contract::Remedy =
         serde_json::from_value(details["remedies"][0].clone()).unwrap();
     assert_eq!(remedy.operation_index, Some(0));
-    assert_eq!(serde_json::to_value(&remedy.operations[0]).unwrap()["kind"], "set_static");
+    assert_eq!(
+        serde_json::to_value(&remedy.operations[0]).unwrap()["kind"],
+        "set_static"
+    );
     let mut merged = remedy.operations.clone();
     merged.extend(original);
     assert!(apply_test(tl, &merged, true).is_ok());
@@ -828,7 +834,10 @@ fn path_and_overwrite_failures_keep_reason_and_explicit_ask_user_remedies() {
         .value();
     assert_eq!(path["details"]["reason"], "relative_path");
     assert_eq!(path["details"]["remedies"][0]["kind"], "ask_user");
-    assert_eq!(path["details"]["remedies"][0]["requires_user_confirmation"], true);
+    assert_eq!(
+        path["details"]["remedies"][0]["requires_user_confirmation"],
+        true
+    );
 
     let overwrite = Failure::new("MCP_OVERWRITE_DENIED", "exists")
         .with_details(json!({ "path": "out.wav", "reason": "target_exists" }))
@@ -884,14 +893,20 @@ fn pitch_transform_without_voiced_source_offers_fix_argument_then_ask_user() {
     assert_eq!(details["start_sec"], 0.0);
     assert_eq!(details["end_sec"], 0.1);
     assert_eq!(details["operation_index"], 0);
-    assert_eq!(details["argument_path"], "arguments.operations[0].include_unvoiced");
+    assert_eq!(
+        details["argument_path"],
+        "arguments.operations[0].include_unvoiced"
+    );
     assert_eq!(details["suggested_value"], true);
     let remedies = details["remedies"].as_array().expect("remedies array");
     assert_eq!(remedies.len(), 2);
     assert_eq!(remedies[0]["kind"], "fix_argument");
     assert_eq!(remedies[0]["id"], "pitch.no-voiced-source.include-unvoiced");
     assert_eq!(remedies[0]["requires_user_confirmation"], false);
-    assert_eq!(remedies[0]["argument_path"], "arguments.operations[0].include_unvoiced");
+    assert_eq!(
+        remedies[0]["argument_path"],
+        "arguments.operations[0].include_unvoiced"
+    );
     assert_eq!(remedies[0]["suggested_value"], true);
     let parsed: Remedy = serde_json::from_value(remedies[0].clone()).expect("valid remedy");
     assert_eq!(parsed.kind.as_str(), "fix_argument");
@@ -915,7 +930,8 @@ fn include_unvoiced_true_lets_a_silent_pitch_transform_succeed() {
         "transform": { "mode": "flatten_to_note", "target_midi": 60.0 }
     }]))
     .unwrap();
-    let (out, _, _, receipts) = apply_test(tl, &operations, true).expect("include_unvoiced writes every frame");
+    let (out, _, _, receipts) =
+        apply_test(tl, &operations, true).expect("include_unvoiced writes every frame");
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0]["kind"], "curve_transform");
     assert_eq!(receipts[0]["written_frames"], 20);
@@ -941,8 +957,14 @@ fn include_unvoiced_only_applies_to_pitch() {
     let failure = apply_test(tl, &operations, true).unwrap_err();
     assert_eq!(failure.code, "INVALID_ARGUMENT");
     let value = failure.value();
-    assert_eq!(value["details"]["reason"], "include_unvoiced_only_applies_to_pitch");
-    assert_eq!(value["details"]["argument_path"], "arguments.operations[0].include_unvoiced");
+    assert_eq!(
+        value["details"]["reason"],
+        "include_unvoiced_only_applies_to_pitch"
+    );
+    assert_eq!(
+        value["details"]["argument_path"],
+        "arguments.operations[0].include_unvoiced"
+    );
 }
 
 #[test]
@@ -963,7 +985,9 @@ fn shift_to_note_does_not_suggest_include_unvoiced() {
     let failure = apply_test(tl, &operations, true).unwrap_err();
     assert_eq!(failure.code, "PITCH_UNAVAILABLE");
     let value = failure.value();
-    let remedies = value["details"]["remedies"].as_array().expect("remedies array");
+    let remedies = value["details"]["remedies"]
+        .as_array()
+        .expect("remedies array");
     assert_eq!(remedies.len(), 1);
     assert_eq!(remedies[0]["kind"], "ask_user");
     assert!(value["details"].get("argument_path").is_none());
@@ -1005,14 +1029,21 @@ fn transform_curve_receipt_counts_written_and_skipped_frames() {
     assert_eq!(receipt["frame_count"], 200);
     assert_eq!(receipt["written_frames"], 100);
     assert_eq!(receipt["skipped_unvoiced_frames"], 100);
-    assert_eq!(receipt["written_frames"].as_u64().unwrap() + receipt["skipped_unvoiced_frames"].as_u64().unwrap(), 200);
+    assert_eq!(
+        receipt["written_frames"].as_u64().unwrap()
+            + receipt["skipped_unvoiced_frames"].as_u64().unwrap(),
+        200
+    );
     assert_eq!(receipt["end_frame"], 200);
     assert_eq!(receipt["range_sec"][0], 0.0);
     assert_eq!(receipt["range_sec"][1], 1.0);
     assert_eq!(receipt["frame_period_ms"], 5.0);
 
     let mut with_unvoiced = operations.clone();
-    if let Operation::TransformCurve { include_unvoiced, .. } = &mut with_unvoiced[0] {
+    if let Operation::TransformCurve {
+        include_unvoiced, ..
+    } = &mut with_unvoiced[0]
+    {
         *include_unvoiced = true;
     }
     let (_, _, _, receipts) = apply_test(tl, &with_unvoiced, true).unwrap();
@@ -1078,7 +1109,11 @@ fn vibrato_depth_is_in_native_units_and_pitch_is_capped_at_twelve_semitones() {
     assert_eq!(failure.code, "INVALID_ARGUMENT");
     assert!(failure.message.contains("depth"), "{}", failure.message);
     let ok = apply_test(tl, &operations(12.0), true);
-    assert!(ok.is_ok(), "{:?}", ok.err().map(|failure| (failure.code, failure.message)));
+    assert!(
+        ok.is_ok(),
+        "{:?}",
+        ok.err().map(|failure| (failure.code, failure.message))
+    );
 }
 
 #[test]

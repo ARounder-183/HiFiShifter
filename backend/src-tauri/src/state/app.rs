@@ -991,9 +991,9 @@ impl AppState {
             .unwrap_or_else(|e| e.into_inner());
         let (undo_depth, redo_depth) = history_depths_of(&h);
         let can_undo_agent = h.position > 0
-            && h.records
-                .get(h.position - 1)
-                .is_some_and(|record| record.source == hifishifter_kernel::state::HistorySource::Agent);
+            && h.records.get(h.position - 1).is_some_and(|record| {
+                record.source == hifishifter_kernel::state::HistorySource::Agent
+            });
         let can_redo_agent = h
             .records
             .get(h.position + 1)
@@ -1248,7 +1248,10 @@ impl AppState {
         target: usize,
         intent: HistoryJumpIntent,
         expected: Option<(&str, &str)>,
-    ) -> (TimelineStatePayload, hifishifter_editor_service::host::HistoryJumpOutcome) {
+    ) -> (
+        TimelineStatePayload,
+        hifishifter_editor_service::host::HistoryJumpOutcome,
+    ) {
         let mut tl = self.timeline.lock().unwrap_or_else(|e| e.into_inner());
         if expected.is_some_and(|(revision, instance)| {
             crate::mcp::revision_for_history(self, &tl, instance) != revision

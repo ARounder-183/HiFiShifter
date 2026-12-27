@@ -13,9 +13,9 @@ use hifishifter_kernel::state::{
 };
 use hifishifter_mcp::{ProjectAction, TransportAction, TransportRequest, ViewRequest};
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::path::Path;
 use tauri::{Emitter, Manager};
 
 pub(crate) struct TauriRuntimeHost<'a> {
@@ -53,7 +53,9 @@ impl EditorHost for TauriRuntimeHost<'_> {
         self.app_state().timeline_version.load(Ordering::Acquire)
     }
     fn param_curve_revision(&self) -> u64 {
-        self.app_state().param_curve_revision.load(Ordering::Acquire)
+        self.app_state()
+            .param_curve_revision
+            .load(Ordering::Acquire)
     }
     fn bump_timeline_version(&self) -> u64 {
         self.app_state().bump_timeline_version()
@@ -75,10 +77,7 @@ impl EditorHost for TauriRuntimeHost<'_> {
             .set_history_position_guarded(target, intent, expected);
         match outcome {
             HistoryJumpOutcome::Applied { .. } => HistoryJumpOutcome::Applied {
-                revision: super::editor::current_revision(
-                    self,
-                    &self.control().instance_id,
-                ),
+                revision: super::editor::current_revision(self, &self.control().instance_id),
             },
             other => other,
         }
@@ -94,7 +93,9 @@ impl EditorHost for TauriRuntimeHost<'_> {
             .checkpoint_timeline_with_source(snapshot, op, source, detail_label);
     }
     fn suppress_checkpoints(&self) -> bool {
-        self.app_state().suppress_checkpoints.load(Ordering::Acquire)
+        self.app_state()
+            .suppress_checkpoints
+            .load(Ordering::Acquire)
     }
     fn sync_project_record_from_tempo_map(&self, tl: &mut TimelineState, p: &mut ProjectState) {
         self.app_state().sync_project_record_from_tempo_map(tl, p);
@@ -227,8 +228,7 @@ impl EditorHost for TauriRuntimeHost<'_> {
                 require_clean(*discard_unsaved)?;
                 let state = self.app.state::<crate::state::AppState>();
                 let payload = crate::commands::project::new_project(state, window);
-                let revision = super::editor::current_revision(self, &self.control().instance_id,
-                );
+                let revision = super::editor::current_revision(self, &self.control().instance_id);
                 self.notify_project_changed(&revision);
                 Ok(json!({
                     "ok": true,
@@ -270,8 +270,7 @@ impl EditorHost for TauriRuntimeHost<'_> {
                         "next_action": "Ask the user to confirm opening a newer project version, then retry with force=true."
                     })));
                 }
-                let revision = super::editor::current_revision(self, &self.control().instance_id,
-                );
+                let revision = super::editor::current_revision(self, &self.control().instance_id);
                 self.notify_project_changed(&revision);
                 Ok(json!({
                     "ok": true,
@@ -332,8 +331,7 @@ impl EditorHost for TauriRuntimeHost<'_> {
                 if result.get("ok").and_then(Value::as_bool) != Some(true) {
                     return Err(project_value_failure("save project", &result));
                 }
-                let revision = super::editor::current_revision(self, &self.control().instance_id,
-                );
+                let revision = super::editor::current_revision(self, &self.control().instance_id);
                 self.notify_project_changed(&revision);
                 Ok(json!({
                     "ok": true,
@@ -346,7 +344,9 @@ impl EditorHost for TauriRuntimeHost<'_> {
             ProjectAction::SaveAs { path, overwrite } => {
                 let overwrite = overwrite.unwrap_or(false);
                 let control = self.control();
-                let allowed = super::path_safety::ensure_allowed_output(self, control,
+                let allowed = super::path_safety::ensure_allowed_output(
+                    self,
+                    control,
                     path,
                     "project path",
                     overwrite,
@@ -362,8 +362,7 @@ impl EditorHost for TauriRuntimeHost<'_> {
                 if result.get("ok").and_then(Value::as_bool) != Some(true) {
                     return Err(project_value_failure("save project as", &result));
                 }
-                let revision = super::editor::current_revision(self, &self.control().instance_id,
-                );
+                let revision = super::editor::current_revision(self, &self.control().instance_id);
                 self.notify_project_changed(&revision);
                 Ok(json!({
                     "ok": true,
@@ -393,8 +392,7 @@ impl EditorHost for TauriRuntimeHost<'_> {
                 if result.get("ok").and_then(Value::as_bool) != Some(true) {
                     return Err(project_value_failure("import project", &result));
                 }
-                let revision = super::editor::current_revision(self, &self.control().instance_id,
-                );
+                let revision = super::editor::current_revision(self, &self.control().instance_id);
                 self.notify_project_changed(&revision);
                 Ok(json!({
                     "ok": true,
@@ -410,8 +408,7 @@ impl EditorHost for TauriRuntimeHost<'_> {
                 require_clean(*discard_unsaved)?;
                 let state = self.app.state::<crate::state::AppState>();
                 let payload = crate::commands::project::new_project(state, window);
-                let revision = super::editor::current_revision(self, &self.control().instance_id,
-                );
+                let revision = super::editor::current_revision(self, &self.control().instance_id);
                 self.notify_project_changed(&revision);
                 Ok(json!({
                     "ok": true,
@@ -437,7 +434,6 @@ fn project_value_failure(operation: &str, value: &Value) -> Failure {
     )
     .with_details(value.clone())
 }
-
 
 #[cfg(test)]
 pub(crate) struct HeadlessMcpHost {
@@ -517,10 +513,7 @@ impl EditorHost for HeadlessMcpHost {
             .set_history_position_guarded(target, intent, expected);
         match outcome {
             HistoryJumpOutcome::Applied { .. } => HistoryJumpOutcome::Applied {
-                revision: super::editor::current_revision(
-                    self,
-                    &self.mcp_control.instance_id,
-                ),
+                revision: super::editor::current_revision(self, &self.mcp_control.instance_id),
             },
             other => other,
         }

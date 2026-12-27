@@ -108,7 +108,10 @@ pub fn render_readiness(
             continue;
         }
         out.required_clips.push(clip.id.clone());
-        match manager.get_state(&clip.id).map(|info| (&info.state, info.error.clone())) {
+        match manager
+            .get_state(&clip.id)
+            .map(|info| (&info.state, info.error.clone()))
+        {
             Some((crate::clip_rendering_state::ClipRenderingState::Ready, _)) => {
                 out.ready_clips += 1;
             }
@@ -151,8 +154,12 @@ pub fn rendered_cache_key_for_clip(
     sample_rate: u32,
 ) -> Option<crate::synth_clip_cache::RenderedClipCacheKey> {
     let scale_signature = timeline.render_scale_signature();
-    let input =
-        crate::render_key::rendered_hash_input_for_clip(timeline, clip, sample_rate, &scale_signature)?;
+    let input = crate::render_key::rendered_hash_input_for_clip(
+        timeline,
+        clip,
+        sample_rate,
+        &scale_signature,
+    )?;
     Some(crate::synth_clip_cache::RenderedClipCacheKey {
         clip_id: clip.id.clone(),
         param_hash: crate::synth_clip_cache::compute_rendered_clip_hash(&input),

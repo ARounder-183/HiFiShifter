@@ -143,7 +143,12 @@ impl PitchEditApplicationReport {
             applied_clip_ids: Vec::new(),
             unprocessed: Vec::new(),
             reason: None,
-            status: if requested { "not_needed" } else { "not_requested" }.to_string(),
+            status: if requested {
+                "not_needed"
+            } else {
+                "not_requested"
+            }
+            .to_string(),
         }
     }
 
@@ -951,7 +956,11 @@ fn render_mixdown_to_file_impl(
     }
     if let Some(target_dbfs) = peak_guard_dbfs {
         let target = 10f64.powf(target_dbfs / 20.0) as f32;
-        if target.is_finite() && target >= 0.0 && peak_before_linear > target && peak_before_linear > 0.0 {
+        if target.is_finite()
+            && target >= 0.0
+            && peak_before_linear > target
+            && peak_before_linear > 0.0
+        {
             let guard_gain = target / peak_before_linear;
             applied_gain_linear *= guard_gain;
             for sample in &mut mix {
@@ -1139,7 +1148,12 @@ pub fn render_mixdown_interleaved(
     opts: MixdownOptions,
 ) -> Result<(u32, u16, f64, Vec<f32>), String> {
     let output = render_mixdown_internal(timeline, opts, None)?;
-    Ok((output.sample_rate, output.channels, output.duration_sec, output.samples))
+    Ok((
+        output.sample_rate,
+        output.channels,
+        output.duration_sec,
+        output.samples,
+    ))
 }
 
 /// Detailed form of [`render_mixdown_interleaved`] carrying the truthful
@@ -1158,7 +1172,12 @@ pub fn render_mixdown_with_pcm(
     sources: &HashMap<String, MixdownPcm>,
 ) -> Result<(u32, u16, f64, Vec<f32>), String> {
     let output = render_mixdown_internal(timeline, opts, Some(sources))?;
-    Ok((output.sample_rate, output.channels, output.duration_sec, output.samples))
+    Ok((
+        output.sample_rate,
+        output.channels,
+        output.duration_sec,
+        output.samples,
+    ))
 }
 
 /// 从一段交错缓冲里按**源帧号**取窗口内的子切片。
@@ -1813,11 +1832,7 @@ fn render_mixdown_internal(
             let clip_end = clip_start + clip.length_sec.max(0.0);
             clip_end > start_sec
                 && clip_start < end_sec
-                && crate::pitch_editing::does_clip_need_processor_render(
-                    timeline,
-                    clip,
-                    clip_start,
-                )
+                && crate::pitch_editing::does_clip_need_processor_render(timeline, clip, clip_start)
         });
         pitch_edit_application.mark_bypassed(project_has_edits);
     }

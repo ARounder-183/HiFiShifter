@@ -145,11 +145,14 @@ pub fn guide_topics() -> Vec<&'static str> {
 }
 
 pub fn guide_document(topic: &str) -> Option<GuideDoc> {
-    GUIDES.iter().find(|guide| guide.topic == topic).map(|guide| GuideDoc {
-        topic: guide.topic,
-        title: guide.title,
-        markdown: (guide.markdown)(),
-    })
+    GUIDES
+        .iter()
+        .find(|guide| guide.topic == topic)
+        .map(|guide| GuideDoc {
+            topic: guide.topic,
+            title: guide.title,
+            markdown: (guide.markdown)(),
+        })
 }
 
 pub fn reference_document(uri: &str) -> Option<(&'static str, &'static str)> {

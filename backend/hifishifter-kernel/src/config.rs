@@ -3589,7 +3589,10 @@ mod tests {
         assert_eq!(parsed.mcp.permissions.file_roots, vec!["C:\\audio"]);
         let encoded = serde_json::to_value(&parsed).expect("serialize");
         assert_eq!(encoded["mcp"]["tokenEnabled"], serde_json::json!(true));
-        assert_eq!(encoded["mcp"]["pluginTokenEnabled"], serde_json::json!(true));
+        assert_eq!(
+            encoded["mcp"]["pluginTokenEnabled"],
+            serde_json::json!(true)
+        );
         assert_eq!(
             encoded["mcp"]["permissions"]["controlUi"],
             serde_json::json!(true)

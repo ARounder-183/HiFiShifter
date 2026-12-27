@@ -313,7 +313,14 @@ mod tests {
 
     fn begin(tracker: &mut ActivityTracker, session: &str, phase: &str) -> u64 {
         tracker
-            .try_begin_call(session, "hfs_test", phase, None, None, &ActivityLimits::default())
+            .try_begin_call(
+                session,
+                "hfs_test",
+                phase,
+                None,
+                None,
+                &ActivityLimits::default(),
+            )
             .expect("call admitted")
     }
 
@@ -364,7 +371,14 @@ mod tests {
     fn activity_snapshot_has_no_mode_and_recent_returns_newest_first() {
         let mut tracker = ActivityTracker::default();
         let first = begin(&mut tracker, "s", "connected");
-        tracker.finish_call(first, true, None, Some(3), Some("rev".into()), vec!["a.wav".into()]);
+        tracker.finish_call(
+            first,
+            true,
+            None,
+            Some(3),
+            Some("rev".into()),
+            vec!["a.wav".into()],
+        );
         let snapshot = tracker.activity_snapshot(1);
         assert!(snapshot.get("mode").is_none());
         assert_eq!(snapshot["connected_sessions"], 1);

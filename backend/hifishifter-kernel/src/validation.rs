@@ -74,14 +74,28 @@ pub struct ValidationOptions {
 
 impl ValidationReport {
     /// Build the report from an already-ordered finding list.
-    pub fn from_findings(findings: Vec<ValidationFinding>, summary: ValidationSummary, strict: bool) -> Self {
-        let errors = findings.iter().filter(|f| f.severity == Severity::Error).count();
-        let warnings = findings.iter().filter(|f| f.severity == Severity::Warning).count();
+    pub fn from_findings(
+        findings: Vec<ValidationFinding>,
+        summary: ValidationSummary,
+        strict: bool,
+    ) -> Self {
+        let errors = findings
+            .iter()
+            .filter(|f| f.severity == Severity::Error)
+            .count();
+        let warnings = findings
+            .iter()
+            .filter(|f| f.severity == Severity::Warning)
+            .count();
         let ok = errors == 0 && (!strict || warnings == 0);
         let mut summary = summary;
         summary.errors = errors;
         summary.warnings = warnings;
-        Self { ok, summary, findings }
+        Self {
+            ok,
+            summary,
+            findings,
+        }
     }
 }
 
@@ -91,7 +105,10 @@ pub fn validate_timeline(timeline: &TimelineState) -> ValidationReport {
 }
 
 /// Validate a timeline, optionally probing media files.
-pub fn validate_timeline_with(timeline: &TimelineState, options: &ValidationOptions) -> ValidationReport {
+pub fn validate_timeline_with(
+    timeline: &TimelineState,
+    options: &ValidationOptions,
+) -> ValidationReport {
     let mut findings = Vec::new();
     let mut missing_media = 0usize;
 
@@ -113,7 +130,13 @@ pub fn validate_timeline_with(timeline: &TimelineState, options: &ValidationOpti
     ValidationReport::from_findings(findings, summary, options.strict)
 }
 
-fn push_error(findings: &mut Vec<ValidationFinding>, code: &str, message: impl Into<String>, path: impl Into<String>, object_id: Option<&str>) {
+fn push_error(
+    findings: &mut Vec<ValidationFinding>,
+    code: &str,
+    message: impl Into<String>,
+    path: impl Into<String>,
+    object_id: Option<&str>,
+) {
     findings.push(ValidationFinding {
         severity: Severity::Error,
         code: code.to_owned(),
@@ -124,7 +147,13 @@ fn push_error(findings: &mut Vec<ValidationFinding>, code: &str, message: impl I
     });
 }
 
-fn push_warning(findings: &mut Vec<ValidationFinding>, code: &str, message: impl Into<String>, path: impl Into<String>, object_id: Option<&str>) {
+fn push_warning(
+    findings: &mut Vec<ValidationFinding>,
+    code: &str,
+    message: impl Into<String>,
+    path: impl Into<String>,
+    object_id: Option<&str>,
+) {
     findings.push(ValidationFinding {
         severity: Severity::Warning,
         code: code.to_owned(),
@@ -150,26 +179,53 @@ fn validate_tracks(timeline: &TimelineState, findings: &mut Vec<ValidationFindin
     let mut seen: HashMap<&str, usize> = HashMap::new();
     for (index, track) in timeline.tracks.iter().enumerate() {
         if track.id.trim().is_empty() {
-            push_error(findings, "TRACK_ID_EMPTY", "track id is empty", format!("tracks[{index}].id"), None);
+            push_error(
+                findings,
+                "TRACK_ID_EMPTY",
+                "track id is empty",
+                format!("tracks[{index}].id"),
+                None,
+            );
         }
         if let Some(first) = seen.insert(track.id.as_str(), index) {
             push_error(
                 findings,
                 "TRACK_ID_DUPLICATE",
-                format!("track id '{}' is used by tracks[{first}] and tracks[{index}]", track.id),
+                format!(
+                    "track id '{}' is used by tracks[{first}] and tracks[{index}]",
+                    track.id
+                ),
                 format!("tracks[{index}].id"),
                 Some(&track.id),
             );
         }
         if track.name.trim().is_empty() {
-            push_warning(findings, "TRACK_NAME_EMPTY", "track name is empty", format!("tracks[{index}].name"), Some(&track.id));
+            push_warning(
+                findings,
+                "TRACK_NAME_EMPTY",
+                "track name is empty",
+                format!("tracks[{index}].name"),
+                Some(&track.id),
+            );
         }
         if !track.volume.is_finite() {
-            push_error(findings, "TRACK_VOLUME_INVALID", "track volume is not finite", format!("tracks[{index}].volume"), Some(&track.id));
+            push_error(
+                findings,
+                "TRACK_VOLUME_INVALID",
+                "track volume is not finite",
+                format!("tracks[{index}].volume"),
+                Some(&track.id),
+            );
         }
         if let Some(parent) = track.parent_id.as_deref() {
             if parent == track.id {
-                push_error(findings, "TRACK_PARENT_SELF", "track is its own parent", format!("tracks[{index}].parent_id"), Some(&track.id));
+                push_error(
+                    findings,
+                    "TRACK_PARENT_SELF",
+                    "track is its own parent",
+                    format!("tracks[{index}].parent_id"),
+                    Some(&track.id),
+                );
             } else if !timeline.tracks.iter().any(|t| t.id == parent) {
                 push_error(
                     findings,
@@ -231,13 +287,22 @@ fn validate_clips(
 
     for (index, clip) in timeline.clips.iter().enumerate() {
         if clip.id.trim().is_empty() {
-            push_error(findings, "CLIP_ID_EMPTY", "clip id is empty", format!("clips[{index}].id"), None);
+            push_error(
+                findings,
+                "CLIP_ID_EMPTY",
+                "clip id is empty",
+                format!("clips[{index}].id"),
+                None,
+            );
         }
         if let Some(first) = seen_clip_ids.insert(clip.id.as_str(), index) {
             push_error(
                 findings,
                 "CLIP_ID_DUPLICATE",
-                format!("clip id '{}' is used by clips[{first}] and clips[{index}]", clip.id),
+                format!(
+                    "clip id '{}' is used by clips[{first}] and clips[{index}]",
+                    clip.id
+                ),
                 format!("clips[{index}].id"),
                 Some(&clip.id),
             );
@@ -252,46 +317,117 @@ fn validate_clips(
             );
         }
         if !clip.start_sec.is_finite() || clip.start_sec < 0.0 {
-            push_error(findings, "CLIP_START_INVALID", "clip start_sec must be finite and >= 0", format!("clips[{index}].start_sec"), Some(&clip.id));
+            push_error(
+                findings,
+                "CLIP_START_INVALID",
+                "clip start_sec must be finite and >= 0",
+                format!("clips[{index}].start_sec"),
+                Some(&clip.id),
+            );
         }
         if !clip.length_sec.is_finite() || clip.length_sec <= 0.0 {
-            push_error(findings, "CLIP_LENGTH_INVALID", "clip length_sec must be finite and > 0", format!("clips[{index}].length_sec"), Some(&clip.id));
+            push_error(
+                findings,
+                "CLIP_LENGTH_INVALID",
+                "clip length_sec must be finite and > 0",
+                format!("clips[{index}].length_sec"),
+                Some(&clip.id),
+            );
         }
         if clip.start_sec + clip.length_sec > MAX_TIMELINE_SEC {
-            push_error(findings, "CLIP_BEYOND_MAX_TIME", "clip ends beyond the 24h timeline limit", format!("clips[{index}]"), Some(&clip.id));
+            push_error(
+                findings,
+                "CLIP_BEYOND_MAX_TIME",
+                "clip ends beyond the 24h timeline limit",
+                format!("clips[{index}]"),
+                Some(&clip.id),
+            );
         }
         if !clip.clip_playback_rate.is_finite()
             || clip.clip_playback_rate < 0.1
             || clip.clip_playback_rate > 10.0
         {
-            push_error(findings, "CLIP_PLAYBACK_RATE_RANGE", "clip playback rate is outside 0.1..10.0", format!("clips[{index}].clip_playback_rate"), Some(&clip.id));
+            push_error(
+                findings,
+                "CLIP_PLAYBACK_RATE_RANGE",
+                "clip playback rate is outside 0.1..10.0",
+                format!("clips[{index}].clip_playback_rate"),
+                Some(&clip.id),
+            );
         }
 
         if clip.takes.is_empty() {
             // Legacy clips without a take array are still legal: the flat fields
             // are the active take projection.
-            validate_take_projection(timeline, clip, index, None, options, findings, missing_media);
+            validate_take_projection(
+                timeline,
+                clip,
+                index,
+                None,
+                options,
+                findings,
+                missing_media,
+            );
         } else {
             let mut take_ids: HashSet<&str> = HashSet::new();
             for (take_index, take) in clip.takes.iter().enumerate() {
                 if take.id.trim().is_empty() {
-                    push_error(findings, "TAKE_ID_EMPTY", "take id is empty", format!("clips[{index}].takes[{take_index}].id"), Some(&clip.id));
+                    push_error(
+                        findings,
+                        "TAKE_ID_EMPTY",
+                        "take id is empty",
+                        format!("clips[{index}].takes[{take_index}].id"),
+                        Some(&clip.id),
+                    );
                 }
                 if !take_ids.insert(take.id.as_str()) {
-                    push_error(findings, "TAKE_ID_DUPLICATE", format!("duplicate take id '{}'", take.id), format!("clips[{index}].takes[{take_index}].id"), Some(&clip.id));
+                    push_error(
+                        findings,
+                        "TAKE_ID_DUPLICATE",
+                        format!("duplicate take id '{}'", take.id),
+                        format!("clips[{index}].takes[{take_index}].id"),
+                        Some(&clip.id),
+                    );
                 }
-                if !take.playback_rate.is_finite() || take.playback_rate < 0.1 || take.playback_rate > 10.0 {
-                    push_error(findings, "TAKE_PLAYBACK_RATE_RANGE", "take playback rate is outside 0.1..10.0", format!("clips[{index}].takes[{take_index}].playback_rate"), Some(&clip.id));
+                if !take.playback_rate.is_finite()
+                    || take.playback_rate < 0.1
+                    || take.playback_rate > 10.0
+                {
+                    push_error(
+                        findings,
+                        "TAKE_PLAYBACK_RATE_RANGE",
+                        "take playback rate is outside 0.1..10.0",
+                        format!("clips[{index}].takes[{take_index}].playback_rate"),
+                        Some(&clip.id),
+                    );
                 }
                 if !take.source_start_sec.is_finite() || take.source_start_sec < 0.0 {
-                    push_error(findings, "TAKE_SOURCE_WINDOW_INVALID", "take source_start_sec must be finite and >= 0", format!("clips[{index}].takes[{take_index}].source_start_sec"), Some(&clip.id));
+                    push_error(
+                        findings,
+                        "TAKE_SOURCE_WINDOW_INVALID",
+                        "take source_start_sec must be finite and >= 0",
+                        format!("clips[{index}].takes[{take_index}].source_start_sec"),
+                        Some(&clip.id),
+                    );
                 }
                 if !take.source_end_sec.is_finite() || take.source_end_sec < take.source_start_sec {
-                    push_error(findings, "TAKE_SOURCE_WINDOW_INVALID", "take source_end_sec must be finite and >= source_start_sec", format!("clips[{index}].takes[{take_index}].source_end_sec"), Some(&clip.id));
+                    push_error(
+                        findings,
+                        "TAKE_SOURCE_WINDOW_INVALID",
+                        "take source_end_sec must be finite and >= source_start_sec",
+                        format!("clips[{index}].takes[{take_index}].source_end_sec"),
+                        Some(&clip.id),
+                    );
                 }
             }
             match clip.active_take_id.as_deref() {
-                None => push_error(findings, "CLIP_ACTIVE_TAKE_MISSING", "clip has takes but no active_take_id", format!("clips[{index}].active_take_id"), Some(&clip.id)),
+                None => push_error(
+                    findings,
+                    "CLIP_ACTIVE_TAKE_MISSING",
+                    "clip has takes but no active_take_id",
+                    format!("clips[{index}].active_take_id"),
+                    Some(&clip.id),
+                ),
                 Some(active) if !clip.takes.iter().any(|t| t.id == active) => push_error(
                     findings,
                     "CLIP_ACTIVE_TAKE_MISSING",
@@ -304,7 +440,15 @@ fn validate_clips(
             // R2-07: every take's media window must be valid, not just the
             // active one — switching takes must not surface a hidden failure.
             for take in &clip.takes {
-                validate_take_media(timeline, clip, index, take, options, findings, missing_media);
+                validate_take_media(
+                    timeline,
+                    clip,
+                    index,
+                    take,
+                    options,
+                    findings,
+                    missing_media,
+                );
             }
         }
 
@@ -326,7 +470,13 @@ fn validate_take_projection(
 ) {
     if let Some(path) = clip.source_path.as_deref() {
         if path.trim().is_empty() {
-            push_warning(findings, "MEDIA_SOURCE_EMPTY", "clip source path is empty", format!("clips[{index}].source_path"), Some(&clip.id));
+            push_warning(
+                findings,
+                "MEDIA_SOURCE_EMPTY",
+                "clip source path is empty",
+                format!("clips[{index}].source_path"),
+                Some(&clip.id),
+            );
         } else if options.check_media {
             check_media_file(path, clip, index, None, options, findings, missing_media);
         }
@@ -347,21 +497,50 @@ fn validate_take_media(
         return;
     }
     let Some(path) = take.source_path.as_deref() else {
-        push_warning(findings, "MEDIA_SOURCE_EMPTY", "take has no source_path", format!("clips[{index}].takes[{}].source_path", take_index_of(clip, take)), Some(&clip.id));
+        push_warning(
+            findings,
+            "MEDIA_SOURCE_EMPTY",
+            "take has no source_path",
+            format!(
+                "clips[{index}].takes[{}].source_path",
+                take_index_of(clip, take)
+            ),
+            Some(&clip.id),
+        );
         return;
     };
     if path.trim().is_empty() {
-        push_warning(findings, "MEDIA_SOURCE_EMPTY", "take source_path is empty", format!("clips[{index}].takes[{}].source_path", take_index_of(clip, take)), Some(&clip.id));
+        push_warning(
+            findings,
+            "MEDIA_SOURCE_EMPTY",
+            "take source_path is empty",
+            format!(
+                "clips[{index}].takes[{}].source_path",
+                take_index_of(clip, take)
+            ),
+            Some(&clip.id),
+        );
         return;
     }
     if options.check_media {
-        check_media_file(path, clip, index, Some(take), options, findings, missing_media);
+        check_media_file(
+            path,
+            clip,
+            index,
+            Some(take),
+            options,
+            findings,
+            missing_media,
+        );
     }
     let _ = timeline;
 }
 
 fn take_index_of(clip: &crate::state::Clip, take: &crate::state::ClipTake) -> usize {
-    clip.takes.iter().position(|t| std::ptr::eq(t, take)).unwrap_or(0)
+    clip.takes
+        .iter()
+        .position(|t| std::ptr::eq(t, take))
+        .unwrap_or(0)
 }
 
 fn check_media_file(
@@ -374,17 +553,32 @@ fn check_media_file(
     missing_media: &mut usize,
 ) {
     let where_path = match take {
-        Some(t) => format!("clips[{index}].takes[{}].source_path", take_index_of(clip, t)),
+        Some(t) => format!(
+            "clips[{index}].takes[{}].source_path",
+            take_index_of(clip, t)
+        ),
         None => format!("clips[{index}].source_path"),
     };
     let file = std::path::Path::new(path);
     if !file.exists() {
         *missing_media += 1;
-        push_error(findings, "MEDIA_MISSING", format!("audio file not found: {path}"), where_path.clone(), Some(&clip.id));
+        push_error(
+            findings,
+            "MEDIA_MISSING",
+            format!("audio file not found: {path}"),
+            where_path.clone(),
+            Some(&clip.id),
+        );
         return;
     }
     let Some(info) = crate::audio_utils::try_read_audio_header_only(file) else {
-        push_error(findings, "MEDIA_UNREADABLE", format!("cannot read audio header: {path}"), where_path.clone(), Some(&clip.id));
+        push_error(
+            findings,
+            "MEDIA_UNREADABLE",
+            format!("cannot read audio header: {path}"),
+            where_path.clone(),
+            Some(&clip.id),
+        );
         return;
     };
     if let Some(take) = take {
@@ -392,7 +586,10 @@ fn check_media_file(
             push_error(
                 findings,
                 "MEDIA_WINDOW_OUT_OF_RANGE",
-                format!("source window end {} exceeds media duration {}", take.source_end_sec, info.duration_sec),
+                format!(
+                    "source window end {} exceeds media duration {}",
+                    take.source_end_sec, info.duration_sec
+                ),
                 where_path.clone(),
                 Some(&clip.id),
             );
@@ -488,44 +685,98 @@ fn validate_curves(timeline: &TimelineState, findings: &mut Vec<ValidationFindin
 
 fn validate_tempo_map(timeline: &TimelineState, findings: &mut Vec<ValidationFinding>) {
     if !timeline.bpm.is_finite() || timeline.bpm <= 0.0 {
-        push_error(findings, "BPM_INVALID", "timeline bpm must be finite and > 0", "bpm", None);
+        push_error(
+            findings,
+            "BPM_INVALID",
+            "timeline bpm must be finite and > 0",
+            "bpm",
+            None,
+        );
     }
     let Some(points) = timeline.tempo_map.as_ref() else {
         return;
     };
     if points.is_empty() {
-        push_warning(findings, "TEMPO_MAP_EMPTY", "tempo_map is present but empty", "tempo_map", None);
+        push_warning(
+            findings,
+            "TEMPO_MAP_EMPTY",
+            "tempo_map is present but empty",
+            "tempo_map",
+            None,
+        );
         return;
     }
     if (points[0].position_sec).abs() > 1e-6 {
-        push_error(findings, "TEMPO_MAP_FIRST_NOT_ZERO", "tempo map must start at 0 seconds", "tempo_map[0].position_sec", None);
+        push_error(
+            findings,
+            "TEMPO_MAP_FIRST_NOT_ZERO",
+            "tempo map must start at 0 seconds",
+            "tempo_map[0].position_sec",
+            None,
+        );
     }
     let mut previous = f64::NEG_INFINITY;
     for (index, point) in points.iter().enumerate() {
         if !point.position_sec.is_finite() || point.position_sec < 0.0 {
-            push_error(findings, "TEMPO_MAP_POSITION_INVALID", "tempo point position must be finite and >= 0", format!("tempo_map[{index}].position_sec"), None);
+            push_error(
+                findings,
+                "TEMPO_MAP_POSITION_INVALID",
+                "tempo point position must be finite and >= 0",
+                format!("tempo_map[{index}].position_sec"),
+                None,
+            );
         }
         if point.position_sec <= previous {
-            push_error(findings, "TEMPO_MAP_NOT_SORTED", "tempo map positions must be strictly increasing", format!("tempo_map[{index}].position_sec"), None);
+            push_error(
+                findings,
+                "TEMPO_MAP_NOT_SORTED",
+                "tempo map positions must be strictly increasing",
+                format!("tempo_map[{index}].position_sec"),
+                None,
+            );
         }
         previous = point.position_sec;
         if !point.bpm.is_finite() || point.bpm < 10.0 || point.bpm > 960.0 {
-            push_error(findings, "TEMPO_MAP_BPM_RANGE", "tempo point bpm must be within 10..960", format!("tempo_map[{index}].bpm"), None);
+            push_error(
+                findings,
+                "TEMPO_MAP_BPM_RANGE",
+                "tempo point bpm must be within 10..960",
+                format!("tempo_map[{index}].bpm"),
+                None,
+            );
         }
         if let Some(n) = point.numerator {
             if !(1..=32).contains(&n) {
-                push_error(findings, "TEMPO_MAP_TIME_SIGNATURE_INVALID", "numerator must be within 1..32", format!("tempo_map[{index}].numerator"), None);
+                push_error(
+                    findings,
+                    "TEMPO_MAP_TIME_SIGNATURE_INVALID",
+                    "numerator must be within 1..32",
+                    format!("tempo_map[{index}].numerator"),
+                    None,
+                );
             }
         }
         if let Some(d) = point.denominator {
             if !matches!(d, 1 | 2 | 4 | 8 | 16 | 32) {
-                push_error(findings, "TEMPO_MAP_TIME_SIGNATURE_INVALID", "denominator must be a power of two in 1..32", format!("tempo_map[{index}].denominator"), None);
+                push_error(
+                    findings,
+                    "TEMPO_MAP_TIME_SIGNATURE_INVALID",
+                    "denominator must be a power of two in 1..32",
+                    format!("tempo_map[{index}].denominator"),
+                    None,
+                );
             }
         }
         if let Some(scale) = &point.scale {
             if let Some(notes) = &scale.notes {
                 if notes.iter().any(|n| *n >= 12) {
-                    push_error(findings, "SCALE_NOTE_INVALID", "scale notes must be in 0..11", format!("tempo_map[{index}].scale.notes"), None);
+                    push_error(
+                        findings,
+                        "SCALE_NOTE_INVALID",
+                        "scale notes must be in 0..11",
+                        format!("tempo_map[{index}].scale.notes"),
+                        None,
+                    );
                 }
             }
         }
@@ -534,20 +785,35 @@ fn validate_tempo_map(timeline: &TimelineState, findings: &mut Vec<ValidationFin
 
 fn validate_project(timeline: &TimelineState, findings: &mut Vec<ValidationFinding>) {
     if !timeline.project_sec.is_finite() || timeline.project_sec < 0.0 {
-        push_error(findings, "PROJECT_LENGTH_INVALID", "project_sec must be finite and >= 0", "project_sec", None);
+        push_error(
+            findings,
+            "PROJECT_LENGTH_INVALID",
+            "project_sec must be finite and >= 0",
+            "project_sec",
+            None,
+        );
     }
     let end = latest_clip_end_sec(timeline);
     if timeline.project_sec + 1e-6 < end {
         push_warning(
             findings,
             "PROJECT_LENGTH_SHORTER_THAN_CLIPS",
-            format!("project_sec {} is shorter than the last clip end {end}", timeline.project_sec),
+            format!(
+                "project_sec {} is shorter than the last clip end {end}",
+                timeline.project_sec
+            ),
             "project_sec",
             None,
         );
     }
     if timeline.project_sec > MAX_TIMELINE_SEC {
-        push_error(findings, "PROJECT_LENGTH_TOO_LONG", "project_sec exceeds the 24h limit", "project_sec", None);
+        push_error(
+            findings,
+            "PROJECT_LENGTH_TOO_LONG",
+            "project_sec exceeds the 24h limit",
+            "project_sec",
+            None,
+        );
     }
 }
 
@@ -558,14 +824,36 @@ fn validate_midi_take(
     findings: &mut Vec<ValidationFinding>,
 ) {
     if !take.length_sec.is_finite() || take.length_sec < 0.0 {
-        push_error(findings, "MIDI_TAKE_LENGTH_INVALID", "MIDI take length must be finite and >= 0", format!("clips[{clip_index}].midi_take.length_sec"), Some(&clip.id));
+        push_error(
+            findings,
+            "MIDI_TAKE_LENGTH_INVALID",
+            "MIDI take length must be finite and >= 0",
+            format!("clips[{clip_index}].midi_take.length_sec"),
+            Some(&clip.id),
+        );
     }
     for (note_index, note) in take.notes.iter().enumerate() {
-        if !note.start_sec.is_finite() || !note.end_sec.is_finite() || note.start_sec < 0.0 || note.end_sec < note.start_sec {
-            push_error(findings, "MIDI_NOTE_TIME_INVALID", "MIDI note time range is invalid", format!("clips[{clip_index}].midi_take.notes[{note_index}]"), Some(&clip.id));
+        if !note.start_sec.is_finite()
+            || !note.end_sec.is_finite()
+            || note.start_sec < 0.0
+            || note.end_sec < note.start_sec
+        {
+            push_error(
+                findings,
+                "MIDI_NOTE_TIME_INVALID",
+                "MIDI note time range is invalid",
+                format!("clips[{clip_index}].midi_take.notes[{note_index}]"),
+                Some(&clip.id),
+            );
         }
         if note.end_sec > take.length_sec + 1e-6 {
-            push_warning(findings, "MIDI_NOTE_BEYOND_LENGTH", "MIDI note ends beyond the take length", format!("clips[{clip_index}].midi_take.notes[{note_index}]"), Some(&clip.id));
+            push_warning(
+                findings,
+                "MIDI_NOTE_BEYOND_LENGTH",
+                "MIDI note ends beyond the take length",
+                format!("clips[{clip_index}].midi_take.notes[{note_index}]"),
+                Some(&clip.id),
+            );
         }
     }
 }

@@ -761,11 +761,7 @@ impl TimelineState {
     /// User edits (`pitch_edit` / `tension_edit`) may outlive the current
     /// project window; analysis baselines (`*_orig`) are then padded to the
     /// same storage window instead of forcing the user data to shrink.
-    pub fn curve_window_frames_for_root(
-        &self,
-        root_track_id: &str,
-        frame_period_ms: f64,
-    ) -> usize {
+    pub fn curve_window_frames_for_root(&self, root_track_id: &str, frame_period_ms: f64) -> usize {
         let target = self.target_param_frames(frame_period_ms);
         self.params_by_root_track
             .get(root_track_id)
@@ -781,7 +777,12 @@ impl TimelineState {
     /// Called at the session-load boundary and before validation copies.
     pub fn normalize_curve_storage_windows(&mut self) {
         let fp = self.frame_period_ms();
-        for root in self.params_by_root_track.keys().cloned().collect::<Vec<_>>() {
+        for root in self
+            .params_by_root_track
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+        {
             let target = self.curve_window_frames_for_root(&root, fp);
             if let Some(entry) = self.params_by_root_track.get_mut(&root) {
                 normalize_curve_pair(&mut entry.pitch_orig, &mut entry.pitch_edit, target);
@@ -1204,7 +1205,11 @@ mod tests {
         timeline.ensure_params_for_root("track_main");
         let entry = &timeline.params_by_root_track["track_main"];
         assert_eq!(entry.pitch_edit.len(), 20);
-        assert_eq!(entry.pitch_orig.len(), 20, "analysis baseline pads to the user window");
+        assert_eq!(
+            entry.pitch_orig.len(),
+            20,
+            "analysis baseline pads to the user window"
+        );
         assert_eq!(&entry.pitch_orig[..12], &[1.0; 12]);
         assert!(entry.pitch_orig[12..].iter().all(|value| *value == 0.0));
         assert_eq!(entry.tension_edit.len(), 20);
@@ -1220,7 +1225,12 @@ mod tests {
 
         // A raw legacy mismatch is a normalizable diagnostic, never an error.
         let mut legacy = timeline.clone();
-        legacy.params_by_root_track.get_mut("track_main").unwrap().pitch_orig.truncate(12);
+        legacy
+            .params_by_root_track
+            .get_mut("track_main")
+            .unwrap()
+            .pitch_orig
+            .truncate(12);
         let report = crate::validation::validate_timeline(&legacy);
         assert_eq!(report.summary.errors, 0);
         assert!(report.findings.iter().any(|finding| {

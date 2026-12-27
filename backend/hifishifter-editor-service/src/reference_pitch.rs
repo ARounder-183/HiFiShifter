@@ -76,7 +76,9 @@ fn median(values: &mut [f32]) -> Option<f32> {
 }
 
 fn voiced(orig: &[f32], index: usize) -> bool {
-    orig.get(index).copied().is_some_and(|value| value.is_finite() && value > 0.0)
+    orig.get(index)
+        .copied()
+        .is_some_and(|value| value.is_finite() && value > 0.0)
 }
 
 fn voiced_frame(orig: &[f32], edit: &[f32], index: usize) -> bool {
@@ -146,11 +148,8 @@ fn compute(value: &FrameInput<'_>, mode: ReferencePitchMatchMode) -> ComputedPla
     match mode {
         ReferencePitchMatchMode::Contour => {
             for &index in &comparable {
-                proposals[index] = Some(effective(
-                    value.reference_edit,
-                    value.reference_orig,
-                    index,
-                ));
+                proposals[index] =
+                    Some(effective(value.reference_edit, value.reference_orig, index));
             }
         }
         ReferencePitchMatchMode::Center => {
@@ -280,9 +279,8 @@ fn build_plan(
     for &index in &computed.comparable {
         let reference = effective(input.reference_edit, input.reference_orig, index);
         let before = (effective(input.target_edit, input.target_orig, index) - reference) * 100.0;
-        let after_value = computed.proposals[index].unwrap_or_else(|| {
-            effective(input.target_edit, input.target_orig, index)
-        });
+        let after_value = computed.proposals[index]
+            .unwrap_or_else(|| effective(input.target_edit, input.target_orig, index));
         let after = (after_value - reference) * 100.0;
         before_abs.push(before);
         after_abs.push(after);
@@ -309,9 +307,8 @@ fn build_plan(
         let end = index;
         let mut values = Vec::with_capacity(end - start);
         for position in start..end {
-            let proposal = computed.proposals[position].unwrap_or_else(|| {
-                effective(input.target_edit, input.target_orig, position)
-            });
+            let proposal = computed.proposals[position]
+                .unwrap_or_else(|| effective(input.target_edit, input.target_orig, position));
             values.push(proposal);
         }
         let min_value = values.iter().copied().fold(f32::INFINITY, f32::min);
@@ -361,15 +358,21 @@ fn build_plan(
     let reference_voiced = computed.reference_voiced;
     let comparable_frames = computed.comparable.len();
     let unchanged_frames = frame_count.saturating_sub(changed);
-    let center_shift = computed.center_runs.iter().map(|run| json!({
-        "start_frame": start_frame + run.start as u32,
-        "end_frame": start_frame + run.end as u32,
-        "frame_count": run.end - run.start,
-        "compared_frames": run.compared_frames,
-        "target_median_midi": run.target_median_midi,
-        "reference_median_midi": run.reference_median_midi,
-        "shift_cents": run.shift_cents
-    })).collect::<Vec<_>>();
+    let center_shift = computed
+        .center_runs
+        .iter()
+        .map(|run| {
+            json!({
+                "start_frame": start_frame + run.start as u32,
+                "end_frame": start_frame + run.end as u32,
+                "frame_count": run.end - run.start,
+                "compared_frames": run.compared_frames,
+                "target_median_midi": run.target_median_midi,
+                "reference_median_midi": run.reference_median_midi,
+                "shift_cents": run.shift_cents
+            })
+        })
+        .collect::<Vec<_>>();
 
     let aligned_start_sec = start_frame as f64 * frame_period_ms / 1000.0;
     let aligned_end_sec = (start_frame as f64 + frame_count as f64) * frame_period_ms / 1000.0;
@@ -622,8 +625,14 @@ pub fn execute(
         reference_orig: &reference_payload.orig[..frame_count],
         reference_edit: &reference_payload.edit[..frame_count],
     };
-    let (value, _operations, stored) =
-        build_plan(&request, &revision, frame_period_ms, start_frame, frame_count, &input)?;
+    let (value, _operations, stored) = build_plan(
+        &request,
+        &revision,
+        frame_period_ms,
+        start_frame,
+        frame_count,
+        &input,
+    )?;
 
     {
         let session = host.session();
@@ -684,10 +693,7 @@ pub fn timeline_for_plan_if_present(
 mod tests {
     use super::*;
 
-    fn input<'a>(
-        target: &'a [f32],
-        reference: &'a [f32],
-    ) -> FrameInput<'a> {
+    fn input<'a>(target: &'a [f32], reference: &'a [f32]) -> FrameInput<'a> {
         FrameInput {
             target_orig: target,
             target_edit: target,
@@ -700,7 +706,10 @@ mod tests {
     fn contour_copies_only_where_both_sides_are_voiced() {
         let target = [60.0, 60.0, 60.0, 0.0, 60.0];
         let reference = [62.0, 62.0, 62.0, 62.0, 0.0];
-        let computed = compute(&input(&target, &reference), ReferencePitchMatchMode::Contour);
+        let computed = compute(
+            &input(&target, &reference),
+            ReferencePitchMatchMode::Contour,
+        );
         assert_eq!(computed.comparable, vec![0, 1, 2]);
         assert_eq!(computed.proposals[0], Some(62.0));
         assert_eq!(computed.proposals[3], None);
@@ -750,8 +759,10 @@ mod tests {
                 .map(|index| if index < 50 { 62.0 } else { 0.0 })
                 .collect();
             reference_params.pitch_edit = reference_params.pitch_orig.clone();
-            tl.params_by_root_track.insert(target.clone(), target_params);
-            tl.params_by_root_track.insert(reference.clone(), reference_params);
+            tl.params_by_root_track
+                .insert(target.clone(), target_params);
+            tl.params_by_root_track
+                .insert(reference.clone(), reference_params);
             (target, reference)
         };
         let request: PlanReferencePitchRequest = serde_json::from_value(json!({
@@ -787,22 +798,23 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
-        state.control().set_permissions(crate::control::McpPermissions {
-            file_roots: vec![root],
-            ..Default::default()
-        });
-        let compare: hifishifter_mcp::ComparePreviewRequest =
-            serde_json::from_value(json!({
-                "start_sec": 0.0,
-                "end_sec": 0.2,
-                "sample_rate": 8000,
-                "groups": [
-                    { "group_id": "reference", "track_ids": [reference] },
-                    { "group_id": "candidate", "plan_id": plan_id, "track_ids": [target] }
-                ],
-                "workspace": { "directory": dir.path().to_string_lossy() }
-            }))
-            .unwrap();
+        state
+            .control()
+            .set_permissions(crate::control::McpPermissions {
+                file_roots: vec![root],
+                ..Default::default()
+            });
+        let compare: hifishifter_mcp::ComparePreviewRequest = serde_json::from_value(json!({
+            "start_sec": 0.0,
+            "end_sec": 0.2,
+            "sample_rate": 8000,
+            "groups": [
+                { "group_id": "reference", "track_ids": [reference] },
+                { "group_id": "candidate", "plan_id": plan_id, "track_ids": [target] }
+            ],
+            "workspace": { "directory": dir.path().to_string_lossy() }
+        }))
+        .unwrap();
         let compared = crate::voicebank::execute_compare_preview(&state, compare, None).unwrap();
         assert_eq!(compared["ok"], true);
         let versions = compared["audition_packet"]["versions"].as_array().unwrap();

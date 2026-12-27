@@ -21,7 +21,11 @@ pub struct Warning {
 
 impl Warning {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { code: code.into(), message: message.into(), path: None }
+        Self {
+            code: code.into(),
+            message: message.into(),
+            path: None,
+        }
     }
 
     pub fn with_path(mut self, path: impl Into<String>) -> Self {
@@ -40,7 +44,10 @@ pub struct ProjectBrief {
 
 impl ProjectBrief {
     pub fn new(path: Option<String>, revision: impl Into<String>) -> Self {
-        Self { path, revision: revision.into() }
+        Self {
+            path,
+            revision: revision.into(),
+        }
     }
 }
 
@@ -140,13 +147,7 @@ pub fn success_with_warnings(
 }
 
 /// Build a failure envelope value. `details` is always an object.
-pub fn failure(
-    command: &str,
-    code: &str,
-    message: &str,
-    details: Value,
-    elapsed_ms: u64,
-) -> Value {
+pub fn failure(command: &str, code: &str, message: &str, details: Value, elapsed_ms: u64) -> Value {
     let details = object_or_empty(details);
     let hint = hint_from_details_and_code(&details, code);
     FailureEnvelope {
@@ -234,29 +235,83 @@ pub fn hint_for_current_locale(code: &str) -> Option<String> {
 /// more specific `next_action`, which always wins.
 pub fn hint_for(code: &str) -> Option<String> {
     Some(match code {
-        "REVISION_CONFLICT" => {
-            crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.revision_conflict")
+        "REVISION_CONFLICT" => crate::cli_i18n::t(
+            crate::cli_i18n::active_locale(),
+            "cli.error.revision_conflict",
+        ),
+        "IDEMPOTENCY_CONFLICT" => crate::cli_i18n::t(
+            crate::cli_i18n::active_locale(),
+            "cli.error.idempotency_conflict",
+        ),
+        "INVALID_ARGUMENT" => crate::cli_i18n::t(
+            crate::cli_i18n::active_locale(),
+            "cli.error.invalid_argument",
+        ),
+        "MCP_OVERWRITE_DENIED" => crate::cli_i18n::t(
+            crate::cli_i18n::active_locale(),
+            "cli.error.overwrite_denied",
+        ),
+        "OUTPUT_EXISTS" => {
+            crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.output_exists")
         }
-        "IDEMPOTENCY_CONFLICT" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.idempotency_conflict"),
-        "INVALID_ARGUMENT" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.invalid_argument"),
-        "MCP_OVERWRITE_DENIED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.overwrite_denied"),
-        "OUTPUT_EXISTS" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.output_exists"),
-        "MCP_PATH_NOT_ALLOWED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.path_not_allowed"),
-        "MCP_READ_ONLY" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.read_only"),
-        "ANALYSIS_PENDING" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.analysis_pending"),
-        "PITCH_UNAVAILABLE" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.pitch_unavailable"),
-        "PREFLIGHT_BLOCKED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.preflight_blocked"),
-        "PREFLIGHT_INCOMPLETE" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.preflight_incomplete"),
-        "MODEL_UNAVAILABLE" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.model_unavailable"),
-        "MCP_CANCELLED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.cancelled"),
-        "VALIDATION_FAILED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.validation_failed"),
-        "CLIPPING_UNVERIFIED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.clipping_unverified"),
-        "PROJECT_DIRTY" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.project_dirty"),
-        "PROJECT_VERSION_TOO_NEW" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.project_version_too_new"),
-        "MEDIA_MISSING" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.media_missing"),
-        "MCP_RESOURCE_LIMIT" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.resource_limit"),
-        "MCP_HOST_CAPABILITY_UNAVAILABLE" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.host_capability_unavailable"),
-        "EDITOR_TASK_FAILED" | "INTERNAL_ERROR" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.internal"),
+        "MCP_PATH_NOT_ALLOWED" => crate::cli_i18n::t(
+            crate::cli_i18n::active_locale(),
+            "cli.error.path_not_allowed",
+        ),
+        "MCP_READ_ONLY" => {
+            crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.read_only")
+        }
+        "ANALYSIS_PENDING" => crate::cli_i18n::t(
+            crate::cli_i18n::active_locale(),
+            "cli.error.analysis_pending",
+        ),
+        "PITCH_UNAVAILABLE" => crate::cli_i18n::t(
+            crate::cli_i18n::active_locale(),
+            "cli.error.pitch_unavailable",
+        ),
+        "PREFLIGHT_BLOCKED" => crate::cli_i18n::t(
+            crate::cli_i18n::active_locale(),
+            "cli.error.preflight_blocked",
+        ),
+        "PREFLIGHT_INCOMPLETE" => crate::cli_i18n::t(
+            crate::cli_i18n::active_locale(),
+            "cli.error.preflight_incomplete",
+        ),
+        "MODEL_UNAVAILABLE" => crate::cli_i18n::t(
+            crate::cli_i18n::active_locale(),
+            "cli.error.model_unavailable",
+        ),
+        "MCP_CANCELLED" => {
+            crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.cancelled")
+        }
+        "VALIDATION_FAILED" => crate::cli_i18n::t(
+            crate::cli_i18n::active_locale(),
+            "cli.error.validation_failed",
+        ),
+        "CLIPPING_UNVERIFIED" => crate::cli_i18n::t(
+            crate::cli_i18n::active_locale(),
+            "cli.error.clipping_unverified",
+        ),
+        "PROJECT_DIRTY" => {
+            crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.project_dirty")
+        }
+        "PROJECT_VERSION_TOO_NEW" => crate::cli_i18n::t(
+            crate::cli_i18n::active_locale(),
+            "cli.error.project_version_too_new",
+        ),
+        "MEDIA_MISSING" => {
+            crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.media_missing")
+        }
+        "MCP_RESOURCE_LIMIT" => {
+            crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.resource_limit")
+        }
+        "MCP_HOST_CAPABILITY_UNAVAILABLE" => crate::cli_i18n::t(
+            crate::cli_i18n::active_locale(),
+            "cli.error.host_capability_unavailable",
+        ),
+        "EDITOR_TASK_FAILED" | "INTERNAL_ERROR" => {
+            crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.internal")
+        }
         _ => return None,
     })
 }
@@ -366,7 +421,10 @@ mod tests {
     fn success_envelope_carries_project_when_available() {
         let value = success(
             "query",
-            Some(ProjectBrief::new(Some("a.hshp".into()), "hifs1:0000000000000000")),
+            Some(ProjectBrief::new(
+                Some("a.hshp".into()),
+                "hifs1:0000000000000000",
+            )),
             json!({}),
             1,
         );
@@ -416,15 +474,23 @@ mod tests {
                 crate::cli_i18n::has_translation(locale, "cli.error.pitch_unavailable"),
                 "{locale:?} lacks cli.error.pitch_unavailable"
             );
-            assert!(!crate::cli_i18n::t(locale, "cli.error.pitch_unavailable").trim().is_empty());
+            assert!(!crate::cli_i18n::t(locale, "cli.error.pitch_unavailable")
+                .trim()
+                .is_empty());
         }
     }
 
     #[test]
     fn preflight_error_hints_exist_in_every_locale() {
         for locale in crate::cli_i18n::Locale::ALL {
-            for key in ["cli.error.preflight_blocked", "cli.error.preflight_incomplete"] {
-                assert!(crate::cli_i18n::has_translation(locale, key), "{locale:?} lacks {key}");
+            for key in [
+                "cli.error.preflight_blocked",
+                "cli.error.preflight_incomplete",
+            ] {
+                assert!(
+                    crate::cli_i18n::has_translation(locale, key),
+                    "{locale:?} lacks {key}"
+                );
                 assert!(!crate::cli_i18n::t(locale, key).trim().is_empty());
             }
         }

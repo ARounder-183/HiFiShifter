@@ -42,7 +42,10 @@ fn bundle_model_candidates() -> Vec<PathBuf> {
             candidates.push(dir.join("..").join("Resources").join("models"));
             // Linux deb/rpm/AppImage: /usr/bin/hifs -> /usr/lib/HiFiShifter/models.
             candidates.push(
-                dir.join("..").join("lib").join("HiFiShifter").join("models"),
+                dir.join("..")
+                    .join("lib")
+                    .join("HiFiShifter")
+                    .join("models"),
             );
         }
     }
@@ -114,7 +117,8 @@ fn resolve(config: &HeadlessConfig) -> ModelResolution {
     ModelResolution {
         ok: false,
         error: Some(last_error.unwrap_or_else(|| {
-            "model directory not found (looked next to the executable and in the shared store)".to_string()
+            "model directory not found (looked next to the executable and in the shared store)"
+                .to_string()
         })),
         ..Default::default()
     }

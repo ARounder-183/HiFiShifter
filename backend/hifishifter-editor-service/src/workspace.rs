@@ -30,10 +30,7 @@ pub fn path_string(path: &Path) -> String {
 }
 
 /// Session workspace directory, or the App-private per-user fallback.
-pub fn effective_root(
-    _control: &McpControl,
-    session: &McpSession,
-) -> Result<PathBuf, Failure> {
+pub fn effective_root(_control: &McpControl, session: &McpSession) -> Result<PathBuf, Failure> {
     match configured(session) {
         Some(path) => Ok(path),
         None => path_safety::ensure_private_root(),
@@ -99,7 +96,8 @@ pub fn execute(
     }
     if let Some(raw) = &request.path {
         let canonical = path_safety::ensure_allowed_directory(control, raw, "workspace")?;
-        *session.workspace.lock().unwrap_or_else(|e| e.into_inner()) = Some(canonical.io().to_path_buf());
+        *session.workspace.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(canonical.io().to_path_buf());
     } else if request.clear == Some(true) {
         *session.workspace.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -214,7 +212,11 @@ pub fn prepare_job(
                 .as_ref()
                 .filter(|id| !id.trim().is_empty())
                 .cloned();
-            (canonical.io().to_path_buf(), request_id, workspace.reel.unwrap_or(false))
+            (
+                canonical.io().to_path_buf(),
+                request_id,
+                workspace.reel.unwrap_or(false),
+            )
         }
         None => {
             let dir = preview_dir(control, session)?;

@@ -296,7 +296,8 @@ fn apply_load_migrations(mut pf: ProjectFile) -> (ProjectFile, LoadMigrationRepo
     }
     let aliases_before = legacy_curve_alias_count(&pf.timeline);
     pf.timeline.migrate_legacy_common_param_curves();
-    report.removed_legacy_curve_aliases = aliases_before.saturating_sub(legacy_curve_alias_count(&pf.timeline));
+    report.removed_legacy_curve_aliases =
+        aliases_before.saturating_sub(legacy_curve_alias_count(&pf.timeline));
     // 旧 dense 格式（pitch_edit 是 pitch_orig 的整条副本）只在这里归零一次；
     // 读路径 `ensure_params_for_root` 不再按值归一化（那会把 VocalShifter 导入
     // 的合法目标线清零）。
@@ -307,7 +308,8 @@ fn apply_load_migrations(mut pf: ProjectFile) -> (ProjectFile, LoadMigrationRepo
             "[migrate] cleared {cleared_dense} legacy dense pitch_edit curve(s) to the 0 sentinel"
         );
     }
-    report.enabled_legacy_breath_separation_tracks = pf.timeline.migrate_legacy_breath_separation(pf.version);
+    report.enabled_legacy_breath_separation_tracks =
+        pf.timeline.migrate_legacy_breath_separation(pf.version);
     pf.timeline.restore_derived_clip_fields();
     /*
      * 一次性修复**已经落盘**的、没有合法解释的源窗口与循环周期。
@@ -874,7 +876,8 @@ pub fn finalize_timeline_for_session_with_receipt(
     project_file_version: u32,
 ) -> (crate::state::TimelineState, Vec<String>, serde_json::Value) {
     let before = timeline.clone();
-    let (after, missing) = finalize_timeline_for_session(timeline, project_path, project_file_version);
+    let (after, missing) =
+        finalize_timeline_for_session(timeline, project_path, project_file_version);
     let receipt = timeline_normalization_receipt(&before, &after);
     (after, missing, receipt)
 }

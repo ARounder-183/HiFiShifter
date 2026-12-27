@@ -37,7 +37,11 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// Load a project file from bytes using the App's pure open steps.
 ///
 /// Refuses project files newer than this build unless `force` is true.
-pub fn load_project_bytes(bytes: &[u8], path: &Path, force: bool) -> Result<LoadedProject, Failure> {
+pub fn load_project_bytes(
+    bytes: &[u8],
+    path: &Path,
+    force: bool,
+) -> Result<LoadedProject, Failure> {
     let version = read_project_file_version(bytes).unwrap_or(0);
     if version > CURRENT_PROJECT_FILE_VERSION && !force {
         return Err(Failure::new(
@@ -52,9 +56,8 @@ pub fn load_project_bytes(bytes: &[u8], path: &Path, force: bool) -> Result<Load
             "next_action": "Ask the user to confirm opening a newer project version, then retry with force=true."
         })));
     }
-    let pf = load_project_file(bytes).map_err(|error| {
-        Failure::new(McpErrorCode::ProjectInvalid.as_str(), error)
-    })?;
+    let pf = load_project_file(bytes)
+        .map_err(|error| Failure::new(McpErrorCode::ProjectInvalid.as_str(), error))?;
     let (timeline, missing_files) = finalize_timeline_for_session(pf.timeline, path, pf.version);
     Ok(LoadedProject {
         timeline,
@@ -65,7 +68,10 @@ pub fn load_project_bytes(bytes: &[u8], path: &Path, force: bool) -> Result<Load
 }
 
 /// Execute `hfs_validate`.
-pub fn execute_validate(host: &dyn EditorHost, request: &ValidateRequest) -> Result<Value, Failure> {
+pub fn execute_validate(
+    host: &dyn EditorHost,
+    request: &ValidateRequest,
+) -> Result<Value, Failure> {
     let options = ValidationOptions {
         strict: request.strict.unwrap_or(false),
         check_media: request.check_media.unwrap_or(false),
@@ -73,12 +79,8 @@ pub fn execute_validate(host: &dyn EditorHost, request: &ValidateRequest) -> Res
     };
     let (timeline, path_value, sha256, missing_files) = match &request.path {
         Some(raw) => {
-            let path = crate::path_safety::ensure_allowed_read(
-                host,
-                host.control(),
-                raw,
-                "project path",
-            )?;
+            let path =
+                crate::path_safety::ensure_allowed_read(host, host.control(), raw, "project path")?;
             let bytes = std::fs::read(path.io()).map_err(|error| {
                 Failure::new(
                     McpErrorCode::IoError.as_str(),

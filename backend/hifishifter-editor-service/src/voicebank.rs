@@ -271,7 +271,12 @@ pub fn execute_open(
     let control = host.control();
     let manifest_path =
         path_safety::ensure_allowed_read(state, control, &request.manifest_path, "manifest_path")?;
-    if manifest_path.io().file_name().and_then(|name| name.to_str()) != Some("voicebank.json") {
+    if manifest_path
+        .io()
+        .file_name()
+        .and_then(|name| name.to_str())
+        != Some("voicebank.json")
+    {
         return Err(Failure::new(
             McpErrorCode::InvalidArgument.as_str(),
             "manifest_path must point to a voicebank.json file",
@@ -301,10 +306,7 @@ pub fn execute_open(
     })?;
     if let Some(object) = value.as_object_mut() {
         object.insert("ok".into(), json!(true));
-        object.insert(
-            "manifest_path".into(),
-            json!(manifest_path.display()),
-        );
+        object.insert("manifest_path".into(), json!(manifest_path.display()));
         object.insert("validate_only".into(), json!(validate_only));
         object.insert("issues".into(), json!([]));
     }
@@ -1427,11 +1429,7 @@ pub fn apply_bindings(
 }
 
 /// Persist applied unit → part → clip/take bindings after a successful commit.
-pub fn record_applied(
-    host: &dyn EditorHost,
-    bindings: &[PlanApplyBinding],
-    units: &[Value],
-) {
+pub fn record_applied(host: &dyn EditorHost, bindings: &[PlanApplyBinding], units: &[Value]) {
     if bindings.is_empty() {
         return;
     }

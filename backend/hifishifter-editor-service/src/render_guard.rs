@@ -13,8 +13,7 @@ pub fn require_render_ready(
     timeline: &TimelineState,
     window: Option<(f64, f64)>,
 ) -> Result<(), Failure> {
-    let readiness =
-        hifishifter_kernel::clip_render::render_readiness(timeline, None, None, window);
+    let readiness = hifishifter_kernel::clip_render::render_readiness(timeline, None, None, window);
     if readiness.ready {
         return Ok(());
     }

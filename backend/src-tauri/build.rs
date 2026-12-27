@@ -161,10 +161,7 @@ fn stage_ort_linux_so() {
         };
         let dst = staging_dir.join(&name);
         if std::fs::read(&dst).ok().as_deref() == Some(src_bytes.as_slice()) {
-            println!(
-                "[ort] {} unchanged, skipping write",
-                dst.display()
-            );
+            println!("[ort] {} unchanged, skipping write", dst.display());
             continue;
         }
 
@@ -188,11 +185,7 @@ fn stage_ort_linux_so() {
             let _ = std::fs::remove_file(&temp_dst);
             continue;
         }
-        println!(
-            "[ort] staged {} to {}",
-            path.display(),
-            dst.display()
-        );
+        println!("[ort] staged {} to {}", path.display(), dst.display());
         staged += 1;
     }
 
@@ -410,9 +403,7 @@ fn build_frontend() {
     // Set HIFISHIFTER_SKIP_FRONTEND_BUILD=1 to skip building frontend here.
     let skip_frontend = std::env::var("HIFISHIFTER_SKIP_FRONTEND_BUILD").unwrap_or_default();
     if skip_frontend == "1" {
-        println!(
-            "[Frontend] HIFISHIFTER_SKIP_FRONTEND_BUILD=1 -> skipping frontend build"
-        );
+        println!("[Frontend] HIFISHIFTER_SKIP_FRONTEND_BUILD=1 -> skipping frontend build");
         return;
     }
 
@@ -603,10 +594,7 @@ fn stage_ort_macos_dylibs() {
         let src_bytes = std::fs::read(&path).unwrap_or_default();
         let dst_bytes = std::fs::read(&dst).unwrap_or_default();
         if src_bytes == dst_bytes {
-            println!(
-                "[ort] {} unchanged, skipping write",
-                dst.display()
-            );
+            println!("[ort] {} unchanged, skipping write", dst.display());
             continue;
         }
 
@@ -630,11 +618,7 @@ fn stage_ort_macos_dylibs() {
             let _ = std::fs::remove_file(&temp_dst);
             continue;
         }
-        println!(
-            "[ort] staged {} to {}",
-            path.display(),
-            dst.display()
-        );
+        println!("[ort] staged {} to {}", path.display(), dst.display());
 
         // Make the staged dylib relocatable: set @rpath/<name> as its install
         // name and rewrite absolute dependency paths to @rpath/<basename>.

@@ -67,7 +67,11 @@ impl HeadlessSession {
 
     /// Content-derived, cross-process-stable revision: `hifs1:<16 hex>`.
     pub fn revision(&self) -> String {
-        let tl = self.document.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        let tl = self
+            .document
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         Self::revision_for(&tl)
     }
 
@@ -113,7 +117,10 @@ impl HeadlessSession {
     }
 
     pub fn current_project_path(&self) -> Option<PathBuf> {
-        self.project_path.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.project_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -121,7 +128,10 @@ impl HeadlessSession {
     }
 
     pub fn missing_files(&self) -> Vec<String> {
-        self.missing_files.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.missing_files
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn session_id(&self) -> &str {
@@ -150,9 +160,8 @@ impl HeadlessSession {
                 "next_action": "Ask the user to confirm opening a newer project version, then retry with force=true."
             })));
         }
-        let (pf, migration_report) = load_project_file_with_report(&bytes).map_err(|error| {
-            Failure::new(McpErrorCode::ProjectInvalid.as_str(), error)
-        })?;
+        let (pf, migration_report) = load_project_file_with_report(&bytes)
+            .map_err(|error| Failure::new(McpErrorCode::ProjectInvalid.as_str(), error))?;
         let (mut timeline, missing, normalization_receipt) =
             finalize_timeline_for_session_with_receipt(pf.timeline, path, pf.version);
         let normalization_receipt =
@@ -162,7 +171,11 @@ impl HeadlessSession {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = vec![normalization_receipt];
 
-        let mut project = self.document.project.lock().unwrap_or_else(|e| e.into_inner());
+        let mut project = self
+            .document
+            .project
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         project.name = pf.name.clone();
         project.path = Some(hifishifter_editor_service::path_safety::path_string(path));
         project.dirty = false;
@@ -181,7 +194,8 @@ impl HeadlessSession {
             project.use_custom_scale,
             project.custom_scale.as_ref(),
         );
-        self.document.sync_project_record_from_tempo_map(&mut timeline, &mut project);
+        self.document
+            .sync_project_record_from_tempo_map(&mut timeline, &mut project);
         drop(project);
         // The project's stretch overrides live in the process-level runtime
         // settings (the App syncs the same way when it opens a project).
@@ -190,12 +204,23 @@ impl HeadlessSession {
             pf.synth_config.hifigan_mel_stretch_override,
         );
 
-        *self.document.timeline.lock().unwrap_or_else(|e| e.into_inner()) = timeline;
-        *self.document.timeline_history.lock().unwrap_or_else(|e| e.into_inner()) =
-            TimelineHistory::default();
+        *self
+            .document
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = timeline;
+        *self
+            .document
+            .timeline_history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = TimelineHistory::default();
         *self.project_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_path_buf());
-        *self.project_sha256.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(hifishifter_editor_service::path_safety::sha256_bytes(&bytes));
+        *self
+            .project_sha256
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(
+            hifishifter_editor_service::path_safety::sha256_bytes(&bytes),
+        );
         *self.missing_files.lock().unwrap_or_else(|e| e.into_inner()) = missing.clone();
         self.dirty.store(false, Ordering::Release);
         self.active_project.store(true, Ordering::Release);
@@ -260,7 +285,11 @@ impl HeadlessSession {
         if same_as_current {
             // Saving the active project is an explicit overwrite; still verify the
             // file-level CAS recorded at open time.
-            let expected = self.project_sha256.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let expected = self
+                .project_sha256
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             if let Some(expected) = expected {
                 if let Ok(current) = std::fs::read(path.io()) {
                     if hifishifter_editor_service::path_safety::sha256_bytes(&current) != expected {
@@ -285,13 +314,22 @@ impl HeadlessSession {
         }
 
         {
-            let mut project = self.document.project.lock().unwrap_or_else(|e| e.into_inner());
+            let mut project = self
+                .document
+                .project
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             project.path = Some(path_text.clone());
             project.dirty = false;
         }
-        *self.project_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.io().to_path_buf());
-        *self.project_sha256.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(hifishifter_editor_service::path_safety::sha256_bytes(&bytes));
+        *self.project_path.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(path.io().to_path_buf());
+        *self
+            .project_sha256
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(
+            hifishifter_editor_service::path_safety::sha256_bytes(&bytes),
+        );
         self.dirty.store(false, Ordering::Release);
         self.active_project.store(true, Ordering::Release);
         Ok(json!({
@@ -308,19 +346,37 @@ impl HeadlessSession {
     pub fn new_project(&self, path: Option<&Path>, name: Option<&str>) -> Result<Value, Failure> {
         let name = name
             .map(str::to_owned)
-            .or_else(|| path.and_then(|p| p.file_stem()).and_then(|s| s.to_str()).map(str::to_owned))
+            .or_else(|| {
+                path.and_then(|p| p.file_stem())
+                    .and_then(|s| s.to_str())
+                    .map(str::to_owned)
+            })
             .unwrap_or_else(|| "Untitled".to_string());
-        *self.document.timeline.lock().unwrap_or_else(|e| e.into_inner()) = TimelineState::default();
-        *self.document.timeline_history.lock().unwrap_or_else(|e| e.into_inner()) =
-            TimelineHistory::default();
+        *self
+            .document
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = TimelineState::default();
+        *self
+            .document
+            .timeline_history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = TimelineHistory::default();
         {
-            let mut project = self.document.project.lock().unwrap_or_else(|e| e.into_inner());
+            let mut project = self
+                .document
+                .project
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             *project = ProjectState::default();
             project.name = name.clone();
         }
         hifishifter_kernel::time_stretch::update_project_stretch_overrides(None, None);
         *self.project_path.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *self.project_sha256.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self
+            .project_sha256
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         self.dirty.store(false, Ordering::Release);
         self.active_project.store(true, Ordering::Release);
         self.document.bump_timeline_version();
@@ -347,17 +403,33 @@ impl HeadlessSession {
         self.new_project(None, name)?;
         let normalized_scale = base_scale.map(hifishifter_kernel::state::normalize_scale_key);
         {
-            let mut tl = self.document.timeline.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(bpm) = bpm { tl.bpm = bpm; }
-            if let Some(sec) = project_sec { tl.set_project_length(sec); }
+            let mut tl = self
+                .document
+                .timeline
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(bpm) = bpm {
+                tl.bpm = bpm;
+            }
+            if let Some(sec) = project_sec {
+                tl.set_project_length(sec);
+            }
             if let Some(scale) = normalized_scale.as_deref() {
                 tl.project_scale_notes = effective_scale_notes(scale, false, None);
             }
         }
         {
-            let mut project = self.document.project.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(scale) = normalized_scale { project.base_scale = scale; }
-            if let Some(beats) = beats_per_bar { project.beats_per_bar = beats; }
+            let mut project = self
+                .document
+                .project
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(scale) = normalized_scale {
+                project.base_scale = scale;
+            }
+            if let Some(beats) = beats_per_bar {
+                project.beats_per_bar = beats;
+            }
         }
         // The name chosen by new_project (explicit or its path-stem default) is
         // authoritative for the first save as well (R2-03).
@@ -386,13 +458,21 @@ impl HeadlessSession {
             self.config.overwrite,
         )?;
         {
-            let mut project = self.document.project.lock().unwrap_or_else(|e| e.into_inner());
+            let mut project = self
+                .document
+                .project
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             project.path = Some(path_text.clone());
             project.dirty = false;
         }
         *self.project_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_path_buf());
-        *self.project_sha256.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(hifishifter_editor_service::path_safety::sha256_bytes(&bytes));
+        *self
+            .project_sha256
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(
+            hifishifter_editor_service::path_safety::sha256_bytes(&bytes),
+        );
         self.dirty.store(false, Ordering::Release);
         Ok(json!({
             "ok": true,
@@ -477,8 +557,9 @@ pub fn install_process_cancel() -> Arc<AtomicBool> {
             let flag = Arc::new(AtomicBool::new(false));
             let flag_for_signal = flag.clone();
             std::thread::spawn(move || {
-                let Ok(runtime) =
-                    tokio::runtime::Builder::new_current_thread().enable_all().build()
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
                 else {
                     return;
                 };
@@ -516,8 +597,8 @@ pub fn execute_with_timeout(
     let process_cancel_for_watchdog = process_cancel.clone();
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     let watchdog = std::thread::spawn(move || {
-        let deadline = (timeout_secs > 0)
-            .then(|| Instant::now() + Duration::from_secs(timeout_secs));
+        let deadline =
+            (timeout_secs > 0).then(|| Instant::now() + Duration::from_secs(timeout_secs));
         loop {
             if rx.recv_timeout(Duration::from_millis(25)).is_ok() {
                 return;
@@ -735,7 +816,8 @@ impl EditorHost for HeadlessSession {
         intent: HistoryJumpIntent,
         expected: Option<(&str, &str)>,
     ) -> HistoryJumpOutcome {
-        self.document.set_history_position_guarded(target, intent, expected)
+        self.document
+            .set_history_position_guarded(target, intent, expected)
     }
     fn checkpoint_timeline_with_source(
         &self,
@@ -778,7 +860,11 @@ impl EditorHost for HeadlessSession {
         // renderer the App worker uses. No synthetic "queued" state is ever
         // reported to the caller: every pending clip becomes ready or failed.
         let roots: Vec<String> = {
-            let tl = self.document.timeline.lock().unwrap_or_else(|e| e.into_inner());
+            let tl = self
+                .document
+                .timeline
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let mut roots = Vec::new();
             for clip in &tl.clips {
                 if hifishifter_kernel::pitch_editing::does_clip_need_processor_render(
@@ -809,9 +895,7 @@ impl EditorHost for HeadlessSession {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         Ok(hifishifter_kernel::clip_render::render_pending_clips(
-            &snapshot,
-            44_100,
-            cancel,
+            &snapshot, 44_100, cancel,
         ))
     }
     fn request_view(&self, _request: ViewRequest) -> Value {
@@ -845,7 +929,11 @@ impl EditorHost for HeadlessSession {
                 self.require_clean(*discard_unsaved)?;
                 self.new_project(None, None)
             }
-            ProjectAction::Open { path, force, discard_unsaved } => {
+            ProjectAction::Open {
+                path,
+                force,
+                discard_unsaved,
+            } => {
                 self.require_clean(*discard_unsaved)?;
                 let allowed = hifishifter_editor_service::path_safety::ensure_allowed_read(
                     self,
@@ -949,7 +1037,10 @@ mod tests {
     use hifishifter_mcp::{EditRequest, HistoryAction, HistoryRequest, Operation, ValidateRequest};
 
     fn config(dir: &Path) -> HeadlessConfig {
-        HeadlessConfig { workspace: dir.to_path_buf(), ..HeadlessConfig::default() }
+        HeadlessConfig {
+            workspace: dir.to_path_buf(),
+            ..HeadlessConfig::default()
+        }
     }
 
     #[test]
@@ -987,7 +1078,9 @@ mod tests {
         let before = a.revision();
         assert!(before.starts_with("hifs1:"));
         assert_eq!(before.len(), "hifs1:".len() + 16);
-        assert!(before["hifs1:".len()..].chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(before["hifs1:".len()..]
+            .chars()
+            .all(|c| c.is_ascii_hexdigit()));
         let result = a.execute(EditorRequest::Edit(EditRequest {
             expected_revision: Some(before.clone()),
             expected_scope: None,
@@ -1032,7 +1125,14 @@ mod tests {
         let session = HeadlessSession::new(config(dir.path()));
         let path = dir.path().join("opts.hshp");
         session
-            .new_project_with(&path, Some("opts"), Some(90.0), Some(120.0), Some("D"), Some(3))
+            .new_project_with(
+                &path,
+                Some("opts"),
+                Some(90.0),
+                Some(120.0),
+                Some("D"),
+                Some(3),
+            )
             .unwrap();
         let reloaded = HeadlessSession::new(config(dir.path()));
         reloaded.open(&path, false).unwrap();
@@ -1082,7 +1182,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let session = HeadlessSession::new(config(dir.path()));
         session.new_project(None, Some("validate")).unwrap();
-        let report = hifishifter_editor_service::validate::execute_validate(&session, &ValidateRequest::default()).unwrap();
+        let report = hifishifter_editor_service::validate::execute_validate(
+            &session,
+            &ValidateRequest::default(),
+        )
+        .unwrap();
         assert_eq!(report["ok"], json!(true));
         assert_eq!(report["summary"]["errors"], json!(0));
         assert_eq!(report["findings"].as_array().unwrap().len(), 0);
@@ -1094,8 +1198,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let session = HeadlessSession::new(config(dir.path()));
         session.new_project(None, Some("validate")).unwrap();
-        let request = ValidateRequest { for_render: Some(true), ..ValidateRequest::default() };
-        let report = hifishifter_editor_service::validate::execute_validate(&session, &request).unwrap();
+        let request = ValidateRequest {
+            for_render: Some(true),
+            ..ValidateRequest::default()
+        };
+        let report =
+            hifishifter_editor_service::validate::execute_validate(&session, &request).unwrap();
         assert_eq!(report["ok"], json!(false));
         assert_eq!(report["for_render_ready"], json!(false));
     }
@@ -1105,7 +1213,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let session = HeadlessSession::new(config(dir.path()));
         for for_render in [None, Some(true)] {
-            let request = ValidateRequest { for_render, ..ValidateRequest::default() };
+            let request = ValidateRequest {
+                for_render,
+                ..ValidateRequest::default()
+            };
             let failure =
                 hifishifter_editor_service::validate::execute_validate(&session, &request)
                     .unwrap_err();
@@ -1113,7 +1224,9 @@ mod tests {
             let details = failure.details.as_ref().expect("details");
             assert_eq!(details["reason"], json!("no_active_project"), "{details}");
             assert!(
-                details["next_action"].as_str().is_some_and(|text| !text.is_empty()),
+                details["next_action"]
+                    .as_str()
+                    .is_some_and(|text| !text.is_empty()),
                 "{details}"
             );
         }
@@ -1144,7 +1257,9 @@ mod tests {
             for i in 0..44100u32 {
                 let t = i as f32 / 44100.0;
                 let value = (2.0 * std::f32::consts::PI * 220.0 * t).sin() * 0.2;
-                writer.write_sample((value * i16::MAX as f32) as i16).unwrap();
+                writer
+                    .write_sample((value * i16::MAX as f32) as i16)
+                    .unwrap();
             }
             writer.finalize().unwrap();
         }
@@ -1175,12 +1290,18 @@ mod tests {
 
         let query = || -> EditorRequest {
             EditorRequest::Query(
-                serde_json::from_value(json!({"kind": "curve", "track_id": track_id, "param": "pitch"}))
-                    .unwrap(),
+                serde_json::from_value(
+                    json!({"kind": "curve", "track_id": track_id, "param": "pitch"}),
+                )
+                .unwrap(),
             )
         };
         let pending = reloaded.execute(query());
-        assert_eq!(pending["data"]["analysis_pending"], json!(true), "{pending}");
+        assert_eq!(
+            pending["data"]["analysis_pending"],
+            json!(true),
+            "{pending}"
+        );
         let waited = reloaded.execute(EditorRequest::Wait(
             serde_json::from_value(json!({
                 "targets": ["pitch_analysis"],
@@ -1192,7 +1313,11 @@ mod tests {
         assert_eq!(waited["ok"], json!(true), "{waited}");
         assert_eq!(waited["ready"], json!(true), "{waited}");
         let cleared = reloaded.execute(query());
-        assert_eq!(cleared["data"]["analysis_pending"], json!(false), "{cleared}");
+        assert_eq!(
+            cleared["data"]["analysis_pending"],
+            json!(false),
+            "{cleared}"
+        );
     }
 
     #[test]
@@ -1225,14 +1350,19 @@ mod tests {
         assert_eq!(saved["ok"], json!(true), "{saved}");
         let copied = HeadlessSession::new(config(dir.path()));
         copied.open(&copy, false).unwrap();
-        assert_eq!(copied.document.project.lock().unwrap().name, "Voice 交付定稿");
+        assert_eq!(
+            copied.document.project.lock().unwrap().name,
+            "Voice 交付定稿"
+        );
     }
 
     #[test]
     fn edit_revision_matches_context_and_history_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let session = HeadlessSession::new(config(dir.path()));
-        session.new_project(None, Some("revision-contract")).unwrap();
+        session
+            .new_project(None, Some("revision-contract"))
+            .unwrap();
         let wav = dir.path().join("tone.wav");
         {
             let spec = hound::WavSpec {
@@ -1244,7 +1374,9 @@ mod tests {
             let mut writer = hound::WavWriter::create(&wav, spec).unwrap();
             for i in 0..8_820u32 {
                 let value = (2.0 * std::f32::consts::PI * 220.0 * i as f32 / 44_100.0).sin() * 0.2;
-                writer.write_sample((value * i16::MAX as f32) as i16).unwrap();
+                writer
+                    .write_sample((value * i16::MAX as f32) as i16)
+                    .unwrap();
             }
             writer.finalize().unwrap();
         }
@@ -1263,7 +1395,10 @@ mod tests {
         });
         let setup_result = session.execute(setup);
         assert_eq!(setup_result["ok"], json!(true), "{setup_result}");
-        let track_id = setup_result["created_track_ids"][0].as_str().unwrap().to_string();
+        let track_id = setup_result["created_track_ids"][0]
+            .as_str()
+            .unwrap()
+            .to_string();
         let context = session.execute(EditorRequest::Context);
         assert_eq!(context["revision"], setup_result["revision"]);
         let expected = context["revision"].as_str().unwrap().to_string();
@@ -1286,7 +1421,10 @@ mod tests {
         assert_eq!(edited["ok"], json!(true), "{edited}");
         let edited_revision = edited["revision"].as_str().unwrap().to_string();
         let after_edit = session.execute(EditorRequest::Context);
-        assert_eq!(after_edit["revision"], edited["revision"], "one authoritative revision per commit");
+        assert_eq!(
+            after_edit["revision"], edited["revision"],
+            "one authoritative revision per commit"
+        );
         assert!(after_edit["history"]["undo_depth"].as_u64().unwrap() >= 1);
 
         let undo = EditorRequest::History(HistoryRequest {
@@ -1298,7 +1436,10 @@ mod tests {
         let undone = session.execute(undo);
         assert_eq!(undone["ok"], json!(true), "{undone}");
         let undo_revision = undone["revision"].as_str().unwrap().to_string();
-        assert_eq!(session.execute(EditorRequest::Context)["revision"], undone["revision"]);
+        assert_eq!(
+            session.execute(EditorRequest::Context)["revision"],
+            undone["revision"]
+        );
         let redo = EditorRequest::History(HistoryRequest {
             expected_revision: undo_revision,
             action: Some(HistoryAction::Redo),
@@ -1351,12 +1492,18 @@ mod tests {
         };
 
         let out_of_range = jump(999, None);
-        assert_eq!(out_of_range["code"], "HISTORY_POSITION_INVALID", "{out_of_range}");
+        assert_eq!(
+            out_of_range["code"], "HISTORY_POSITION_INVALID",
+            "{out_of_range}"
+        );
         assert_eq!(out_of_range["details"]["target_position"], 999);
         assert_eq!(out_of_range["details"]["current_position"], 2);
 
         let already_current = jump(2, None);
-        assert_eq!(already_current["code"], "HISTORY_POSITION_INVALID", "{already_current}");
+        assert_eq!(
+            already_current["code"], "HISTORY_POSITION_INVALID",
+            "{already_current}"
+        );
         assert_eq!(already_current["details"]["reason"], "already_current");
 
         let jumped = jump(1, None);

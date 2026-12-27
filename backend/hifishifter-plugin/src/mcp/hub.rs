@@ -708,7 +708,10 @@ mod tests {
         reset_settings(true);
         let first = enable().expect("enable hub");
         assert_eq!(first["enabled"], true);
-        assert!(first.get("token").is_none(), "status must not expose the token");
+        assert!(
+            first.get("token").is_none(),
+            "status must not expose the token"
+        );
         let token1 = status_token(&first);
         assert_eq!(token1.len(), 64);
         assert!(first["endpoint"]
@@ -800,13 +803,15 @@ mod tests {
     #[test]
     fn bridge_path_is_owned_by_the_plugin_resources() {
         let path = bridge_path_in(std::path::Path::new("plugin-resources"));
-        assert!(path.ends_with(
-            std::path::Path::new("plugin-resources").join("bin").join(if cfg!(windows) {
-                "hfs-mcp-bridge.exe"
-            } else {
-                "hfs-mcp-bridge"
-            })
-        ));
+        assert!(
+            path.ends_with(std::path::Path::new("plugin-resources").join("bin").join(
+                if cfg!(windows) {
+                    "hfs-mcp-bridge.exe"
+                } else {
+                    "hfs-mcp-bridge"
+                }
+            ))
+        );
     }
 
     #[test]
@@ -1027,7 +1032,10 @@ fn enable_publishes_a_plugin_host_lease_and_disable_removes_it() {
         record.endpoint,
         status["endpoint"].as_str().expect("endpoint")
     );
-    assert_eq!(record.auth_token.as_deref(), Some(status_token(&status).as_str()));
+    assert_eq!(
+        record.auth_token.as_deref(),
+        Some(status_token(&status).as_str())
+    );
     assert_eq!(record.handshake, "hifishifter-mcp-v1");
     assert_eq!(record.lease_ttl_ms, DISCOVERY_LEASE_TTL_MS);
     assert_eq!(record.documents.len(), targets::list().len());

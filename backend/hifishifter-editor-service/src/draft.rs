@@ -20,12 +20,7 @@ struct AppEditSurface<'a> {
 
 impl EditSurface for AppEditSurface<'_> {
     fn silence_detect_options(&self) -> Option<hifishifter_kernel::config::SilenceDetectSettings> {
-        Some(
-            self.state
-                .ui_settings()
-                .silence_detect_options
-                .clone(),
-        )
+        Some(self.state.ui_settings().silence_detect_options.clone())
     }
 
     fn analyze_clips_silence(
@@ -34,9 +29,11 @@ impl EditSurface for AppEditSurface<'_> {
         clip_ids: &[String],
         options: &hifishifter_kernel::models::SilenceDetectOptionsPayload,
     ) -> Option<Vec<hifishifter_kernel::models::ClipSilenceReportPayload>> {
-        Some(hifishifter_kernel::silence_detect::analyze_clips_for_timeline(
-            timeline, clip_ids, options,
-        ))
+        Some(
+            hifishifter_kernel::silence_detect::analyze_clips_for_timeline(
+                timeline, clip_ids, options,
+            ),
+        )
     }
 
     fn scan_fake_stereo(

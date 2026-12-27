@@ -155,7 +155,6 @@ impl Default for McpControl {
     }
 }
 
-
 pub fn discovery_dir() -> Option<PathBuf> {
     hifishifter_kernel::app_paths::local_data_dir().map(|root| root.join("mcp").join("instances"))
 }
@@ -194,7 +193,6 @@ pub fn permissions_json(permissions: &McpPermissions) -> Value {
     }
     value
 }
-
 
 impl McpControl {
     pub fn session(&self, session_id: &str) -> Arc<McpSession> {
@@ -355,7 +353,8 @@ impl McpControl {
         output_paths: Vec<String>,
     ) -> Option<Value> {
         let mut activity = self.activity.lock().unwrap_or_else(|e| e.into_inner());
-        let record = activity.finish_call(call_id, ok, code, duration_ms, revision, output_paths)?;
+        let record =
+            activity.finish_call(call_id, ok, code, duration_ms, revision, output_paths)?;
         let record = record.to_value();
         drop(activity);
         // Persist every tool call (reads, writes, failures and permission
@@ -565,4 +564,3 @@ impl McpControl {
         }
     }
 }
-

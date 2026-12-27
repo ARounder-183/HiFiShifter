@@ -179,8 +179,7 @@ pub fn execute_render_preview(
         .map(|track| track.id.clone())
         .collect();
     participating_tracks.sort();
-    let participating_track_details =
-        participating_track_details(snapshot, &participating_tracks);
+    let participating_track_details = participating_track_details(snapshot, &participating_tracks);
 
     if apply_pitch_edit {
         crate::render_guard::require_render_ready(
@@ -886,9 +885,10 @@ pub fn participating_track_details(
         .iter()
         .filter_map(|id| {
             let track = timeline.tracks.iter().find(|track| track.id == *id)?;
-            let has_audio = timeline.clips.iter().any(|clip| {
-                clip.track_id == track.id && !clip.muted && clip.length_sec > 0.0
-            });
+            let has_audio = timeline
+                .clips
+                .iter()
+                .any(|clip| clip.track_id == track.id && !clip.muted && clip.length_sec > 0.0);
             Some(json!({
                 "id": track.id,
                 "name": track.name,
@@ -1081,7 +1081,11 @@ impl StreamingReelWriter {
 /// Role label used in an audition packet. Explicit group roles win; otherwise
 /// the conventional group ids (reference / existing / candidate) are accepted.
 fn audition_role_for(request: &ComparePreviewRequest, group_id: &str) -> &'static str {
-    if let Some(group) = request.groups.iter().find(|group| group.group_id == group_id) {
+    if let Some(group) = request
+        .groups
+        .iter()
+        .find(|group| group.group_id == group_id)
+    {
         if let Some(role) = group.role {
             return match role {
                 AuditionVersionRole::Reference => "reference",
@@ -1144,7 +1148,12 @@ fn audition_packet_value(
         .unwrap_or_else(|| {
             groups
                 .iter()
-                .filter_map(|group| group.get("group_id").and_then(Value::as_str).map(str::to_owned))
+                .filter_map(|group| {
+                    group
+                        .get("group_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
                 .filter(|group_id| !heard_ids.iter().any(|heard| heard == group_id))
                 .collect()
         });
@@ -1831,8 +1840,7 @@ mod tests {
         let session = control.default_session();
         let dir = tempfile::tempdir().unwrap();
         allow_dir(&control, dir.path());
-        let (snapshot, _revision) =
-            crate::editor::snapshot_and_stamp(&state, &control.instance_id);
+        let (snapshot, _revision) = crate::editor::snapshot_and_stamp(&state, &control.instance_id);
         let request: RenderPreviewRequest = serde_json::from_value(json!({
             "start_sec": 0.0,
             "end_sec": 0.1,
@@ -1918,8 +1926,7 @@ mod tests {
         let session = control.default_session();
         let dir = tempfile::tempdir().unwrap();
         allow_dir(&control, dir.path());
-        let (snapshot, _revision) =
-            crate::editor::snapshot_and_stamp(&state, &control.instance_id);
+        let (snapshot, _revision) = crate::editor::snapshot_and_stamp(&state, &control.instance_id);
         let request: ComparePreviewRequest = serde_json::from_value(json!({
             "start_sec": 0.0,
             "end_sec": 0.1,
@@ -2050,8 +2057,7 @@ mod tests {
         let session = control.default_session();
         let dir = tempfile::tempdir().unwrap();
         allow_dir(&control, dir.path());
-        let (snapshot, _revision) =
-            crate::editor::snapshot_and_stamp(&state, &control.instance_id);
+        let (snapshot, _revision) = crate::editor::snapshot_and_stamp(&state, &control.instance_id);
         let request: ComparePreviewRequest = serde_json::from_value(json!({
             "start_sec": 0.0,
             "end_sec": 0.1,
@@ -2086,10 +2092,16 @@ mod tests {
         .unwrap();
         let packet = &compared["audition_packet"];
         assert_eq!(packet["heard_by_agent"], true);
-        assert_eq!(packet["heard_group_ids"], json!(["original", "candidate_a"]));
+        assert_eq!(
+            packet["heard_group_ids"],
+            json!(["original", "candidate_a"])
+        );
         assert_eq!(packet["needs_human_group_ids"], json!(["candidate_b"]));
         assert_eq!(packet["agent_report_only"], true);
-        assert_eq!(packet["change_summary"], "Replaced the second syllable with candidate A.");
+        assert_eq!(
+            packet["change_summary"],
+            "Replaced the second syllable with candidate A."
+        );
         assert_eq!(packet["versions"][0]["role"], "reference");
         assert_eq!(packet["versions"][1]["role"], "candidate");
     }
@@ -2099,8 +2111,7 @@ mod tests {
         let state = crate::document::DocumentRuntime::default();
         let control = McpControl::default();
         let session = control.default_session();
-        let (snapshot, _revision) =
-            crate::editor::snapshot_and_stamp(&state, &control.instance_id);
+        let (snapshot, _revision) = crate::editor::snapshot_and_stamp(&state, &control.instance_id);
         let request: ComparePreviewRequest = serde_json::from_value(json!({
             "start_sec": 0.0,
             "end_sec": 0.1,

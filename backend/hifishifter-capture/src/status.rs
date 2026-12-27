@@ -56,9 +56,7 @@ fn capture_json(capture: &CaptureSpan, ui_playhead_frame: Option<i64>) -> Value 
     //
     // 【为什么没有它时退回 positionFrame】旧载荷没有这个字段，退回「写头当光标」的旧
     // 行为总好过不画 —— 前端会为此告警一次（见 captureRange.ts）。
-    let ui_playhead_frame = ui_playhead_frame
-        .unwrap_or(capture.position_frame)
-        .max(0);
+    let ui_playhead_frame = ui_playhead_frame.unwrap_or(capture.position_frame).max(0);
     json!({
         "startFrame": capture.start_frame,
         "endFrame": capture.end_frame,

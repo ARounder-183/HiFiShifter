@@ -248,9 +248,9 @@ pub mod game_onnx;
 
 // ── 通道与声道策略 ──────────────────────────────────────────────────────────
 pub mod channel_decision;
-pub mod channel_scan;
 pub mod channel_mode;
 pub mod channel_policy;
+pub mod channel_scan;
 pub mod stereo_detect;
 
 // ── 宿主 take 几何（App 的 .rpp 导入与插件的实时读数共用同一份解算）────────
@@ -268,9 +268,9 @@ pub mod note_blocks;
 pub mod notebook_assets;
 pub mod project;
 pub mod silence_detect;
-pub mod validation;
 pub mod temp_manager;
 pub mod unicode_path;
+pub mod validation;
 
 // ── 可选的原生声码器（闭源、仅 Windows x86_64）──────────────────────────────
 //

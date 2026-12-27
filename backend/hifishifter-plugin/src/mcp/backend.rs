@@ -1650,13 +1650,21 @@ mod tests {
         .is_none());
         assert!(crate::editor::session::mcp_edit::operation_support_failure(
             0,
-            &Operation::SetTempo { points: vec![], bar_offset_sec: None, pickup_beats: None },
+            &Operation::SetTempo {
+                points: vec![],
+                bar_offset_sec: None,
+                pickup_beats: None
+            },
             TargetKind::Capture,
         )
         .is_none());
         assert!(crate::editor::session::mcp_edit::operation_support_failure(
             0,
-            &Operation::SetTempo { points: vec![], bar_offset_sec: None, pickup_beats: None },
+            &Operation::SetTempo {
+                points: vec![],
+                bar_offset_sec: None,
+                pickup_beats: None
+            },
             TargetKind::AraDocument,
         )
         .is_some());

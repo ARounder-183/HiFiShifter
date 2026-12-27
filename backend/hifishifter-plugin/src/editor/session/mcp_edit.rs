@@ -881,11 +881,9 @@ impl EditorSession {
                 }),
             );
         }
-        if let Err(error) = crate::editor::commands::dispatch(
-            self,
-            "history_seek",
-            json!({ "position": position }),
-        ) {
+        if let Err(error) =
+            crate::editor::commands::dispatch(self, "history_seek", json!({ "position": position }))
+        {
             return failure(
                 McpErrorCode::EditorTaskFailed,
                 format!("history seek failed: {error}"),

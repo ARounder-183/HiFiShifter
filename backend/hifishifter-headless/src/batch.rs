@@ -273,10 +273,17 @@ impl BatchInput {
         if path == Path::new("-") {
             let mut text = String::new();
             std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|error| {
-                BatchError::invalid(format!("cannot read manifest from stdin: {error}"), json!({}))
+                BatchError::invalid(
+                    format!("cannot read manifest from stdin: {error}"),
+                    json!({}),
+                )
             })?;
             let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            return Ok(Self { text, display: "-".to_string(), dir });
+            return Ok(Self {
+                text,
+                display: "-".to_string(),
+                dir,
+            });
         }
         let text = std::fs::read_to_string(path).map_err(|error| {
             BatchError::invalid(
@@ -284,7 +291,10 @@ impl BatchInput {
                 json!({ "path": path.to_string_lossy() }),
             )
         })?;
-        let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         Ok(Self {
             text,
             display: path.to_string_lossy().to_string(),
@@ -317,13 +327,14 @@ pub(crate) fn json_pointer(path: &serde_path_to_error::Path) -> String {
 
 fn parse_manifest(text: &str) -> Result<BatchManifest, BatchError> {
     let mut deserializer = serde_json::Deserializer::from_str(text);
-    let manifest: BatchManifest = serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
-        let pointer = json_pointer(error.path());
-        BatchError::invalid(
-            format!("manifest is invalid: {error}"),
-            json!({ "pointer": pointer, "reason": "schema_validation" }),
-        )
-    })?;
+    let manifest: BatchManifest =
+        serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
+            let pointer = json_pointer(error.path());
+            BatchError::invalid(
+                format!("manifest is invalid: {error}"),
+                json!({ "pointer": pointer, "reason": "schema_validation" }),
+            )
+        })?;
     if manifest.schema != BATCH_SCHEMA {
         return Err(BatchError::invalid(
             format!("manifest schema must be {BATCH_SCHEMA}"),
@@ -412,7 +423,8 @@ pub fn run_batch(
         (0..manifest.jobs.len()).map(|_| None).collect()
     };
 
-    let results: Mutex<Vec<Option<JobReport>>> = Mutex::new((0..manifest.jobs.len()).map(|_| None).collect());
+    let results: Mutex<Vec<Option<JobReport>>> =
+        Mutex::new((0..manifest.jobs.len()).map(|_| None).collect());
     let fail_fast = opts.fail_fast || opts.jobs <= 1;
     if fail_fast {
         for (index, job) in manifest.jobs.iter().enumerate() {
@@ -487,7 +499,12 @@ pub fn run_batch(
 
     let finished_at = chrono::Local::now().to_rfc3339();
     let mut job_reports: Vec<JobReport> = Vec::with_capacity(manifest.jobs.len());
-    for (index, slot) in results.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().enumerate() {
+    for (index, slot) in results
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .into_iter()
+        .enumerate()
+    {
         job_reports.push(slot.unwrap_or_else(|| skipped_job(&manifest.jobs[index].id)));
     }
     let succeeded = job_reports.iter().filter(|job| job.ok).count();
@@ -508,7 +525,12 @@ pub fn run_batch(
         manifest: input.display.clone(),
         started_at,
         finished_at,
-        summary: BatchSummary { jobs: job_reports.len(), succeeded, failed, skipped },
+        summary: BatchSummary {
+            jobs: job_reports.len(),
+            succeeded,
+            failed,
+            skipped,
+        },
         jobs: job_reports,
         provenance: Some(crate::session::provenance_value(&config)),
     };
@@ -570,7 +592,11 @@ fn job_failure(
         ok: false,
         code: Some(code.to_string()),
         message: Some(message.to_string()),
-        details: Some(if details.is_null() { json!({}) } else { details }),
+        details: Some(if details.is_null() {
+            json!({})
+        } else {
+            details
+        }),
         input: None,
         resolved_vars: None,
         skipped: false,
@@ -582,9 +608,21 @@ fn job_failure(
 }
 
 fn failure_parts(value: &Value) -> (String, String, Value) {
-    let code = value.get("code").and_then(Value::as_str).unwrap_or("INTERNAL_ERROR").to_string();
-    let message = value.get("message").and_then(Value::as_str).unwrap_or("step failed").to_string();
-    (code, message, value.get("details").cloned().unwrap_or(Value::Null))
+    let code = value
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or("INTERNAL_ERROR")
+        .to_string();
+    let message = value
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("step failed")
+        .to_string();
+    (
+        code,
+        message,
+        value.get("details").cloned().unwrap_or(Value::Null),
+    )
 }
 
 /// Shared details shape for `batch_var_*` failures (batch and process).
@@ -627,14 +665,25 @@ fn run_job(
 
     if let Err(failure) = prepare_job_session(&session, job, &config.workspace) {
         let (code, message, details) = failure_parts(&failure.value());
-        return job_failure(&id, &code, &message, details, started, step_reports, outputs);
+        return job_failure(
+            &id,
+            &code,
+            &message,
+            details,
+            started,
+            step_reports,
+            outputs,
+        );
     }
 
     let mut input_value: Option<Value> = None;
     let mut vars: Map<String, Value> = Map::new();
     vars.insert("job.id".into(), json!(job.id));
     vars.insert("job.index".into(), json!(index));
-    vars.insert("workspace".into(), json!(config.workspace.to_string_lossy()));
+    vars.insert(
+        "workspace".into(),
+        json!(config.workspace.to_string_lossy()),
+    );
     if let Some(raw) = &job.input_audio {
         let path = resolve_relative(Path::new(raw), &config.workspace);
         let Some(info) = hifishifter_kernel::audio_utils::try_read_audio_header_only(&path) else {
@@ -656,7 +705,11 @@ fn run_job(
                 outputs,
             );
         };
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
         vars.insert("input.path".into(), json!(path.to_string_lossy()));
         vars.insert("input.duration_sec".into(), json!(info.duration_sec));
         vars.insert("input.sample_rate".into(), json!(info.sample_rate));
@@ -671,13 +724,22 @@ fn run_job(
             "stem": stem,
         }));
     }
-    let resolved_vars = match evaluate_var_specs(&job.vars, &mut vars, &format!("/jobs/{index}/vars")) {
-        Ok(values) => values,
-        Err(error) => {
-            let details = variable_error_details(Some(index), &error);
-            return job_failure(&id, "INVALID_ARGUMENT", &error.message, details, started, step_reports, outputs);
-        }
-    };
+    let resolved_vars =
+        match evaluate_var_specs(&job.vars, &mut vars, &format!("/jobs/{index}/vars")) {
+            Ok(values) => values,
+            Err(error) => {
+                let details = variable_error_details(Some(index), &error);
+                return job_failure(
+                    &id,
+                    "INVALID_ARGUMENT",
+                    &error.message,
+                    details,
+                    started,
+                    step_reports,
+                    outputs,
+                );
+            }
+        };
 
     for (step_index, step) in job.steps.iter().enumerate() {
         let tool = step.tool.as_str();
@@ -718,7 +780,10 @@ fn run_job(
                     object.insert("expected_revision".into(), json!(session.revision()));
                 }
                 if !object.contains_key("idempotency_key") {
-                    object.insert("idempotency_key".into(), json!(uuid::Uuid::new_v4().to_string()));
+                    object.insert(
+                        "idempotency_key".into(),
+                        json!(uuid::Uuid::new_v4().to_string()),
+                    );
                 }
             }
             if matches!(tool, "hfs_export_audio" | "hfs_render_preview") {
@@ -743,7 +808,15 @@ fn run_job(
                 if let Some(hint) = argument_hint {
                     details["hint"] = json!(hint);
                 }
-                return job_failure(&id, "INVALID_ARGUMENT", &message, details, started, step_reports, outputs);
+                return job_failure(
+                    &id,
+                    "INVALID_ARGUMENT",
+                    &message,
+                    details,
+                    started,
+                    step_reports,
+                    outputs,
+                );
             }
         };
         let effective_overwrite = config.overwrite
@@ -760,7 +833,10 @@ fn run_job(
         let code = if ok {
             None
         } else {
-            result.get("code").and_then(Value::as_str).map(str::to_owned)
+            result
+                .get("code")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
         };
         let operation_receipts = result
             .get("operation_receipts")
@@ -771,7 +847,10 @@ fn run_job(
             index: step_index,
             tool: tool.to_string(),
             ok,
-            revision: result.get("revision").and_then(Value::as_str).map(str::to_owned),
+            revision: result
+                .get("revision")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             code,
             operation_receipts,
         });
@@ -783,7 +862,15 @@ fn run_job(
             details["job_index"] = json!(index);
             details["step"] = json!(step_index);
             details["tool"] = json!(tool);
-            return job_failure(&id, &code, &message, details, started, step_reports, outputs);
+            return job_failure(
+                &id,
+                &code,
+                &message,
+                details,
+                started,
+                step_reports,
+                outputs,
+            );
         }
         if export_step {
             let content_end_sec = {
@@ -794,7 +881,10 @@ fn run_job(
                     .unwrap_or_else(|error| error.into_inner());
                 hifishifter_kernel::validation::latest_clip_end_sec(&timeline)
             };
-            let start_sec = result.get("start_sec").and_then(Value::as_f64).unwrap_or(0.0);
+            let start_sec = result
+                .get("start_sec")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
             let end_sec = result.get("end_sec").and_then(Value::as_f64).unwrap_or(0.0);
             let covers_content = end_sec + 1e-6 >= content_end_sec;
             let mut coverage = json!({
@@ -806,7 +896,9 @@ fn run_job(
             if let Some(source) = step.export_end_sec_source {
                 coverage["end_sec_source"] = json!(source.as_str());
             }
-            if !covers_content && step.export_end_sec_source == Some(ExportEndSecSource::OutputEndSec) {
+            if !covers_content
+                && step.export_end_sec_source == Some(ExportEndSecSource::OutputEndSec)
+            {
                 coverage["warnings"] = json!(["flow_export_truncated_explicit"]);
             }
             export_coverage = Some(coverage);
@@ -828,7 +920,11 @@ fn run_job(
         message: None,
         details: None,
         input: input_value,
-        resolved_vars: if job.vars.is_empty() { None } else { Some(resolved_vars) },
+        resolved_vars: if job.vars.is_empty() {
+            None
+        } else {
+            Some(resolved_vars)
+        },
         skipped: false,
         steps: step_reports,
         outputs,
@@ -858,7 +954,10 @@ pub fn output_record_from_result(result: &Value) -> Option<OutputRecord> {
             .and_then(Value::as_u64),
         sample_rate: result.get("sample_rate").and_then(Value::as_u64),
         channels: result.get("channels").and_then(Value::as_u64),
-        format: result.get("format").and_then(Value::as_str).map(str::to_owned),
+        format: result
+            .get("format")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         peak: result
             .get("peak_linear")
             .or_else(|| result.get("peak"))
@@ -942,7 +1041,10 @@ fn export_argument_hint(tool: &str, arguments: &Value) -> Option<&'static str> {
             "hfs_export_audio has no top-level channels field; set quality.channel_mode to \"mono\" or \"stereo\".",
         );
     }
-    if arguments.get("end_sec").is_some_and(|value| !value.is_number()) {
+    if arguments
+        .get("end_sec")
+        .is_some_and(|value| !value.is_number())
+    {
         return Some(
             "hfs_export_audio.end_sec must resolve to a number; check the flow variable used by output end_sec.",
         );
@@ -962,7 +1064,10 @@ fn annotate_curve_range_details(
     }
     let mut best: Option<(usize, f64, f64)> = None;
     for (index, operation) in operations.iter().enumerate() {
-        if let hifishifter_mcp_contract::Operation::TransformCurve { start_sec, end_sec, .. } = operation {
+        if let hifishifter_mcp_contract::Operation::TransformCurve {
+            start_sec, end_sec, ..
+        } = operation
+        {
             let candidate = (index, *start_sec, *end_sec);
             if best.is_none_or(|(_, _, best_end)| candidate.2 > best_end) {
                 best = Some(candidate);
@@ -973,10 +1078,14 @@ fn annotate_curve_range_details(
     // is the length the transform actually saw, not the pre-edit snapshot.
     let project_length_sec = best
         .map(|(index, _, _)| {
-            operations[..index].iter().fold(timeline.project_sec, |length, operation| match operation {
-                hifishifter_mcp_contract::Operation::SetProjectLength { seconds } => seconds.max(4.0),
-                _ => length,
-            })
+            operations[..index]
+                .iter()
+                .fold(timeline.project_sec, |length, operation| match operation {
+                    hifishifter_mcp_contract::Operation::SetProjectLength { seconds } => {
+                        seconds.max(4.0)
+                    }
+                    _ => length,
+                })
         })
         .unwrap_or(timeline.project_sec);
     if let Some(object) = details.as_object_mut() {
@@ -1017,7 +1126,11 @@ fn simulated_edit_result(
     normalization: Vec<Value>,
     operation: Vec<Value>,
 ) -> Value {
-    let before_tracks: HashSet<&str> = before.tracks.iter().map(|track| track.id.as_str()).collect();
+    let before_tracks: HashSet<&str> = before
+        .tracks
+        .iter()
+        .map(|track| track.id.as_str())
+        .collect();
     let before_clips: HashSet<&str> = before.clips.iter().map(|clip| clip.id.as_str()).collect();
     let created_track_ids: Vec<&str> = after
         .tracks
@@ -1088,7 +1201,9 @@ pub fn check_batch(
                 0,
                 Vec::new(),
                 Vec::new(),
-                vec![json!({ "code": error.code, "message": error.message, "details": error.details })],
+                vec![
+                    json!({ "code": error.code, "message": error.message, "details": error.details }),
+                ],
                 PreflightVerdict::Blocked,
                 0,
                 options,
@@ -1099,7 +1214,13 @@ pub fn check_batch(
     let mut config = base.clone();
     config.workspace = workspace.clone();
     let job_count = manifest.jobs.len();
-    let outcomes = run_check_jobs(&manifest, &config, &workspace, options.jobs, options.fail_fast);
+    let outcomes = run_check_jobs(
+        &manifest,
+        &config,
+        &workspace,
+        options.jobs,
+        options.fail_fast,
+    );
 
     let mut checked_steps = 0usize;
     let mut planned_steps = 0usize;
@@ -1198,12 +1319,15 @@ fn run_check_jobs(
                         index
                     };
                     let outcome = check_job(&manifest.jobs[index], index, config, workspace);
-                    outcomes.lock().unwrap_or_else(|error| error.into_inner())[index] = Some(outcome);
+                    outcomes.lock().unwrap_or_else(|error| error.into_inner())[index] =
+                        Some(outcome);
                 });
             }
         });
     }
-    outcomes.into_inner().unwrap_or_else(|error| error.into_inner())
+    outcomes
+        .into_inner()
+        .unwrap_or_else(|error| error.into_inner())
 }
 
 struct CheckJobOutcome {
@@ -1241,7 +1365,11 @@ fn check_job(
         let path = resolve_relative(Path::new(raw), &workspace);
         match hifishifter_kernel::audio_utils::try_read_audio_header_only(&path) {
             Some(info) => {
-                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
                 vars.insert("input.path".into(), json!(path.to_string_lossy()));
                 vars.insert("input.duration_sec".into(), json!(info.duration_sec));
                 vars.insert("input.sample_rate".into(), json!(info.sample_rate));
@@ -1312,8 +1440,11 @@ fn check_job(
     let mut state_known = timeline.is_some();
     let mut save_as_names: Vec<String> = Vec::new();
     let mut unknown_save_as: Vec<String> = Vec::new();
-    let mut remaining_reason: Option<&'static str> =
-        if job_blocked { Some("blocked_by_earlier_step") } else { None };
+    let mut remaining_reason: Option<&'static str> = if job_blocked {
+        Some("blocked_by_earlier_step")
+    } else {
+        None
+    };
 
     for (step_index, step) in job.steps.iter().enumerate() {
         let tool = step.tool.as_str();
@@ -1342,7 +1473,10 @@ fn check_job(
             }
             continue;
         }
-        if !crate::toolcall::tool_names().iter().any(|name| name == tool) {
+        if !crate::toolcall::tool_names()
+            .iter()
+            .any(|name| name == tool)
+        {
             let message = format!("unknown tool '{tool}'");
             let details = json!({
                 "job_index": job_index,
@@ -1699,31 +1833,32 @@ fn check_job(
                 let permissions = session.document.control.permissions_snapshot();
                 let protected = hifishifter_editor_service::path_safety::protected_paths(&session);
                 let mut assumed_ready = false;
-                let planned = match hifishifter_editor_service::export::plan_export_audio_with_protected(
-                    current_timeline,
-                    &current_revision,
-                    &permissions,
-                    &protected,
-                    &export,
-                    false,
-                ) {
-                    Ok(plan) => Ok(plan),
-                    Err(failure)
-                        if failure.code == "RENDER_NOT_READY"
-                            && assumed_ready_targets.contains("clip_render") =>
-                    {
-                        assumed_ready = true;
-                        hifishifter_editor_service::export::plan_export_audio_with_protected(
-                            current_timeline,
-                            &current_revision,
-                            &permissions,
-                            &protected,
-                            &export,
-                            true,
-                        )
-                    }
-                    Err(failure) => Err(failure),
-                };
+                let planned =
+                    match hifishifter_editor_service::export::plan_export_audio_with_protected(
+                        current_timeline,
+                        &current_revision,
+                        &permissions,
+                        &protected,
+                        &export,
+                        false,
+                    ) {
+                        Ok(plan) => Ok(plan),
+                        Err(failure)
+                            if failure.code == "RENDER_NOT_READY"
+                                && assumed_ready_targets.contains("clip_render") =>
+                        {
+                            assumed_ready = true;
+                            hifishifter_editor_service::export::plan_export_audio_with_protected(
+                                current_timeline,
+                                &current_revision,
+                                &permissions,
+                                &protected,
+                                &export,
+                                true,
+                            )
+                        }
+                        Err(failure) => Err(failure),
+                    };
                 match planned {
                     Ok(plan) => {
                         let content_end_sec =
@@ -1744,8 +1879,9 @@ fn check_job(
                             Some(source) if source != ExportEndSecSource::OutputEndSec
                         );
                         if !covers_content && defaulted_window {
-                            let source_text =
-                                source.map(ExportEndSecSource::as_str).unwrap_or("the input duration");
+                            let source_text = source
+                                .map(ExportEndSecSource::as_str)
+                                .unwrap_or("the input duration");
                             let message = format!(
                                 "the export window ends at {}s but the edited content ends at {}s; end_sec came from {}",
                                 plan.end_sec, content_end_sec, source_text
@@ -1827,7 +1963,8 @@ fn check_job(
                     Err(failure) => {
                         let value = failure.value();
                         let (code, message, details) = failure_parts(&value);
-                        let details = annotate_failure_details(details, job_index, step_index, tool);
+                        let details =
+                            annotate_failure_details(details, job_index, step_index, tool);
                         errors.push(json!({
                             "code": code,
                             "message": message,
@@ -1962,7 +2099,8 @@ fn check_job(
                 let current_revision = HeadlessSession::revision_for(current_timeline);
                 if let Some(expected) = edit.expected_revision.as_deref() {
                     if expected != current_revision {
-                        let message = "the simulated project changed since the revision you supplied";
+                        let message =
+                            "the simulated project changed since the revision you supplied";
                         let details = json!({
                             "job_index": job_index,
                             "step": step_index,
@@ -2038,9 +2176,13 @@ fn check_job(
                     Err(failure) => {
                         let value = failure.value();
                         let (code, message, details) = failure_parts(&value);
-                        let details = annotate_failure_details(details, job_index, step_index, tool);
                         let details =
-                            annotate_curve_range_details(details, &edit.operations, current_timeline);
+                            annotate_failure_details(details, job_index, step_index, tool);
+                        let details = annotate_curve_range_details(
+                            details,
+                            &edit.operations,
+                            current_timeline,
+                        );
                         errors.push(json!({
                             "code": code,
                             "message": message,
@@ -2178,7 +2320,11 @@ fn finish_check(
         errors.truncate(max);
     }
 
-    let job_verdicts = verdict_counts(job_summaries.iter().filter_map(|job| job["verdict"].as_str()));
+    let job_verdicts = verdict_counts(
+        job_summaries
+            .iter()
+            .filter_map(|job| job["verdict"].as_str()),
+    );
     let step_verdicts = verdict_counts(
         job_summaries
             .iter()
@@ -2258,15 +2404,21 @@ fn collect_placeholder_strings(value: &Value, out: &mut Vec<String>) {
                 }
             }
         }
-        Value::Array(items) => items.iter().for_each(|item| collect_placeholder_strings(item, out)),
-        Value::Object(map) => map.values().for_each(|item| collect_placeholder_strings(item, out)),
+        Value::Array(items) => items
+            .iter()
+            .for_each(|item| collect_placeholder_strings(item, out)),
+        Value::Object(map) => map
+            .values()
+            .for_each(|item| collect_placeholder_strings(item, out)),
         _ => {}
     }
 }
 
 /// Resolve the path-like fields of one tool call against the batch workspace.
 fn resolve_tool_paths(tool: &str, arguments: &mut Value, workspace: &Path) {
-    let Some(object) = arguments.as_object_mut() else { return };
+    let Some(object) = arguments.as_object_mut() else {
+        return;
+    };
     let keys: &[&str] = match tool {
         "hfs_export_audio" => &[
             "output_path",
@@ -2290,13 +2442,20 @@ fn resolve_tool_paths(tool: &str, arguments: &mut Value, workspace: &Path) {
 }
 
 fn resolve_relative(path: &Path, workspace: &Path) -> PathBuf {
-    if path.is_absolute() { path.to_path_buf() } else { workspace.join(path) }
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        workspace.join(path)
+    }
 }
 
 fn resolve_variables(value: &Value, vars: &Map<String, Value>) -> Result<Value, String> {
     match value {
         Value::String(text) => resolve_string(text, vars),
-        Value::Array(items) => items.iter().map(|item| resolve_variables(item, vars)).collect(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| resolve_variables(item, vars))
+            .collect(),
         Value::Object(map) => {
             let mut out = Map::new();
             for (key, item) in map {
@@ -2349,14 +2508,23 @@ mod tests {
         vars.insert("input.duration_sec".into(), json!(12.5));
         vars.insert("input.channels".into(), json!(2));
         vars.insert("input.path".into(), json!("D:/in/clip.wav"));
-        vars.insert("step.output".into(), json!({ "path": "a.wav", "bytes": 10 }));
+        vars.insert(
+            "step.output".into(),
+            json!({ "path": "a.wav", "bytes": 10 }),
+        );
         vars
     }
 
     #[test]
     fn whole_placeholder_preserves_json_type() {
-        assert_eq!(resolve_string("{{input.duration_sec}}", &vars()).unwrap(), json!(12.5));
-        assert_eq!(resolve_string("{{input.channels}}", &vars()).unwrap(), json!(2));
+        assert_eq!(
+            resolve_string("{{input.duration_sec}}", &vars()).unwrap(),
+            json!(12.5)
+        );
+        assert_eq!(
+            resolve_string("{{input.channels}}", &vars()).unwrap(),
+            json!(2)
+        );
         assert_eq!(
             resolve_string("{{step.output}}", &vars()).unwrap(),
             json!({ "path": "a.wav", "bytes": 10 })
@@ -2377,7 +2545,9 @@ mod tests {
 
     #[test]
     fn unresolved_placeholder_is_an_error() {
-        assert!(resolve_string("{{input.missing}}", &vars()).unwrap_err().contains("unresolved"));
+        assert!(resolve_string("{{input.missing}}", &vars())
+            .unwrap_err()
+            .contains("unresolved"));
         assert!(resolve_string("prefix-{{input.missing}}", &vars()).is_err());
     }
 
@@ -2391,10 +2561,20 @@ mod tests {
         });
         resolve_tool_paths("hfs_export_audio", &mut args, workspace);
         assert!(Path::new(args["output_path"].as_str().unwrap()).is_absolute());
-        assert!(args["output_path"].as_str().unwrap().ends_with("clip-01-C4.wav"));
-        assert!(args["split_tracks_dir"].as_str().unwrap().ends_with("split"));
+        assert!(args["output_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("clip-01-C4.wav"));
+        assert!(args["split_tracks_dir"]
+            .as_str()
+            .unwrap()
+            .ends_with("split"));
 
-        let absolute_path = if cfg!(windows) { "C:\\abs\\out.wav" } else { "/abs/out.wav" };
+        let absolute_path = if cfg!(windows) {
+            "C:\\abs\\out.wav"
+        } else {
+            "/abs/out.wav"
+        };
         let mut absolute = json!({ "output_path": absolute_path });
         resolve_tool_paths("hfs_export_audio", &mut absolute, workspace);
         assert_eq!(absolute["output_path"], json!(absolute_path));
@@ -2416,7 +2596,11 @@ mod tests {
     #[test]
     fn export_argument_hint_only_applies_to_export_audio() {
         assert!(export_argument_hint("hfs_export_audio", &json!({"channels": 1})).is_some());
-        assert!(export_argument_hint("hfs_export_audio", &json!({"quality": {"channel_mode": "mono"}})).is_none());
+        assert!(export_argument_hint(
+            "hfs_export_audio",
+            &json!({"quality": {"channel_mode": "mono"}})
+        )
+        .is_none());
         assert!(export_argument_hint("hfs_edit", &json!({"channels": 1})).is_none());
         assert!(export_argument_hint("hfs_export_audio", &json!({"end_sec": "oops"})).is_some());
         assert!(export_argument_hint("hfs_export_audio", &json!({"end_sec": 2.0})).is_none());
@@ -2424,7 +2608,8 @@ mod tests {
 
     #[test]
     fn manifest_unknown_fields_report_a_json_pointer() {
-        let text = r#"{"schema":"hifs-headless-batch/1","jobs":[{"id":"a","steps":[],"argumets":{}}]}"#;
+        let text =
+            r#"{"schema":"hifs-headless-batch/1","jobs":[{"id":"a","steps":[],"argumets":{}}]}"#;
         let error = parse_manifest(text).unwrap_err();
         assert_eq!(error.code, "INVALID_ARGUMENT");
         assert_eq!(error.details["pointer"], "/jobs/0/argumets");
@@ -2432,7 +2617,8 @@ mod tests {
 
     #[test]
     fn placeholder_scan_finds_nested_names() {
-        let value = json!({"a": "{{input.path}}", "b": ["x-{{job.id}}", {"c": "{{edit.created_ids}}"}]});
+        let value =
+            json!({"a": "{{input.path}}", "b": ["x-{{job.id}}", {"c": "{{edit.created_ids}}"}]});
         let mut names = placeholders_in(&value);
         names.sort();
         assert_eq!(names, vec!["edit.created_ids", "input.path", "job.id"]);

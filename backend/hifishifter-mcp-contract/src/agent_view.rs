@@ -183,10 +183,19 @@ mod tests {
 
     #[test]
     fn guide_source_serializes_to_the_public_strings() {
-        assert_eq!(serde_json::to_value(GuideSource::Resource).unwrap(), "resource");
-        assert_eq!(serde_json::to_value(GuideSource::Embedded).unwrap(), "embedded");
+        assert_eq!(
+            serde_json::to_value(GuideSource::Resource).unwrap(),
+            "resource"
+        );
+        assert_eq!(
+            serde_json::to_value(GuideSource::Embedded).unwrap(),
+            "embedded"
+        );
         assert_eq!(serde_json::to_value(GuideSource::Repo).unwrap(), "repo");
-        assert_eq!(serde_json::to_value(GuideSource::Missing).unwrap(), "missing");
+        assert_eq!(
+            serde_json::to_value(GuideSource::Missing).unwrap(),
+            "missing"
+        );
     }
 
     #[test]
@@ -267,17 +276,35 @@ mod tests {
     #[test]
     fn client_config_builders_keep_the_server_name_and_auth_shape() {
         let http = http_client_config("HiFiShifter", "http://127.0.0.1:1/mcp", Some("abc"), false);
-        assert_eq!(http["mcpServers"]["HiFiShifter"]["url"], "http://127.0.0.1:1/mcp");
+        assert_eq!(
+            http["mcpServers"]["HiFiShifter"]["url"],
+            "http://127.0.0.1:1/mcp"
+        );
         assert_eq!(
             http["mcpServers"]["HiFiShifter"]["headers"]["Authorization"],
             "Bearer abc"
         );
         assert!(http["mcpServers"]["HiFiShifter"].get("type").is_none());
 
-        let plugin = http_client_config("HiFiShifter-Plugin", "http://127.0.0.1:2/mcp", Some("t"), true);
-        assert_eq!(plugin["mcpServers"]["HiFiShifter-Plugin"]["type"], "streamable-http");
+        let plugin = http_client_config(
+            "HiFiShifter-Plugin",
+            "http://127.0.0.1:2/mcp",
+            Some("t"),
+            true,
+        );
+        assert_eq!(
+            plugin["mcpServers"]["HiFiShifter-Plugin"]["type"],
+            "streamable-http"
+        );
 
-        let stdio = stdio_client_config("HiFiShifter-Plugin", "C:/HiFiShifter.exe", &["--mcp-stdio", "--mcp-plugin"]);
-        assert_eq!(stdio["mcpServers"]["HiFiShifter-Plugin"]["args"][1], "--mcp-plugin");
+        let stdio = stdio_client_config(
+            "HiFiShifter-Plugin",
+            "C:/HiFiShifter.exe",
+            &["--mcp-stdio", "--mcp-plugin"],
+        );
+        assert_eq!(
+            stdio["mcpServers"]["HiFiShifter-Plugin"]["args"][1],
+            "--mcp-plugin"
+        );
     }
 }

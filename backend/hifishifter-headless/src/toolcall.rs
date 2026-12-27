@@ -4,7 +4,11 @@ use hifishifter_mcp::*;
 use serde_json::Value;
 
 fn parse<T: serde::de::DeserializeOwned>(tool: &str, args: Value) -> Result<T, String> {
-    let args = if args.is_null() { serde_json::json!({}) } else { args };
+    let args = if args.is_null() {
+        serde_json::json!({})
+    } else {
+        args
+    };
     serde_json::from_value(args).map_err(|error| format!("invalid arguments for {tool}: {error}"))
 }
 
@@ -58,7 +62,9 @@ mod tests {
 
     #[test]
     fn validate_tool_maps_to_editor_request() {
-        let request = editor_request_from_tool("hfs_validate", serde_json::json!({ "check_media": true })).unwrap();
+        let request =
+            editor_request_from_tool("hfs_validate", serde_json::json!({ "check_media": true }))
+                .unwrap();
         match request {
             EditorRequest::Validate(validate) => assert_eq!(validate.check_media, Some(true)),
             other => panic!("unexpected request: {other:?}"),

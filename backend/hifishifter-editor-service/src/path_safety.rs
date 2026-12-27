@@ -346,10 +346,7 @@ pub fn allowed_roots(control: &McpControl) -> Result<Vec<PathBuf>, Failure> {
     Ok(roots)
 }
 
-pub fn is_allowed(
-    control: &McpControl,
-    candidate: &Path,
-) -> Result<Option<PathBuf>, Failure> {
+pub fn is_allowed(control: &McpControl, candidate: &Path) -> Result<Option<PathBuf>, Failure> {
     for root in allowed_roots(control)? {
         if path_boundary_contains(&root, candidate) {
             return Ok(Some(root));
@@ -393,10 +390,7 @@ pub fn read_allowed_roots(control: &McpControl) -> Result<Vec<PathBuf>, Failure>
 
 /// Like `is_allowed`, but also accepts read-only roots. Use for reads only;
 /// writes must go through `is_allowed` so a read-only root can never be written.
-pub fn is_allowed_read(
-    control: &McpControl,
-    candidate: &Path,
-) -> Result<Option<PathBuf>, Failure> {
+pub fn is_allowed_read(control: &McpControl, candidate: &Path) -> Result<Option<PathBuf>, Failure> {
     for root in read_allowed_roots(control)? {
         if path_boundary_contains(&root, candidate) {
             return Ok(Some(root));
@@ -491,7 +485,9 @@ pub fn protected_paths(state: &dyn EditorHost) -> Vec<PathBuf> {
         .path
         .clone()
         .map(PathBuf::from);
-    let timeline = state.timeline().lock()
+    let timeline = state
+        .timeline()
+        .lock()
         .unwrap_or_else(|error| error.into_inner());
     protected_paths_from_timeline(&timeline, project_path.as_deref())
 }
@@ -913,7 +909,10 @@ mod tests {
         let root = Path::new("D:/work/out");
         let candidate = Path::new("D:\\work\\out\\file.wav");
         assert!(path_boundary_contains(root, candidate));
-        assert!(!path_boundary_contains(root, Path::new("D:\\work\\output\\file.wav")));
+        assert!(!path_boundary_contains(
+            root,
+            Path::new("D:\\work\\output\\file.wav")
+        ));
     }
 
     fn authorized_state(root: &Path) -> (crate::document::DocumentRuntime, McpControl) {
@@ -938,15 +937,8 @@ mod tests {
         let raw = dir.path().join("out.txt").to_string_lossy().to_string();
         let resolved = ensure_allowed_output(&state, &control, &raw, "output", false).unwrap();
         assert!(!resolved.display().contains("\\\\?\\"));
-        let (written, bytes, _) = write_bytes_atomic_resolved(
-            &state,
-            &control,
-            &resolved,
-            "output",
-            b"x",
-            true,
-        )
-        .unwrap();
+        let (written, bytes, _) =
+            write_bytes_atomic_resolved(&state, &control, &resolved, "output", b"x", true).unwrap();
         assert_eq!(written.io(), resolved.io());
         assert_eq!(bytes, 1);
         assert_eq!(std::fs::read(resolved.io()).unwrap(), b"x");
@@ -973,7 +965,11 @@ mod tests {
         .unwrap_err();
         assert_eq!(failure.code, "MCP_PATH_NOT_ALLOWED");
         assert_eq!(
-            failure.details.as_ref().and_then(|d| d.get("reason")).and_then(|v| v.as_str()),
+            failure
+                .details
+                .as_ref()
+                .and_then(|d| d.get("reason"))
+                .and_then(|v| v.as_str()),
             Some("verbatim_prefix")
         );
         // The resolved entry is the supported way to write the same target.

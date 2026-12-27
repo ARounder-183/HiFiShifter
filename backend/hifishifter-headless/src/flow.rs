@@ -7,7 +7,7 @@
 
 use crate::batch::{
     check_batch, run_batch, BatchInput, BatchJob, BatchManifest, BatchOptions, BatchProject,
-    BatchStep, ExportEndSecSource, BATCH_SCHEMA, CheckOptions, MAX_BATCH_JOBS,
+    BatchStep, CheckOptions, ExportEndSecSource, BATCH_SCHEMA, MAX_BATCH_JOBS,
 };
 use crate::config::HeadlessConfig;
 use crate::envelope::{self, Warning};
@@ -263,7 +263,9 @@ fn normalized_number(value: f64) -> Value {
     if value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64 {
         Value::Number(Number::from(value as i64))
     } else {
-        Number::from_f64(value).map(Value::Number).unwrap_or(Value::Null)
+        Number::from_f64(value)
+            .map(Value::Number)
+            .unwrap_or(Value::Null)
     }
 }
 
@@ -361,7 +363,10 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
 }
 
 fn parse_value_token(text: &str) -> Result<(Value, usize), String> {
-    let ch = text.chars().next().ok_or_else(|| "missing value".to_string())?;
+    let ch = text
+        .chars()
+        .next()
+        .ok_or_else(|| "missing value".to_string())?;
     if ch == '"' {
         let mut escaped = false;
         for (index, current) in text.char_indices() {
@@ -428,8 +433,8 @@ fn parse_value_token(text: &str) -> Result<(Value, usize), String> {
         }
     }
     let token = &text[..end];
-    let value = serde_json::from_str::<Value>(token)
-        .unwrap_or_else(|_| Value::String(token.to_string()));
+    let value =
+        serde_json::from_str::<Value>(token).unwrap_or_else(|_| Value::String(token.to_string()));
     Ok((value, end))
 }
 
@@ -525,7 +530,14 @@ fn parse_param_line(
     base_column: usize,
 ) -> Result<FlowParam, FlowError> {
     let tokens = tokenize(rest).map_err(|message| {
-        error_at(source, line, base_column, Some("param"), "flow_syntax", message)
+        error_at(
+            source,
+            line,
+            base_column,
+            Some("param"),
+            "flow_syntax",
+            message,
+        )
     })?;
     if tokens.len() < 4 || tokens.len() > 5 || tokens[2].text != "=" {
         return Err(error_at(
@@ -566,8 +578,13 @@ fn parse_param_line(
     let default_text = tokens[3].text.as_str();
     let default = match input_type {
         FlowParamType::Number => {
-            let value = default_text.parse::<f64>().ok().filter(|value| value.is_finite()).ok_or_else(|| {
-                error_at(
+            let value =
+                default_text
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite())
+                    .ok_or_else(|| {
+                        error_at(
                     source,
                     line,
                     base_column + tokens[3].start,
@@ -575,7 +592,7 @@ fn parse_param_line(
                     "flow_param_type",
                     format!("param '{name}' expects a finite number default, got '{default_text}'"),
                 )
-            })?;
+                    })?;
             normalized_number(value)
         }
         FlowParamType::Boolean => match default_text {
@@ -655,7 +672,9 @@ fn parse_param_line(
                 )
             })?);
         }
-        if min.is_some_and(|value| !value.is_finite()) || max.is_some_and(|value| !value.is_finite()) {
+        if min.is_some_and(|value| !value.is_finite())
+            || max.is_some_and(|value| !value.is_finite())
+        {
             return Err(error_at(
                 source,
                 line,
@@ -737,7 +756,12 @@ fn normalize_var_expression(expression: &str) -> Result<String, String> {
                 break;
             }
         }
-        if name.is_empty() || !name.chars().next().is_some_and(|first| first.is_ascii_alphabetic() || first == '_') {
+        if name.is_empty()
+            || !name
+                .chars()
+                .next()
+                .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        {
             return Err("'$' must be followed by a parameter or variable name".to_string());
         }
         out.push_str("vars.");
@@ -746,7 +770,12 @@ fn normalize_var_expression(expression: &str) -> Result<String, String> {
     Ok(out)
 }
 
-fn parse_var_line(rest: &str, source: &str, line: usize, base_column: usize) -> Result<FlowVar, FlowError> {
+fn parse_var_line(
+    rest: &str,
+    source: &str,
+    line: usize,
+    base_column: usize,
+) -> Result<FlowVar, FlowError> {
     let Some((name, expression)) = rest.split_once('=') else {
         return Err(error_at(
             source,
@@ -780,12 +809,27 @@ fn parse_var_line(rest: &str, source: &str, line: usize, base_column: usize) -> 
         ));
     }
     let normalized = normalize_var_expression(expression).map_err(|message| {
-        error_at(source, line, base_column, Some("var"), "flow_syntax", message)
+        error_at(
+            source,
+            line,
+            base_column,
+            Some("var"),
+            "flow_syntax",
+            message,
+        )
     })?;
-    Ok(FlowVar { name: name.to_string(), expr: normalized })
+    Ok(FlowVar {
+        name: name.to_string(),
+        expr: normalized,
+    })
 }
 
-fn parse_step_line(rest: &str, source: &str, line: usize, base_column: usize) -> Result<FlowStep, FlowError> {
+fn parse_step_line(
+    rest: &str,
+    source: &str,
+    line: usize,
+    base_column: usize,
+) -> Result<FlowStep, FlowError> {
     let rest = rest.trim();
     if rest.is_empty() {
         return Err(error_at(
@@ -828,7 +872,10 @@ fn parse_step_line(rest: &str, source: &str, line: usize, base_column: usize) ->
         }
         arguments.insert(key, value);
     }
-    Ok(FlowStep::Call { name: name.to_string(), arguments })
+    Ok(FlowStep::Call {
+        name: name.to_string(),
+        arguments,
+    })
 }
 
 /// The first `$name` that appears outside a JSON string in `text`.
@@ -867,7 +914,10 @@ fn bare_dollar_reference(text: &str) -> Option<String> {
             }
         }
         if !name.is_empty()
-            && name.chars().next().is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            && name
+                .chars()
+                .next()
+                .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
         {
             return Some(name);
         }
@@ -875,7 +925,12 @@ fn bare_dollar_reference(text: &str) -> Option<String> {
     None
 }
 
-fn parse_raw_line(rest: &str, source: &str, line: usize, base_column: usize) -> Result<FlowStep, FlowError> {
+fn parse_raw_line(
+    rest: &str,
+    source: &str,
+    line: usize,
+    base_column: usize,
+) -> Result<FlowStep, FlowError> {
     let rest = rest.trim();
     if rest.is_empty() {
         return Err(error_at(
@@ -928,8 +983,12 @@ fn parse_output_line(
     line: usize,
     base_column: usize,
 ) -> Result<Vec<(String, Value)>, FlowError> {
-    parse_key_value_list(rest, source, line, base_column, "flow_syntax", "output")
-        .map(|items| items.into_iter().map(|(key, value, _)| (key, value)).collect())
+    parse_key_value_list(rest, source, line, base_column, "flow_syntax", "output").map(|items| {
+        items
+            .into_iter()
+            .map(|(key, value, _)| (key, value))
+            .collect()
+    })
 }
 
 /// Parse one `.hifs` flow document. The syntax is deliberately line-oriented:
@@ -1071,9 +1130,16 @@ pub fn parse_flow_text(text: &str, source: &str) -> Result<FlowDefinition, FlowE
     validate_flow_definition(&definition).map_err(|mut error| {
         if let Some(details) = error.details.as_object_mut() {
             details.entry("file").or_insert_with(|| json!(source));
-            let step_index = details.get("step_index").and_then(Value::as_u64).map(|index| index as usize);
-            let location = step_index.and_then(|index| step_locations.get(index)).copied();
-            details.entry("line").or_insert_with(|| json!(location.map(|(line, _)| line).unwrap_or(1)));
+            let step_index = details
+                .get("step_index")
+                .and_then(Value::as_u64)
+                .map(|index| index as usize);
+            let location = step_index
+                .and_then(|index| step_locations.get(index))
+                .copied();
+            details
+                .entry("line")
+                .or_insert_with(|| json!(location.map(|(line, _)| line).unwrap_or(1)));
             details
                 .entry("column")
                 .or_insert_with(|| json!(location.map(|(_, column)| column).unwrap_or(1)));
@@ -1088,7 +1154,10 @@ pub fn parse_flow_text(text: &str, source: &str) -> Result<FlowDefinition, FlowE
 
 /// Replace `$name` references inside a JSON value with `{{vars.name}}` placeholders.
 /// Exact strings keep JSON type through the existing batch placeholder resolver.
-pub fn substitute_dollar_refs(value: &Value, available: &HashSet<String>) -> Result<Value, FlowError> {
+pub fn substitute_dollar_refs(
+    value: &Value,
+    available: &HashSet<String>,
+) -> Result<Value, FlowError> {
     match value {
         Value::String(text) => substitute_dollar_refs_string(text, available).map(Value::String),
         Value::Array(items) => items
@@ -1107,7 +1176,10 @@ pub fn substitute_dollar_refs(value: &Value, available: &HashSet<String>) -> Res
     }
 }
 
-fn substitute_dollar_refs_string(text: &str, available: &HashSet<String>) -> Result<String, FlowError> {
+fn substitute_dollar_refs_string(
+    text: &str,
+    available: &HashSet<String>,
+) -> Result<String, FlowError> {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.char_indices().peekable();
     while let Some((index, ch)) = chars.next() {
@@ -1124,7 +1196,12 @@ fn substitute_dollar_refs_string(text: &str, available: &HashSet<String>) -> Res
                 break;
             }
         }
-        if name.is_empty() || !name.chars().next().is_some_and(|first| first.is_ascii_alphabetic() || first == '_') {
+        if name.is_empty()
+            || !name
+                .chars()
+                .next()
+                .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        {
             out.push('$');
             continue;
         }
@@ -1183,7 +1260,9 @@ fn validate_param(param: &FlowParam) -> Result<(), FlowError> {
                     ));
                 }
             }
-            if param.min.is_some_and(|min| default < min) || param.max.is_some_and(|max| default > max) {
+            if param.min.is_some_and(|min| default < min)
+                || param.max.is_some_and(|max| default > max)
+            {
                 return Err(FlowError::invalid(
                     "flow_param_range",
                     format!("param '{}' default is outside its range", param.name),
@@ -1283,31 +1362,39 @@ pub fn validate_flow_definition(definition: &FlowDefinition) -> Result<(), FlowE
     for (index, step) in definition.steps.iter().enumerate() {
         match step {
             FlowStep::Call { name, arguments } => {
-                let arguments: Map<String, Value> = arguments.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                let compiled = flow_steps::compile_step(name, &arguments, &available, index, &context).map_err(|mut error| {
-                    if let Some(object) = error.details.as_object_mut() {
-                        object.insert("step_index".to_string(), json!(index));
-                    }
-                    error
-                })?;
+                let arguments: Map<String, Value> = arguments
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                let compiled =
+                    flow_steps::compile_step(name, &arguments, &available, index, &context)
+                        .map_err(|mut error| {
+                            if let Some(object) = error.details.as_object_mut() {
+                                object.insert("step_index".to_string(), json!(index));
+                            }
+                            error
+                        })?;
                 for operation in &compiled.operations {
                     flow_steps::observe_operation(&mut context, operation);
                 }
             }
             FlowStep::Raw { operation } => {
-                if !operation.is_object() || !operation.get("kind").and_then(Value::as_str).is_some() {
+                if !operation.is_object()
+                    || !operation.get("kind").and_then(Value::as_str).is_some()
+                {
                     return Err(FlowError::invalid(
                         "flow_syntax",
                         "raw step must be a JSON object with a string 'kind' field",
                         json!({ "step_index": index }),
                     ));
                 }
-                let operation = substitute_dollar_refs(operation, &available).map_err(|mut error| {
-                    if let Some(object) = error.details.as_object_mut() {
-                        object.insert("step_index".to_string(), json!(index));
-                    }
-                    error
-                })?;
+                let operation =
+                    substitute_dollar_refs(operation, &available).map_err(|mut error| {
+                        if let Some(object) = error.details.as_object_mut() {
+                            object.insert("step_index".to_string(), json!(index));
+                        }
+                        error
+                    })?;
                 flow_steps::observe_operation(&mut context, &operation);
             }
         }
@@ -1342,7 +1429,9 @@ fn validate_flow_output_references(
         let Some(name) = flow_reference_name(text) else {
             return Err(FlowError::invalid(
                 "flow_output_value_invalid",
-                format!("{field} must be a number or one whole flow reference ($name); got '{text}'"),
+                format!(
+                    "{field} must be a number or one whole flow reference ($name); got '{text}'"
+                ),
                 json!({
                     "field": field,
                     "value": text,
@@ -1444,20 +1533,30 @@ pub fn load_flow(source: &str, workspace: &Path) -> Result<LoadedFlow, FlowError
         let available = flow_builtins::ids();
         return Err(FlowError::invalid(
             "flow_unknown",
-            format!("unknown flow '{source}'; available: {}", available.join(", ")),
+            format!(
+                "unknown flow '{source}'; available: {}",
+                available.join(", ")
+            ),
             json!({ "flow": source, "available": available }),
         ));
     }
     let path = if source == "-" {
         PathBuf::from("-")
     } else {
-        crate::cli_paths::resolve_cli_path(source, workspace)
-            .map_err(FlowError::from_failure)?
+        crate::cli_paths::resolve_cli_path(source, workspace).map_err(FlowError::from_failure)?
     };
     let text = read_flow_file(&path)?;
-    let label = if source == "-" { "<stdin>".to_string() } else { path.to_string_lossy().to_string() };
+    let label = if source == "-" {
+        "<stdin>".to_string()
+    } else {
+        path.to_string_lossy().to_string()
+    };
     let mut definition = parse_flow_text(&text, &label)?;
-    let id = if source == "-" { "stdin".to_string() } else { flow_file_id(&path) };
+    let id = if source == "-" {
+        "stdin".to_string()
+    } else {
+        flow_file_id(&path)
+    };
     definition.id = Some(id.clone());
     if definition.name.is_none() {
         definition.name = Some(id.clone());
@@ -1506,8 +1605,13 @@ pub fn flow_from_steps(steps: &[String]) -> Result<LoadedFlow, FlowError> {
     validate_flow_definition(&definition).map_err(|mut error| {
         if let Some(details) = error.details.as_object_mut() {
             details.entry("file").or_insert_with(|| json!("<--step>"));
-            let step_index = details.get("step_index").and_then(Value::as_u64).unwrap_or(0);
-            details.entry("line").or_insert_with(|| json!(step_index + 1));
+            let step_index = details
+                .get("step_index")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            details
+                .entry("line")
+                .or_insert_with(|| json!(step_index + 1));
             details.entry("column").or_insert_with(|| json!(1));
             details.entry("field").or_insert_with(|| json!("step"));
         }
@@ -1538,7 +1642,9 @@ fn parse_set_syntax(sets: &[String]) -> Result<Vec<(&str, &str)>, FlowError> {
         if !is_valid_name(name) {
             return Err(FlowError::invalid(
                 "flow_param_malformed",
-                format!("--set param name '{name}' is invalid; names must match [A-Za-z_][A-Za-z0-9_]*"),
+                format!(
+                    "--set param name '{name}' is invalid; names must match [A-Za-z_][A-Za-z0-9_]*"
+                ),
                 json!({ "argument": raw, "expected": "NAME=VALUE" }),
             ));
         }
@@ -1550,17 +1656,28 @@ fn parse_set_syntax(sets: &[String]) -> Result<Vec<(&str, &str)>, FlowError> {
 fn parse_param_text(param: &FlowParam, text: &str) -> Result<Value, FlowError> {
     match param.input_type {
         FlowParamType::Number => {
-            let value = text.parse::<f64>().ok().filter(|value| value.is_finite()).ok_or_else(|| {
-                FlowError::invalid(
-                    "flow_param_type",
-                    format!("flow param '{}' expects a finite number, got '{text}'", param.name),
-                    json!({ "param": param.name, "expected": "number", "actual": text }),
-                )
-            })?;
-            if param.min.is_some_and(|min| value < min) || param.max.is_some_and(|max| value > max) {
+            let value = text
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| {
+                    FlowError::invalid(
+                        "flow_param_type",
+                        format!(
+                            "flow param '{}' expects a finite number, got '{text}'",
+                            param.name
+                        ),
+                        json!({ "param": param.name, "expected": "number", "actual": text }),
+                    )
+                })?;
+            if param.min.is_some_and(|min| value < min) || param.max.is_some_and(|max| value > max)
+            {
                 return Err(FlowError::invalid(
                     "flow_param_range",
-                    format!("flow param '{}' value {value} is outside its range", param.name),
+                    format!(
+                        "flow param '{}' value {value} is outside its range",
+                        param.name
+                    ),
                     json!({
                         "param": param.name,
                         "min": param.min.map(normalized_number),
@@ -1576,7 +1693,10 @@ fn parse_param_text(param: &FlowParam, text: &str) -> Result<Value, FlowError> {
             "false" => Ok(Value::Bool(false)),
             _ => Err(FlowError::invalid(
                 "flow_param_type",
-                format!("flow param '{}' expects true or false, got '{text}'", param.name),
+                format!(
+                    "flow param '{}' expects true or false, got '{text}'",
+                    param.name
+                ),
                 json!({ "param": param.name, "expected": "boolean", "actual": text }),
             )),
         },
@@ -1585,16 +1705,26 @@ fn parse_param_text(param: &FlowParam, text: &str) -> Result<Value, FlowError> {
 }
 
 /// Resolve defaults plus `--set NAME=VALUE` overrides.
-pub fn resolve_flow_params(definition: &FlowDefinition, sets: &[String]) -> Result<Map<String, Value>, FlowError> {
+pub fn resolve_flow_params(
+    definition: &FlowDefinition,
+    sets: &[String],
+) -> Result<Map<String, Value>, FlowError> {
     let parsed = parse_set_syntax(sets)?;
     let mut seen = HashSet::new();
     for (name, _) in &parsed {
         if !definition.params.iter().any(|param| param.name == *name) {
-            let available: Vec<&str> = definition.params.iter().map(|param| param.name.as_str()).collect();
+            let available: Vec<&str> = definition
+                .params
+                .iter()
+                .map(|param| param.name.as_str())
+                .collect();
             let list = available.join(", ");
             return Err(FlowError::invalid(
                 "flow_param_unknown",
-                format!("flow '{}' has no param '{name}'; available: {list}", definition.id.as_deref().unwrap_or("inline")),
+                format!(
+                    "flow '{}' has no param '{name}'; available: {list}",
+                    definition.id.as_deref().unwrap_or("inline")
+                ),
                 json!({
                     "param": name,
                     "available": available,
@@ -1612,20 +1742,30 @@ pub fn resolve_flow_params(definition: &FlowDefinition, sets: &[String]) -> Resu
     }
     let mut overrides = Map::new();
     for (name, text) in parsed {
-        let param = definition.params.iter().find(|param| param.name == name).expect("checked above");
+        let param = definition
+            .params
+            .iter()
+            .find(|param| param.name == name)
+            .expect("checked above");
         overrides.insert(name.to_string(), parse_param_text(param, text)?);
     }
     let mut values = Map::new();
     for param in &definition.params {
         values.insert(
             param.name.clone(),
-            overrides.get(&param.name).cloned().unwrap_or_else(|| param.default.clone()),
+            overrides
+                .get(&param.name)
+                .cloned()
+                .unwrap_or_else(|| param.default.clone()),
         );
     }
     Ok(values)
 }
 
-fn effective_definition(definition: &FlowDefinition, params: &Map<String, Value>) -> FlowDefinition {
+fn effective_definition(
+    definition: &FlowDefinition,
+    params: &Map<String, Value>,
+) -> FlowDefinition {
     let mut clone = definition.clone();
     for param in &mut clone.params {
         if let Some(value) = params.get(&param.name) {
@@ -1646,7 +1786,11 @@ fn export_arguments(
     map.insert("output_path".into(), json!(output_path.to_string_lossy()));
     map.insert(
         "start_sec".into(),
-        output.start_sec.as_ref().map(FlowNumber::to_json).unwrap_or_else(|| json!(0.0)),
+        output
+            .start_sec
+            .as_ref()
+            .map(FlowNumber::to_json)
+            .unwrap_or_else(|| json!(0.0)),
     );
     map.insert(
         "end_sec".into(),
@@ -1665,16 +1809,25 @@ fn export_arguments(
     if let Some(format) = format_override {
         map.insert("format".into(), json!(format));
     } else if let Some(value) = &output.format {
-        map.insert("format".into(), serde_json::to_value(value).unwrap_or(Value::Null));
+        map.insert(
+            "format".into(),
+            serde_json::to_value(value).unwrap_or(Value::Null),
+        );
     }
     if let Some(value) = output.sample_rate {
         map.insert("sample_rate".into(), json!(value));
     }
     if let Some(value) = &output.quality {
-        map.insert("quality".into(), serde_json::to_value(value).unwrap_or(Value::Null));
+        map.insert(
+            "quality".into(),
+            serde_json::to_value(value).unwrap_or(Value::Null),
+        );
     }
     if let Some(value) = &output.track_selection {
-        map.insert("track_selection".into(), serde_json::to_value(value).unwrap_or(Value::Null));
+        map.insert(
+            "track_selection".into(),
+            serde_json::to_value(value).unwrap_or(Value::Null),
+        );
     }
     if let Some(value) = output.apply_pitch_edit {
         map.insert("apply_pitch_edit".into(), json!(value));
@@ -1736,7 +1889,9 @@ fn flow_requires_pitch_analysis(definition: &FlowDefinition) -> bool {
                 ) {
                     return true;
                 }
-                if kind == "create_track" && operation.get("compose_enabled").and_then(Value::as_bool) == Some(true) {
+                if kind == "create_track"
+                    && operation.get("compose_enabled").and_then(Value::as_bool) == Some(true)
+                {
                     return true;
                 }
             }
@@ -1761,8 +1916,12 @@ fn compile_flow_operations(
     for (step_index, step) in definition.steps.iter().enumerate() {
         match step {
             FlowStep::Call { name, arguments } => {
-                let args: Map<String, Value> = arguments.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                let compiled = flow_steps::compile_step(name, &args, available, step_index, &context)?;
+                let args: Map<String, Value> = arguments
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                let compiled =
+                    flow_steps::compile_step(name, &args, available, step_index, &context)?;
                 for operation in &compiled.operations {
                     flow_steps::observe_operation(&mut context, operation);
                 }
@@ -1806,7 +1965,9 @@ fn flow_export_end_sec(
     if let Some(seconds) = flow_operations
         .iter()
         .rev()
-        .find(|operation| operation.get("kind").and_then(Value::as_str) == Some("set_project_length"))
+        .find(|operation| {
+            operation.get("kind").and_then(Value::as_str) == Some("set_project_length")
+        })
         .and_then(|operation| operation.get("seconds").cloned())
     {
         return (seconds, ExportEndSecSource::SetProjectLength);
@@ -1825,7 +1986,12 @@ fn flow_job_vars(
     for param in &definition.params {
         vars.push(VarSpec {
             name: param.name.clone(),
-            value: Some(params.get(&param.name).cloned().unwrap_or_else(|| param.default.clone())),
+            value: Some(
+                params
+                    .get(&param.name)
+                    .cloned()
+                    .unwrap_or_else(|| param.default.clone()),
+            ),
             expr: None,
         });
     }
@@ -1927,10 +2093,7 @@ fn compile_job_value(
     Ok(BatchJob {
         id: job_id.to_string(),
         project: Some(BatchProject::Scratch {
-            name: definition
-                .name
-                .clone()
-                .or_else(|| Some(job_id.to_string())),
+            name: definition.name.clone().or_else(|| Some(job_id.to_string())),
         }),
         input_audio,
         vars,
@@ -2012,7 +2175,12 @@ fn relative_no_ext_posix(path: &Path) -> String {
 }
 
 fn collect_audio_files(root: &Path, recursive: bool) -> Result<Vec<(String, PathBuf)>, FlowError> {
-    fn visit(root: &Path, dir: &Path, recursive: bool, out: &mut Vec<(String, PathBuf)>) -> Result<(), FlowError> {
+    fn visit(
+        root: &Path,
+        dir: &Path,
+        recursive: bool,
+        out: &mut Vec<(String, PathBuf)>,
+    ) -> Result<(), FlowError> {
         let entries = std::fs::read_dir(dir).map_err(|error| {
             FlowError::invalid(
                 "flow_input_dir_unreadable",
@@ -2024,7 +2192,10 @@ fn collect_audio_files(root: &Path, recursive: bool) -> Result<Vec<(String, Path
             let entry = entry.map_err(|error| {
                 FlowError::invalid(
                     "flow_input_dir_unreadable",
-                    format!("cannot read directory entry in '{}': {error}", dir.display()),
+                    format!(
+                        "cannot read directory entry in '{}': {error}",
+                        dir.display()
+                    ),
                     json!({ "input_dir": root.to_string_lossy(), "path": dir.to_string_lossy() }),
                 )
             })?;
@@ -2064,7 +2235,11 @@ fn expand_inputs(request: &FlowRunRequest, workspace: &Path) -> Result<Vec<FlowI
             crate::cli_paths::resolve_cli_path(&raw.to_string_lossy(), workspace)
                 .map_err(FlowError::from_failure)?
         };
-        let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("input").to_string();
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("input")
+            .to_string();
         if !seen_ids.insert(file_name.clone()) {
             return Err(FlowError::invalid(
                 "flow_input_collision",
@@ -2158,7 +2333,9 @@ fn same_file(input: &Path, output: &Path) -> bool {
         return false;
     };
     let parent = output.parent().unwrap_or_else(|| Path::new("."));
-    let candidate = std::fs::canonicalize(parent).ok().map(|p| p.join(file_name));
+    let candidate = std::fs::canonicalize(parent)
+        .ok()
+        .map(|p| p.join(file_name));
     candidate.is_some_and(|candidate| {
         std::fs::canonicalize(input)
             .ok()
@@ -2206,7 +2383,12 @@ fn expand_name_pattern(
             ));
         }
         let value = match token.as_str() {
-            "stem" => input.path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("").to_string(),
+            "stem" => input
+                .path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("")
+                .to_string(),
             "ext" => format.to_string(),
             "index" => index.to_string(),
             "relpath" => relative_no_ext_posix(&input.relative),
@@ -2242,7 +2424,10 @@ fn validate_relative_output(raw: &str, output_dir: &Path) -> Result<PathBuf, Flo
             json!({ "name": raw, "output_dir": output_dir.to_string_lossy() }),
         ));
     }
-    if path.components().any(|component| matches!(component, Component::ParentDir | Component::CurDir)) {
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+    {
         return Err(FlowError::invalid(
             "flow_output_escape",
             format!("--name must not contain '.' or '..' path components: '{raw}'"),
@@ -2323,7 +2508,10 @@ fn plan_outputs(
             ));
         }
     }
-    let pattern = request.name.clone().unwrap_or_else(|| "{relpath}.{ext}".to_string());
+    let pattern = request
+        .name
+        .clone()
+        .unwrap_or_else(|| "{relpath}.{ext}".to_string());
     let mut planned = Vec::with_capacity(inputs.len());
     let mut seen_outputs = HashSet::new();
     let mut existing_outputs = Vec::new();
@@ -2335,7 +2523,9 @@ fn plan_outputs(
             let raw = if request.name.is_some() {
                 expand_name_pattern(&pattern, input, index, format, params)?
             } else {
-                output_relative_default(input, format).to_string_lossy().to_string()
+                output_relative_default(input, format)
+                    .to_string_lossy()
+                    .to_string()
             };
             let relative = validate_relative_output(&raw, output_dir)?;
             output_dir.join(relative)
@@ -2350,17 +2540,24 @@ fn plan_outputs(
         if !seen_outputs.insert(collision_key(&output)) {
             return Err(FlowError::invalid(
                 "flow_output_collision",
-                format!("multiple inputs map to the same output path: {}", output.display()),
+                format!(
+                    "multiple inputs map to the same output path: {}",
+                    output.display()
+                ),
                 json!({ "path": output.to_string_lossy(), "format": format }),
             ));
         }
         if output.exists() {
             existing_outputs.push(output.to_string_lossy().to_string());
         }
-        let Some(info) = hifishifter_kernel::audio_utils::try_read_audio_header_only(&input.path) else {
+        let Some(info) = hifishifter_kernel::audio_utils::try_read_audio_header_only(&input.path)
+        else {
             return Err(FlowError::with_code(
                 "MEDIA_MISSING",
-                format!("audio file not found or unreadable: {}", input.path.display()),
+                format!(
+                    "audio file not found or unreadable: {}",
+                    input.path.display()
+                ),
                 json!({
                     "reason": "media_missing",
                     "path": input.path.to_string_lossy(),
@@ -2399,11 +2596,17 @@ fn effective_format(request: &FlowRunRequest, flow: &LoadedFlow) -> Result<Strin
     let format = request
         .format
         .clone()
-        .or_else(|| flow.definition.output.format.as_ref().map(|value| match value {
-            AudioExportFormat::Wav => "wav".to_string(),
-            AudioExportFormat::Mp3 => "mp3".to_string(),
-            AudioExportFormat::Flac => "flac".to_string(),
-        }))
+        .or_else(|| {
+            flow.definition
+                .output
+                .format
+                .as_ref()
+                .map(|value| match value {
+                    AudioExportFormat::Wav => "wav".to_string(),
+                    AudioExportFormat::Mp3 => "mp3".to_string(),
+                    AudioExportFormat::Flac => "flac".to_string(),
+                })
+        })
         .unwrap_or_else(|| "wav".to_string());
     if !matches!(format.as_str(), "wav" | "mp3" | "flac") {
         return Err(FlowError::invalid(
@@ -2510,7 +2713,12 @@ impl FlowOutcome {
         }
     }
 
-    fn failure(code: impl Into<String>, message: impl Into<String>, details: Value, result: Option<Value>) -> Self {
+    fn failure(
+        code: impl Into<String>,
+        message: impl Into<String>,
+        details: Value,
+        result: Option<Value>,
+    ) -> Self {
         Self {
             ok: false,
             code: Some(code.into()),
@@ -2553,7 +2761,11 @@ fn add_flow_roots(config: &mut HeadlessConfig, request: &FlowRunRequest, flow: &
     }
 }
 
-fn write_flow_report(path: &Path, report: &Value, config: &HeadlessConfig) -> Result<(), FlowError> {
+fn write_flow_report(
+    path: &Path,
+    report: &Value,
+    config: &HeadlessConfig,
+) -> Result<(), FlowError> {
     let session = crate::session::HeadlessSession::new(config.clone());
     let bytes = serde_json::to_vec_pretty(report).unwrap_or_default();
     let text = path.to_string_lossy().to_string();
@@ -2620,7 +2832,12 @@ pub fn run_flow(request: &FlowRunRequest, base: &HeadlessConfig) -> FlowOutcome 
     let report_value = serde_json::to_value(&report).unwrap_or(Value::Null);
     if let Some(path) = &request.report {
         if let Err(error) = write_flow_report(path, &report_value, &config) {
-            return FlowOutcome::failure(error.code, error.message, error.details, Some(report_value));
+            return FlowOutcome::failure(
+                error.code,
+                error.message,
+                error.details,
+                Some(report_value),
+            );
         }
     }
     if report.ok {
@@ -2628,7 +2845,11 @@ pub fn run_flow(request: &FlowRunRequest, base: &HeadlessConfig) -> FlowOutcome 
     }
     let summary = &report.summary;
     let partial = summary.failed == 0 && summary.skipped > 0;
-    let code = if partial { "BATCH_PARTIAL" } else { "BATCH_FAILED" };
+    let code = if partial {
+        "BATCH_PARTIAL"
+    } else {
+        "BATCH_FAILED"
+    };
     let message = if partial {
         format!(
             "flow completed: {} succeeded, {} skipped, {} failed",
@@ -2682,7 +2903,10 @@ pub fn render_flow_text(definition: &FlowDefinition) -> String {
                 lines.push(line);
             }
             FlowStep::Raw { operation } => {
-                lines.push(format!("raw {}", serde_json::to_string(operation).unwrap_or_else(|_| "{}".into())));
+                lines.push(format!(
+                    "raw {}",
+                    serde_json::to_string(operation).unwrap_or_else(|_| "{}".into())
+                ));
             }
         }
     }
@@ -2716,7 +2940,10 @@ fn render_flow_value(value: &Value) -> String {
         Value::String(text) => {
             if text.starts_with('$') || text.contains("{{") {
                 text.clone()
-            } else if text.chars().any(|ch| ch.is_whitespace() || ch == '#' || ch == '"') {
+            } else if text
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch == '#' || ch == '"')
+            {
                 serde_json::to_string(text).unwrap_or_else(|_| text.clone())
             } else {
                 text.clone()
@@ -2765,8 +2992,11 @@ pub fn flow_output_window(
     let mut available: HashSet<String> = params.keys().cloned().collect();
     available.extend(definition.vars.iter().map(|var| var.name.clone()));
     let CompiledFlow { operations, .. } = compile_flow_operations(definition, &available)?;
-    let (end_sec, source) =
-        flow_export_end_sec(&definition.output, &operations, json!("{{input.duration_sec}}"));
+    let (end_sec, source) = flow_export_end_sec(
+        &definition.output,
+        &operations,
+        json!("{{input.duration_sec}}"),
+    );
     Ok(json!({
         "start_sec": definition
             .output
@@ -2780,7 +3010,10 @@ pub fn flow_output_window(
 }
 
 /// Public helper for the CLI's `flow show --definition` effective defaults.
-pub fn definition_with_effective_params(definition: &FlowDefinition, params: &Map<String, Value>) -> FlowDefinition {
+pub fn definition_with_effective_params(
+    definition: &FlowDefinition,
+    params: &Map<String, Value>,
+) -> FlowDefinition {
     effective_definition(definition, params)
 }
 
@@ -2804,7 +3037,9 @@ pub fn compile_flow_definition(
     let mut available: HashSet<String> = params.keys().cloned().collect();
     available.extend(definition.vars.iter().map(|var| var.name.clone()));
     let CompiledFlow {
-        operations, vars: flow_vars, ..
+        operations,
+        vars: flow_vars,
+        ..
     } = compile_flow_operations(definition, &available)?;
     let job = BatchJob {
         id: "preview".to_string(),
@@ -2840,14 +3075,18 @@ output peak_guard_dbfs=-1
 "#;
         let flow = parse_flow_text(text, "example.hifs").unwrap();
         assert_eq!(flow.params.len(), 2);
-        assert_eq!(flow.vars[0].expr, "min(vars.depth, input.duration_sec * 0.20)");
+        assert_eq!(
+            flow.vars[0].expr,
+            "min(vars.depth, input.duration_sec * 0.20)"
+        );
         assert_eq!(flow.steps.len(), 2);
         assert_eq!(flow.output.peak_guard_dbfs, Some(-1.0));
     }
 
     #[test]
     fn flow_parser_reports_line_and_column() {
-        let error = parse_flow_text("param x number = 60\nstep missing-step\n", "bad.hifs").unwrap_err();
+        let error =
+            parse_flow_text("param x number = 60\nstep missing-step\n", "bad.hifs").unwrap_err();
         assert_eq!(error.details["reason"], "flow_unknown_step");
         assert_eq!(error.details["line"], 2);
     }
@@ -2859,7 +3098,10 @@ output peak_guard_dbfs=-1
             "example.hifs",
         )
         .unwrap();
-        assert_eq!(flow.output.end_sec, Some(FlowNumber::Var("$out_sec".to_string())));
+        assert_eq!(
+            flow.output.end_sec,
+            Some(FlowNumber::Var("$out_sec".to_string()))
+        );
         assert_eq!(
             flow.output.end_sec.as_ref().map(FlowNumber::to_json),
             Some(json!("{{vars.out_sec}}"))
@@ -2873,7 +3115,10 @@ output peak_guard_dbfs=-1
             "example.hifs",
         )
         .unwrap();
-        assert_eq!(flow.output.end_sec, Some(FlowNumber::Var("$out_sec".to_string())));
+        assert_eq!(
+            flow.output.end_sec,
+            Some(FlowNumber::Var("$out_sec".to_string()))
+        );
         assert_eq!(
             flow.output.end_sec.as_ref().map(FlowNumber::to_json),
             Some(json!("{{vars.out_sec}}"))
@@ -2882,9 +3127,16 @@ output peak_guard_dbfs=-1
 
     #[test]
     fn flow_output_literal_number_is_unchanged() {
-        let flow = parse_flow_text("step flatten-to-note target_midi=60\noutput end_sec=2.5\n", "example.hifs").unwrap();
+        let flow = parse_flow_text(
+            "step flatten-to-note target_midi=60\noutput end_sec=2.5\n",
+            "example.hifs",
+        )
+        .unwrap();
         assert_eq!(flow.output.end_sec, Some(FlowNumber::Literal(2.5)));
-        assert_eq!(flow.output.end_sec.as_ref().map(FlowNumber::to_json), Some(json!(2.5)));
+        assert_eq!(
+            flow.output.end_sec.as_ref().map(FlowNumber::to_json),
+            Some(json!(2.5))
+        );
     }
 
     #[test]
@@ -2897,7 +3149,11 @@ output peak_guard_dbfs=-1
         assert_eq!(error.details["reason"], "flow_output_var_unknown");
         assert_eq!(error.details["field"], "output.end_sec");
         assert_eq!(error.details["reference"], "nope");
-        assert!(error.details["available"].as_array().unwrap().iter().any(|item| item == "out_sec"));
+        assert!(error.details["available"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item == "out_sec"));
     }
 
     #[test]
@@ -2920,7 +3176,10 @@ output peak_guard_dbfs=-1
             "example.hifs",
         )
         .unwrap();
-        assert_eq!(flow.output.start_sec, Some(FlowNumber::Var("$skip".to_string())));
+        assert_eq!(
+            flow.output.start_sec,
+            Some(FlowNumber::Var("$skip".to_string()))
+        );
         assert_eq!(flow.output.end_sec, Some(FlowNumber::Literal(2.5)));
     }
 
@@ -2952,7 +3211,8 @@ output peak_guard_dbfs=-1
 
     #[test]
     fn flow_preview_default_export_end_unchanged_without_set_project_length() {
-        let flow = parse_flow_text("step flatten-to-note target_midi=60\n", "example.hifs").unwrap();
+        let flow =
+            parse_flow_text("step flatten-to-note target_midi=60\n", "example.hifs").unwrap();
         assert_eq!(preview_export_end(&flow), json!("{{input.duration_sec}}"));
     }
 
@@ -2979,16 +3239,23 @@ output peak_guard_dbfs=-1
         let params = resolve_flow_params(&flow, &[]).unwrap();
         let manifest = compile_flow_preview(&flow, &params, Path::new(".")).unwrap();
         let job = &manifest["jobs"][0];
-        let operations = job["steps"][0]["arguments"]["operations"].as_array().unwrap();
+        let operations = job["steps"][0]["arguments"]["operations"]
+            .as_array()
+            .unwrap();
         let patch = operations
             .iter()
             .find(|operation| operation["kind"] == "patch_clip")
             .expect("patch_clip operation");
         assert_eq!(patch["patch"]["playback_rate"], "{{vars.__ts_0_rate}}");
         assert_eq!(patch["patch"]["length_sec"], "{{vars.__ts_0_len}}");
-        assert!(operations.iter().any(|operation| operation["kind"] == "set_project_length"
-            && operation["seconds"] == "{{vars.__ts_0_len}}"));
-        assert_eq!(job["steps"][2]["arguments"]["end_sec"], "{{vars.__ts_0_len}}");
+        assert!(operations
+            .iter()
+            .any(|operation| operation["kind"] == "set_project_length"
+                && operation["seconds"] == "{{vars.__ts_0_len}}"));
+        assert_eq!(
+            job["steps"][2]["arguments"]["end_sec"],
+            "{{vars.__ts_0_len}}"
+        );
         assert_eq!(job["vars"][0]["name"], "__ts_0_len");
         assert_eq!(job["vars"][0]["expr"], "input.duration_sec * 2");
         assert_eq!(job["vars"][1]["name"], "__ts_0_rate");
@@ -3005,7 +3272,10 @@ output peak_guard_dbfs=-1
         let params = resolve_flow_params(&flow, &[]).unwrap();
         let manifest = compile_flow_preview(&flow, &params, Path::new(".")).unwrap();
         let job = &manifest["jobs"][0];
-        assert_eq!(job["vars"][1]["expr"], "input.duration_sec * vars.stretch_factor");
+        assert_eq!(
+            job["vars"][1]["expr"],
+            "input.duration_sec * vars.stretch_factor"
+        );
         assert_eq!(job["vars"][2]["expr"], "1 / vars.stretch_factor");
     }
 
@@ -3023,10 +3293,16 @@ output peak_guard_dbfs=-1
 
     #[test]
     fn flow_step_default_end_sec_follows_time_stretch() {
-        let flow = parse_flow_text("step time-stretch factor=2\nstep flatten-to-note target_midi=60\n", "stretch.hifs").unwrap();
+        let flow = parse_flow_text(
+            "step time-stretch factor=2\nstep flatten-to-note target_midi=60\n",
+            "stretch.hifs",
+        )
+        .unwrap();
         let params = resolve_flow_params(&flow, &[]).unwrap();
         let manifest = compile_flow_preview(&flow, &params, Path::new(".")).unwrap();
-        let operations = manifest["jobs"][0]["steps"][0]["arguments"]["operations"].as_array().unwrap();
+        let operations = manifest["jobs"][0]["steps"][0]["arguments"]["operations"]
+            .as_array()
+            .unwrap();
         let transform = operations
             .iter()
             .find(|operation| operation["kind"] == "transform_curve")
@@ -3039,7 +3315,9 @@ output peak_guard_dbfs=-1
         let flow = parse_flow_text("step flatten-to-note target_midi=60\n", "flat.hifs").unwrap();
         let params = resolve_flow_params(&flow, &[]).unwrap();
         let manifest = compile_flow_preview(&flow, &params, Path::new(".")).unwrap();
-        let operations = manifest["jobs"][0]["steps"][0]["arguments"]["operations"].as_array().unwrap();
+        let operations = manifest["jobs"][0]["steps"][0]["arguments"]["operations"]
+            .as_array()
+            .unwrap();
         let transform = operations
             .iter()
             .find(|operation| operation["kind"] == "transform_curve")
@@ -3049,12 +3327,22 @@ output peak_guard_dbfs=-1
 
     #[test]
     fn flow_trim_step_sets_the_export_end_and_composes_with_time_stretch() {
-        let flow = parse_flow_text("step trim source_start_sec=1 source_end_sec=2\n", "trim.hifs").unwrap();
+        let flow = parse_flow_text(
+            "step trim source_start_sec=1 source_end_sec=2\n",
+            "trim.hifs",
+        )
+        .unwrap();
         let params = resolve_flow_params(&flow, &[]).unwrap();
         let manifest = compile_flow_preview(&flow, &params, Path::new(".")).unwrap();
         let job = &manifest["jobs"][0];
-        assert_eq!(job["steps"][2]["arguments"]["end_sec"], "{{vars.__trim_0_len}}");
-        assert_eq!(job["steps"][2]["export_end_sec_source"], "set_project_length");
+        assert_eq!(
+            job["steps"][2]["arguments"]["end_sec"],
+            "{{vars.__trim_0_len}}"
+        );
+        assert_eq!(
+            job["steps"][2]["export_end_sec_source"],
+            "set_project_length"
+        );
 
         let after_stretch = parse_flow_text(
             "step time-stretch factor=2\nstep trim source_start_sec=0 source_end_sec=1\n",
@@ -3064,9 +3352,8 @@ output peak_guard_dbfs=-1
         let params = resolve_flow_params(&after_stretch, &[]).unwrap();
         let manifest = compile_flow_preview(&after_stretch, &params, Path::new(".")).unwrap();
         let vars = manifest["jobs"][0]["vars"].as_array().unwrap();
-        assert!(vars
-            .iter()
-            .any(|var| var["name"] == "__trim_1_len" && var["expr"] == "((1) - (0)) / (vars.__ts_0_rate)"));
+        assert!(vars.iter().any(|var| var["name"] == "__trim_1_len"
+            && var["expr"] == "((1) - (0)) / (vars.__ts_0_rate)"));
 
         let before_stretch = parse_flow_text(
             "step trim source_start_sec=0 source_end_sec=1\nstep time-stretch factor=2\n",

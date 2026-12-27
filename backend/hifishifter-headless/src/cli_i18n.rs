@@ -131,7 +131,11 @@ fn load_catalog(text: &str) -> HashMap<String, String> {
 /// All stable message keys in the zh-CN source catalog (sorted).
 pub fn catalog_keys(locale: Locale) -> &'static [&'static str] {
     static KEYS: [OnceLock<Vec<&'static str>>; 5] = [
-        OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
     ];
     let index = locale_to_u8(locale) as usize;
     KEYS[index].get_or_init(|| {
@@ -153,7 +157,9 @@ pub fn t(locale: Locale, key: &str) -> String {
 /// Compile-time keyed lookup for source files: `t!("cli.arg.workspace")`.
 #[macro_export]
 macro_rules! t {
-    ($key:literal) => { $crate::cli_i18n::t($crate::cli_i18n::Locale::ZhCn, $key) };
+    ($key:literal) => {
+        $crate::cli_i18n::t($crate::cli_i18n::Locale::ZhCn, $key)
+    };
 }
 
 pub fn has_translation(locale: Locale, key: &str) -> bool {
@@ -218,13 +224,15 @@ pub fn resolve_locale(explicit: Option<Locale>) -> Locale {
 fn saved_app_locale() -> Option<Locale> {
     let dir = hifishifter_kernel::app_paths::config_dir()?;
     let prefs = hifishifter_kernel::config::load_frontend_prefs(&dir);
-    prefs.get("hifishifter.locale").and_then(|value| Locale::parse(value))
+    prefs
+        .get("hifishifter.locale")
+        .and_then(|value| Locale::parse(value))
 }
 
 pub fn system_locale() -> Option<Locale> {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Some(locale) = std::env::var_os(key)
-            .and_then(|value| Locale::parse(&value.to_string_lossy()))
+        if let Some(locale) =
+            std::env::var_os(key).and_then(|value| Locale::parse(&value.to_string_lossy()))
         {
             return Some(locale);
         }
@@ -262,9 +270,15 @@ fn translate_value(locale: Locale, value: &str) -> String {
     }
     static REVERSE: OnceLock<HashMap<String, String>> = OnceLock::new();
     let reverse = REVERSE.get_or_init(|| {
-        source.iter().map(|(key, text)| (text.clone(), key.clone())).collect()
+        source
+            .iter()
+            .map(|(key, text)| (text.clone(), key.clone()))
+            .collect()
     });
-    reverse.get(value).map(|key| t(locale, key)).unwrap_or_else(|| value.to_owned())
+    reverse
+        .get(value)
+        .map(|key| t(locale, key))
+        .unwrap_or_else(|| value.to_owned())
 }
 
 /// Apply the catalog to a clap command tree (about / long_about / after_help /

@@ -336,10 +336,36 @@ const FLATTEN_PARAMS: &[StepParamDef] = &[StepParamDef::number(
 
 const VIBRATO_PARAMS: &[StepParamDef] = &[
     StepParamDef::number("rate_hz", 5.5, 0.1, 30.0, "hz", "Vibrato rate in Hz."),
-    StepParamDef::number("depth", 0.25, 0.0, 12.0, "semitones", "Vibrato depth for pitch."),
-    StepParamDef::optional_number("attack_sec", 0.0, 60.0, "seconds", "Attack fade-in in seconds."),
-    StepParamDef::optional_number("release_sec", 0.0, 60.0, "seconds", "Release fade-out in seconds."),
-    StepParamDef::number("phase_deg", 90.0, -3600.0, 3600.0, "degrees", "Initial phase."),
+    StepParamDef::number(
+        "depth",
+        0.25,
+        0.0,
+        12.0,
+        "semitones",
+        "Vibrato depth for pitch.",
+    ),
+    StepParamDef::optional_number(
+        "attack_sec",
+        0.0,
+        60.0,
+        "seconds",
+        "Attack fade-in in seconds.",
+    ),
+    StepParamDef::optional_number(
+        "release_sec",
+        0.0,
+        60.0,
+        "seconds",
+        "Release fade-out in seconds.",
+    ),
+    StepParamDef::number(
+        "phase_deg",
+        90.0,
+        -3600.0,
+        3600.0,
+        "degrees",
+        "Initial phase.",
+    ),
 ];
 
 const PITCH_SHIFT_PARAMS: &[StepParamDef] = &[StepParamDef::number(
@@ -423,12 +449,48 @@ const TRIM_PARAMS: &[StepParamDef] = &[
 ];
 
 const FADE_PARAMS: &[StepParamDef] = &[
-    StepParamDef::optional_number("in_sec", 0.0, 86_400.0, "seconds", "Fade-in length in seconds; default 0."),
-    StepParamDef::optional_number("out_sec", 0.0, 86_400.0, "seconds", "Fade-out length in seconds; default 0."),
-    StepParamDef::optional_number("in_shape", 0.0, 6.0, "shape id", "Fade-in shape id (0 = linear, 1..6 presets); omit to keep the clip default."),
-    StepParamDef::optional_number("out_shape", 0.0, 6.0, "shape id", "Fade-out shape id (0 = linear, 1..6 presets); omit to keep the clip default."),
-    StepParamDef::optional_number("in_dir", -1.0, 1.0, "curvature", "Fade-in curvature in [-1, 1]; omit to keep the clip default."),
-    StepParamDef::optional_number("out_dir", -1.0, 1.0, "curvature", "Fade-out curvature in [-1, 1]; omit to keep the clip default."),
+    StepParamDef::optional_number(
+        "in_sec",
+        0.0,
+        86_400.0,
+        "seconds",
+        "Fade-in length in seconds; default 0.",
+    ),
+    StepParamDef::optional_number(
+        "out_sec",
+        0.0,
+        86_400.0,
+        "seconds",
+        "Fade-out length in seconds; default 0.",
+    ),
+    StepParamDef::optional_number(
+        "in_shape",
+        0.0,
+        6.0,
+        "shape id",
+        "Fade-in shape id (0 = linear, 1..6 presets); omit to keep the clip default.",
+    ),
+    StepParamDef::optional_number(
+        "out_shape",
+        0.0,
+        6.0,
+        "shape id",
+        "Fade-out shape id (0 = linear, 1..6 presets); omit to keep the clip default.",
+    ),
+    StepParamDef::optional_number(
+        "in_dir",
+        -1.0,
+        1.0,
+        "curvature",
+        "Fade-in curvature in [-1, 1]; omit to keep the clip default.",
+    ),
+    StepParamDef::optional_number(
+        "out_dir",
+        -1.0,
+        1.0,
+        "curvature",
+        "Fade-out curvature in [-1, 1]; omit to keep the clip default.",
+    ),
     StepParamDef {
         name: "clip_id",
         arg_type: StepArgType::String,
@@ -443,8 +505,20 @@ const FADE_PARAMS: &[StepParamDef] = &[
 ];
 
 const GAIN_PARAMS: &[StepParamDef] = &[
-    StepParamDef::optional_number("db", -150.0, 24.0, "dB", "Gain change in decibels (negative attenuates, 0 = unchanged)."),
-    StepParamDef::optional_number("gain", 0.0, 16.0, "x", "Linear amplitude multiplier (1 = unchanged, 0 = silence)."),
+    StepParamDef::optional_number(
+        "db",
+        -150.0,
+        24.0,
+        "dB",
+        "Gain change in decibels (negative attenuates, 0 = unchanged).",
+    ),
+    StepParamDef::optional_number(
+        "gain",
+        0.0,
+        16.0,
+        "x",
+        "Linear amplitude multiplier (1 = unchanged, 0 = silence).",
+    ),
     StepParamDef {
         name: "clip_id",
         arg_type: StepArgType::String,
@@ -459,8 +533,16 @@ const GAIN_PARAMS: &[StepParamDef] = &[
 ];
 
 const REVERSE_PARAMS: &[StepParamDef] = &[
-    StepParamDef::boolean("on", true, "Reverse playback when true; false restores forward playback."),
-    StepParamDef::text("clip_id", "main_clip", "Clip to reverse; the automatically imported clip is main_clip."),
+    StepParamDef::boolean(
+        "on",
+        true,
+        "Reverse playback when true; false restores forward playback.",
+    ),
+    StepParamDef::text(
+        "clip_id",
+        "main_clip",
+        "Clip to reverse; the automatically imported clip is main_clip.",
+    ),
 ];
 
 const LOOP_PARAMS: &[StepParamDef] = &[
@@ -469,72 +551,252 @@ const LOOP_PARAMS: &[StepParamDef] = &[
         true,
         "Loop the clip source when true (useful with time-stretch); false disables looping.",
     ),
-    StepParamDef::text("clip_id", "main_clip", "Clip whose loop switch to set; the automatically imported clip is main_clip."),
+    StepParamDef::text(
+        "clip_id",
+        "main_clip",
+        "Clip whose loop switch to set; the automatically imported clip is main_clip.",
+    ),
 ];
 
 const MUTE_PARAMS: &[StepParamDef] = &[
     StepParamDef::boolean("on", true, "Mute the track when true; false unmutes it."),
-    StepParamDef::text("track_id", "main", "Track to mute; the automatically created main track is main."),
+    StepParamDef::text(
+        "track_id",
+        "main",
+        "Track to mute; the automatically created main track is main.",
+    ),
 ];
 
 const SOLO_PARAMS: &[StepParamDef] = &[
     StepParamDef::boolean("on", true, "Solo the track when true; false clears solo."),
-    StepParamDef::text("track_id", "main", "Track to solo; the automatically created main track is main."),
+    StepParamDef::text(
+        "track_id",
+        "main",
+        "Track to solo; the automatically created main track is main.",
+    ),
 ];
 
 const TRACK_VOLUME_PARAMS: &[StepParamDef] = &[
-    StepParamDef::optional_number("db", -150.0, 24.0, "dB", "Track volume change in decibels (negative attenuates, 0 = unchanged)."),
-    StepParamDef::optional_number("gain", 0.0, 16.0, "x", "Linear track volume multiplier (1 = unchanged, 0 = silence)."),
-    StepParamDef::text("track_id", "main", "Track whose volume to set; the automatically created main track is main."),
+    StepParamDef::optional_number(
+        "db",
+        -150.0,
+        24.0,
+        "dB",
+        "Track volume change in decibels (negative attenuates, 0 = unchanged).",
+    ),
+    StepParamDef::optional_number(
+        "gain",
+        0.0,
+        16.0,
+        "x",
+        "Linear track volume multiplier (1 = unchanged, 0 = silence).",
+    ),
+    StepParamDef::text(
+        "track_id",
+        "main",
+        "Track whose volume to set; the automatically created main track is main.",
+    ),
 ];
 
 const REMOVE_SILENCE_PARAMS: &[StepParamDef] = &[
-    StepParamDef::text("clip_id", "main_clip", "Clip to clean; the automatically imported clip is main_clip."),
-    StepParamDef::text("method", "rms", "Detector: rms, peak or note_blocks (note_blocks needs generated note blocks)."),
-    StepParamDef::number("threshold_db", -50.0, -96.0, -6.0, "dBFS", "Silence threshold in dBFS (ignored by adaptive)."),
-    StepParamDef::boolean("adaptive", false, "Estimate the noise floor from the clip instead of using threshold_db."),
-    StepParamDef::number("min_silence_ms", 120.0, 0.0, 2000.0, "ms", "Only cut silent regions at least this long."),
-    StepParamDef::number("min_sound_ms", 0.0, 0.0, 500.0, "ms", "Treat sound shorter than this between silences as silence (0 = off)."),
-    StepParamDef::number("padding_ms", 10.0, 0.0, 200.0, "ms", "Keep this much of each silent edge."),
-    StepParamDef::number("cut_fade_ms", 5.0, 0.0, 100.0, "ms", "Fade applied at each new cut edge."),
-    StepParamDef::text("action", "close", "close moves the audible pieces together, keep leaves gaps, split only splits."),
-    StepParamDef::boolean("delete_silent_clips", true, "Remove clips that are silent from end to end."),
-    StepParamDef::boolean("sync_all_takes", false, "Apply the detector to all takes instead of only the active take."),
+    StepParamDef::text(
+        "clip_id",
+        "main_clip",
+        "Clip to clean; the automatically imported clip is main_clip.",
+    ),
+    StepParamDef::text(
+        "method",
+        "rms",
+        "Detector: rms, peak or note_blocks (note_blocks needs generated note blocks).",
+    ),
+    StepParamDef::number(
+        "threshold_db",
+        -50.0,
+        -96.0,
+        -6.0,
+        "dBFS",
+        "Silence threshold in dBFS (ignored by adaptive).",
+    ),
+    StepParamDef::boolean(
+        "adaptive",
+        false,
+        "Estimate the noise floor from the clip instead of using threshold_db.",
+    ),
+    StepParamDef::number(
+        "min_silence_ms",
+        120.0,
+        0.0,
+        2000.0,
+        "ms",
+        "Only cut silent regions at least this long.",
+    ),
+    StepParamDef::number(
+        "min_sound_ms",
+        0.0,
+        0.0,
+        500.0,
+        "ms",
+        "Treat sound shorter than this between silences as silence (0 = off).",
+    ),
+    StepParamDef::number(
+        "padding_ms",
+        10.0,
+        0.0,
+        200.0,
+        "ms",
+        "Keep this much of each silent edge.",
+    ),
+    StepParamDef::number(
+        "cut_fade_ms",
+        5.0,
+        0.0,
+        100.0,
+        "ms",
+        "Fade applied at each new cut edge.",
+    ),
+    StepParamDef::text(
+        "action",
+        "close",
+        "close moves the audible pieces together, keep leaves gaps, split only splits.",
+    ),
+    StepParamDef::boolean(
+        "delete_silent_clips",
+        true,
+        "Remove clips that are silent from end to end.",
+    ),
+    StepParamDef::boolean(
+        "sync_all_takes",
+        false,
+        "Apply the detector to all takes instead of only the active take.",
+    ),
 ];
 
 const NORMALIZE_PARAMS: &[StepParamDef] = &[
     StepParamDef::text("mode", "peak", "Normalization mode: peak or rms."),
-    StepParamDef::optional_number("target_dbfs", -120.0, 0.0, "dBFS", "Target level; defaults to -1 dBFS (peak) or -18 dBFS (rms)."),
-    StepParamDef::optional_number("max_gain", 0.000001, 16.0, "x", "Upper bound for the computed linear gain; default 16."),
-    StepParamDef::boolean("allow_attenuation", true, "When false, normalization never attenuates a loud source."),
+    StepParamDef::optional_number(
+        "target_dbfs",
+        -120.0,
+        0.0,
+        "dBFS",
+        "Target level; defaults to -1 dBFS (peak) or -18 dBFS (rms).",
+    ),
+    StepParamDef::optional_number(
+        "max_gain",
+        0.000001,
+        16.0,
+        "x",
+        "Upper bound for the computed linear gain; default 16.",
+    ),
+    StepParamDef::boolean(
+        "allow_attenuation",
+        true,
+        "When false, normalization never attenuates a loud source.",
+    ),
 ];
 
 const TEMPO_PARAMS: &[StepParamDef] = &[
-    StepParamDef::required_number("bpm", 10.0, 960.0, "bpm", "Tempo at this point in beats per minute."),
-    StepParamDef::number("at_sec", 0.0, 0.0, 86_400.0, "seconds", "Timeline second of this tempo point; the first point must be 0."),
-    StepParamDef::optional_integer("numerator", 1.0, 32.0, "beats", "Time-signature numerator at this point."),
-    StepParamDef::optional_integer("denominator", 1.0, 32.0, "beat unit", "Time-signature denominator (1, 2, 4, 8, 16 or 32)."),
-    StepParamDef::optional_number("bar_offset_sec", 0.0, 86_400.0, "seconds", "Seconds before the first complete bar."),
-    StepParamDef::optional_number("pickup_beats", 0.0, 1024.0, "beats", "Pickup beats before the first complete bar."),
+    StepParamDef::required_number(
+        "bpm",
+        10.0,
+        960.0,
+        "bpm",
+        "Tempo at this point in beats per minute.",
+    ),
+    StepParamDef::number(
+        "at_sec",
+        0.0,
+        0.0,
+        86_400.0,
+        "seconds",
+        "Timeline second of this tempo point; the first point must be 0.",
+    ),
+    StepParamDef::optional_integer(
+        "numerator",
+        1.0,
+        32.0,
+        "beats",
+        "Time-signature numerator at this point.",
+    ),
+    StepParamDef::optional_integer(
+        "denominator",
+        1.0,
+        32.0,
+        "beat unit",
+        "Time-signature denominator (1, 2, 4, 8, 16 or 32).",
+    ),
+    StepParamDef::optional_number(
+        "bar_offset_sec",
+        0.0,
+        86_400.0,
+        "seconds",
+        "Seconds before the first complete bar.",
+    ),
+    StepParamDef::optional_number(
+        "pickup_beats",
+        0.0,
+        1024.0,
+        "beats",
+        "Pickup beats before the first complete bar.",
+    ),
 ];
 
 const NEW_TRACK_PARAMS: &[StepParamDef] = &[
-    StepParamDef::required_text("id", "Client id for the new track, used by later step track_id / client_id arguments."),
+    StepParamDef::required_text(
+        "id",
+        "Client id for the new track, used by later step track_id / client_id arguments.",
+    ),
     StepParamDef::optional_text("name", "Display name for the new track; default is its id."),
-    StepParamDef::number("volume", 1.0, 0.0, 16.0, "x", "Initial linear track volume; default 1."),
+    StepParamDef::number(
+        "volume",
+        1.0,
+        0.0,
+        16.0,
+        "x",
+        "Initial linear track volume; default 1.",
+    ),
     StepParamDef::boolean("muted", false, "Create the track muted."),
     StepParamDef::boolean("solo", false, "Create the track soloed."),
-    StepParamDef::boolean("compose_enabled", false, "Enable pitch analysis/render for the new track."),
+    StepParamDef::boolean(
+        "compose_enabled",
+        false,
+        "Enable pitch analysis/render for the new track.",
+    ),
     StepParamDef::optional_text("color", "Track colour as a hex string such as #4f8ef7."),
 ];
 
 const IMPORT_AUDIO_PARAMS: &[StepParamDef] = &[
     StepParamDef::required_text("path", "Audio file path (absolute); a $var may supply it."),
-    StepParamDef::text("track_id", "main", "Existing track to import into; main is the automatically created track."),
-    StepParamDef::required_text("clip_id", "Client id for the imported clip, used by later step clip_id arguments."),
-    StepParamDef::number("start_sec", 0.0, 0.0, 86_400.0, "seconds", "Timeline placement start in project seconds."),
-    StepParamDef::optional_number("source_start_sec", 0.0, 86_400.0, "seconds", "First media-file second to import; default 0."),
-    StepParamDef::optional_number("length_sec", 0.000001, 86_400.0, "seconds", "Timeline length; default the remaining source / playback_rate."),
+    StepParamDef::text(
+        "track_id",
+        "main",
+        "Existing track to import into; main is the automatically created track.",
+    ),
+    StepParamDef::required_text(
+        "clip_id",
+        "Client id for the imported clip, used by later step clip_id arguments.",
+    ),
+    StepParamDef::number(
+        "start_sec",
+        0.0,
+        0.0,
+        86_400.0,
+        "seconds",
+        "Timeline placement start in project seconds.",
+    ),
+    StepParamDef::optional_number(
+        "source_start_sec",
+        0.0,
+        86_400.0,
+        "seconds",
+        "First media-file second to import; default 0.",
+    ),
+    StepParamDef::optional_number(
+        "length_sec",
+        0.000001,
+        86_400.0,
+        "seconds",
+        "Timeline length; default the remaining source / playback_rate.",
+    ),
     StepParamDef::optional_number("playback_rate", 0.1, 10.0, "x", "Playback rate; default 1."),
 ];
 
@@ -700,7 +962,9 @@ fn normalized_number(value: f64) -> Value {
     if value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64 {
         Value::Number(Number::from(value as i64))
     } else {
-        Number::from_f64(value).map(Value::Number).unwrap_or(Value::Null)
+        Number::from_f64(value)
+            .map(Value::Number)
+            .unwrap_or(Value::Null)
     }
 }
 
@@ -738,10 +1002,17 @@ fn all_argument_names(step: &str) -> Vec<&'static str> {
     names
 }
 
-fn check_number(step: &str, argument: &str, def: &StepParamDef, value: &Value) -> Result<Value, FlowError> {
+fn check_number(
+    step: &str,
+    argument: &str,
+    def: &StepParamDef,
+    value: &Value,
+) -> Result<Value, FlowError> {
     let number = match value {
         Value::Number(number) => number.as_f64().filter(|v| v.is_finite()),
-        Value::String(text) if text.parse::<f64>().is_ok() => text.parse::<f64>().ok().filter(|v| v.is_finite()),
+        Value::String(text) if text.parse::<f64>().is_ok() => {
+            text.parse::<f64>().ok().filter(|v| v.is_finite())
+        }
         Value::String(_) if is_placeholder(value) => return Ok(value.clone()),
         _ => None,
     };
@@ -851,9 +1122,8 @@ fn resolve_arguments(
             .iter()
             .find(|param| param.name == name)
             .expect("known argument");
-        let value = substitute_dollar_refs(value, available_vars).map_err(|error| {
-            argument_error(step, name, error.message, error.details)
-        })?;
+        let value = substitute_dollar_refs(value, available_vars)
+            .map_err(|error| argument_error(step, name, error.message, error.details))?;
         let value = coerce_argument(step, param, &value)?;
         resolved.insert(name.clone(), value);
     }
@@ -909,11 +1179,15 @@ fn compile_transform(
             transform.insert("mode".into(), json!("vibrato"));
             transform.insert(
                 "rate_hz".into(),
-                arg_value(step, &resolved, &allowed, "rate_hz").cloned().unwrap_or(json!(5.5)),
+                arg_value(step, &resolved, &allowed, "rate_hz")
+                    .cloned()
+                    .unwrap_or(json!(5.5)),
             );
             transform.insert(
                 "depth".into(),
-                arg_value(step, &resolved, &allowed, "depth").cloned().unwrap_or(json!(0.25)),
+                arg_value(step, &resolved, &allowed, "depth")
+                    .cloned()
+                    .unwrap_or(json!(0.25)),
             );
             if let Some(value) = arg_value(step, &resolved, &allowed, "attack_sec") {
                 transform.insert("attack_sec".into(), value.clone());
@@ -978,7 +1252,9 @@ fn expression_operand(step: &str, argument: &str, value: &Value) -> Result<Strin
                 Err(argument_error(
                     step,
                     argument,
-                    format!("step '{step}' argument '{argument}' expects a number or a $name reference"),
+                    format!(
+                        "step '{step}' argument '{argument}' expects a number or a $name reference"
+                    ),
                     json!({ "expected": "number", "actual": value }),
                 ))
             } else {
@@ -1102,7 +1378,10 @@ fn compile_trim(
     let len_expr = if context.clip_rate_expr == "1" {
         format!("({end_expr}) - ({start_expr})")
     } else {
-        format!("(({end_expr}) - ({start_expr})) / ({})", context.clip_rate_expr)
+        format!(
+            "(({end_expr}) - ({start_expr})) / ({})",
+            context.clip_rate_expr
+        )
     };
 
     let len_name = format!("__trim_{step_index}_len");
@@ -1148,11 +1427,17 @@ fn compile_fade(
     let mut patch = Map::new();
     patch.insert(
         "fade_in_sec".into(),
-        resolved.get("in_sec").cloned().unwrap_or_else(|| json!(0.0)),
+        resolved
+            .get("in_sec")
+            .cloned()
+            .unwrap_or_else(|| json!(0.0)),
     );
     patch.insert(
         "fade_out_sec".into(),
-        resolved.get("out_sec").cloned().unwrap_or_else(|| json!(0.0)),
+        resolved
+            .get("out_sec")
+            .cloned()
+            .unwrap_or_else(|| json!(0.0)),
     );
     for (argument, field) in [
         ("in_shape", "fade_in_shape"),
@@ -1241,7 +1526,10 @@ fn check_choice(
     Err(argument_error(
         step,
         argument,
-        format!("step '{step}' argument '{argument}' must be one of: {}", allowed.join(", ")),
+        format!(
+            "step '{step}' argument '{argument}' must be one of: {}",
+            allowed.join(", ")
+        ),
         json!({ "allowed": allowed, "actual": value }),
     ))
 }
@@ -1379,7 +1667,10 @@ fn compile_normalize(
 ) -> Result<CompiledStep, FlowError> {
     let allowed: Vec<&'static StepParamDef> = def.params.iter().collect();
     let resolved = resolve_arguments(step, args, &allowed, available_vars)?;
-    let mode = resolved.get("mode").cloned().unwrap_or_else(|| json!("peak"));
+    let mode = resolved
+        .get("mode")
+        .cloned()
+        .unwrap_or_else(|| json!("peak"));
     check_choice(step, "mode", &mode, &["peak", "rms"])?;
     if step_index != 0 {
         return Err(argument_error(
@@ -1527,11 +1818,17 @@ fn compile_import_audio(
     operation.insert("kind".into(), json!("import_clip"));
     operation.insert(
         "client_id".into(),
-        resolved.get("clip_id").cloned().unwrap_or_else(|| json!("")),
+        resolved
+            .get("clip_id")
+            .cloned()
+            .unwrap_or_else(|| json!("")),
     );
     operation.insert(
         "track_id".into(),
-        resolved.get("track_id").cloned().unwrap_or_else(|| json!("main")),
+        resolved
+            .get("track_id")
+            .cloned()
+            .unwrap_or_else(|| json!("main")),
     );
     operation.insert(
         "path".into(),
@@ -1539,7 +1836,10 @@ fn compile_import_audio(
     );
     operation.insert(
         "start_sec".into(),
-        resolved.get("start_sec").cloned().unwrap_or_else(|| json!(0.0)),
+        resolved
+            .get("start_sec")
+            .cloned()
+            .unwrap_or_else(|| json!(0.0)),
     );
     for key in ["source_start_sec", "length_sec", "playback_rate"] {
         if let Some(value) = resolved.get(key) {
@@ -1548,7 +1848,6 @@ fn compile_import_audio(
     }
     Ok(CompiledStep::single(Value::Object(operation)))
 }
-
 
 pub fn compile_step(
     name: &str,
@@ -1566,21 +1865,51 @@ pub fn compile_step(
         ));
     };
     match name {
-        "time-stretch" => compile_time_stretch(name, args, def, available_vars, step_index, context),
+        "time-stretch" => {
+            compile_time_stretch(name, args, def, available_vars, step_index, context)
+        }
         "trim" => compile_trim(name, args, def, available_vars, step_index, context),
         "fade" => compile_fade(name, args, def, available_vars),
         "gain" => compile_gain(name, args, def, available_vars, step_index),
         "reverse" => compile_toggle(
-            name, args, def, available_vars, "patch_clip", "reversed", "clip_id", "clip_id",
+            name,
+            args,
+            def,
+            available_vars,
+            "patch_clip",
+            "reversed",
+            "clip_id",
+            "clip_id",
         ),
         "loop" => compile_toggle(
-            name, args, def, available_vars, "patch_clip", "loop_enabled", "clip_id", "clip_id",
+            name,
+            args,
+            def,
+            available_vars,
+            "patch_clip",
+            "loop_enabled",
+            "clip_id",
+            "clip_id",
         ),
         "mute" => compile_toggle(
-            name, args, def, available_vars, "patch_track", "muted", "track_id", "track_id",
+            name,
+            args,
+            def,
+            available_vars,
+            "patch_track",
+            "muted",
+            "track_id",
+            "track_id",
         ),
         "solo" => compile_toggle(
-            name, args, def, available_vars, "patch_track", "solo", "track_id", "track_id",
+            name,
+            args,
+            def,
+            available_vars,
+            "patch_track",
+            "solo",
+            "track_id",
+            "track_id",
         ),
         "track-volume" => compile_track_volume(name, args, def, available_vars, step_index),
         "remove-silence" => compile_remove_silence(name, args, def, available_vars),
@@ -1646,7 +1975,10 @@ mod tests {
     use super::*;
 
     fn args(pairs: &[(&str, Value)]) -> Map<String, Value> {
-        pairs.iter().map(|(key, value)| (key.to_string(), value.clone())).collect()
+        pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.clone()))
+            .collect()
     }
 
     #[test]
@@ -1687,21 +2019,37 @@ mod tests {
         let available: HashSet<String> = ["stretch_factor".to_string()].into_iter().collect();
         let compiled = compile_step(
             "time-stretch",
-            &args(&[("factor", json!("$stretch_factor")), ("clip_id", json!("main_clip"))]),
+            &args(&[
+                ("factor", json!("$stretch_factor")),
+                ("clip_id", json!("main_clip")),
+            ]),
             &available,
             3,
             &StepContext::default(),
         )
         .unwrap();
         assert_eq!(compiled.vars[0].name, "__ts_3_len");
-        assert_eq!(compiled.vars[0].expr, "input.duration_sec * vars.stretch_factor");
+        assert_eq!(
+            compiled.vars[0].expr,
+            "input.duration_sec * vars.stretch_factor"
+        );
         assert_eq!(compiled.vars[1].expr, "1 / vars.stretch_factor");
-        assert_eq!(compiled.operations[0]["patch"]["playback_rate"], "{{vars.__ts_3_rate}}");
+        assert_eq!(
+            compiled.operations[0]["patch"]["playback_rate"],
+            "{{vars.__ts_3_rate}}"
+        );
     }
 
     #[test]
     fn time_stretch_requires_factor() {
-        let error = compile_step("time-stretch", &Map::new(), &HashSet::new(), 0, &StepContext::default()).unwrap_err();
+        let error = compile_step(
+            "time-stretch",
+            &Map::new(),
+            &HashSet::new(),
+            0,
+            &StepContext::default(),
+        )
+        .unwrap_err();
         assert_eq!(error.details["reason"], "flow_step_argument");
         assert_eq!(error.details["argument"], "factor");
         assert_eq!(error.details["reason"], "flow_step_argument");
@@ -1711,7 +2059,10 @@ mod tests {
     fn trim_step_compiles_to_patch_clip_and_set_project_length() {
         let compiled = compile_step(
             "trim",
-            &args(&[("source_start_sec", json!(1.0)), ("source_end_sec", json!(3.0))]),
+            &args(&[
+                ("source_start_sec", json!(1.0)),
+                ("source_end_sec", json!(3.0)),
+            ]),
             &HashSet::new(),
             0,
             &StepContext::default(),
@@ -1754,7 +2105,10 @@ mod tests {
     fn trim_step_rejects_a_non_positive_source_range() {
         let error = compile_step(
             "trim",
-            &args(&[("source_start_sec", json!(2.0)), ("source_end_sec", json!(2.0))]),
+            &args(&[
+                ("source_start_sec", json!(2.0)),
+                ("source_end_sec", json!(2.0)),
+            ]),
             &HashSet::new(),
             0,
             &StepContext::default(),
@@ -1772,7 +2126,10 @@ mod tests {
         };
         let compiled = compile_step(
             "trim",
-            &args(&[("source_start_sec", json!(0.0)), ("source_end_sec", json!(1.0))]),
+            &args(&[
+                ("source_start_sec", json!(0.0)),
+                ("source_end_sec", json!(1.0)),
+            ]),
             &HashSet::new(),
             1,
             &context,
@@ -1785,7 +2142,11 @@ mod tests {
     fn fade_step_sets_fade_lengths_and_optional_shapes() {
         let compiled = compile_step(
             "fade",
-            &args(&[("in_sec", json!(0.05)), ("out_sec", json!(0.1)), ("in_shape", json!(3.0))]),
+            &args(&[
+                ("in_sec", json!(0.05)),
+                ("out_sec", json!(0.1)),
+                ("in_shape", json!(3.0)),
+            ]),
             &HashSet::new(),
             0,
             &StepContext::default(),
@@ -1809,7 +2170,10 @@ mod tests {
             &StepContext::default(),
         )
         .unwrap();
-        assert_eq!(compiled.operations[0]["patch"]["item_gain"], "{{vars.__gain_0_value}}");
+        assert_eq!(
+            compiled.operations[0]["patch"]["item_gain"],
+            "{{vars.__gain_0_value}}"
+        );
         assert_eq!(compiled.vars[0].name, "__gain_0_value");
         assert_eq!(compiled.vars[0].expr, "pow(10, (-3) / 20)");
     }
@@ -1830,7 +2194,14 @@ mod tests {
 
     #[test]
     fn gain_step_requires_exactly_one_of_db_or_gain() {
-        let error = compile_step("gain", &Map::new(), &HashSet::new(), 0, &StepContext::default()).unwrap_err();
+        let error = compile_step(
+            "gain",
+            &Map::new(),
+            &HashSet::new(),
+            0,
+            &StepContext::default(),
+        )
+        .unwrap_err();
         assert_eq!(error.details["reason"], "flow_step_argument");
         let both = compile_step(
             "gain",
@@ -1898,7 +2269,14 @@ mod tests {
 
     #[test]
     fn reverse_and_loop_steps_set_clip_switches() {
-        let reverse = compile_step("reverse", &Map::new(), &HashSet::new(), 0, &StepContext::default()).unwrap();
+        let reverse = compile_step(
+            "reverse",
+            &Map::new(),
+            &HashSet::new(),
+            0,
+            &StepContext::default(),
+        )
+        .unwrap();
         assert_eq!(
             reverse.operations[0],
             json!({"kind": "patch_clip", "clip_id": "main_clip", "patch": {"reversed": true}})
@@ -1915,7 +2293,14 @@ mod tests {
             forward.operations[0],
             json!({"kind": "patch_clip", "clip_id": "other", "patch": {"reversed": false}})
         );
-        let looping = compile_step("loop", &Map::new(), &HashSet::new(), 0, &StepContext::default()).unwrap();
+        let looping = compile_step(
+            "loop",
+            &Map::new(),
+            &HashSet::new(),
+            0,
+            &StepContext::default(),
+        )
+        .unwrap();
         assert_eq!(
             looping.operations[0],
             json!({"kind": "patch_clip", "clip_id": "main_clip", "patch": {"loop_enabled": true}})
@@ -1924,7 +2309,14 @@ mod tests {
 
     #[test]
     fn mute_and_solo_steps_patch_the_track_switch() {
-        let muted = compile_step("mute", &Map::new(), &HashSet::new(), 0, &StepContext::default()).unwrap();
+        let muted = compile_step(
+            "mute",
+            &Map::new(),
+            &HashSet::new(),
+            0,
+            &StepContext::default(),
+        )
+        .unwrap();
         assert_eq!(
             muted.operations[0],
             json!({"kind": "patch_track", "track_id": "main", "patch": {"muted": true}})
@@ -1974,7 +2366,14 @@ mod tests {
 
     #[test]
     fn remove_silence_step_wraps_the_detector_with_headless_defaults() {
-        let compiled = compile_step("remove-silence", &Map::new(), &HashSet::new(), 0, &StepContext::default()).unwrap();
+        let compiled = compile_step(
+            "remove-silence",
+            &Map::new(),
+            &HashSet::new(),
+            0,
+            &StepContext::default(),
+        )
+        .unwrap();
         assert_eq!(
             compiled.operations[0],
             json!({
@@ -2046,7 +2445,11 @@ mod tests {
     fn tempo_steps_accumulate_one_strictly_ordered_map() {
         let first = compile_step(
             "tempo",
-            &args(&[("bpm", json!(120)), ("numerator", json!(3)), ("denominator", json!(4))]),
+            &args(&[
+                ("bpm", json!(120)),
+                ("numerator", json!(3)),
+                ("denominator", json!(4)),
+            ]),
             &HashSet::new(),
             0,
             &StepContext::default(),
@@ -2089,7 +2492,11 @@ mod tests {
     fn new_track_and_import_audio_steps_compile_to_creation_operations() {
         let track = compile_step(
             "new-track",
-            &args(&[("id", json!("harmony")), ("volume", json!(0.5)), ("compose_enabled", json!(true))]),
+            &args(&[
+                ("id", json!("harmony")),
+                ("volume", json!(0.5)),
+                ("compose_enabled", json!(true)),
+            ]),
             &HashSet::new(),
             0,
             &StepContext::default(),

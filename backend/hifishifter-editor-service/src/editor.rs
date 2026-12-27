@@ -52,8 +52,8 @@ fn app_preferences(state: &dyn EditorHost, control: &McpControl) -> Value {
 
 fn settings(state: &dyn EditorHost) -> Value {
     let runtime = hifishifter_kernel::time_stretch::current_runtime_stretch_settings();
-    let silence_detect = serde_json::to_value(&state.ui_settings().silence_detect_options)
-        .unwrap_or(Value::Null);
+    let silence_detect =
+        serde_json::to_value(&state.ui_settings().silence_detect_options).unwrap_or(Value::Null);
     json!({
         "scope": "project/app",
         "effective_stretch_algorithm": runtime.effective_algorithm(),
@@ -1094,7 +1094,9 @@ pub async fn run(
             Ok(capabilities)
         }
         EditorRequest::Query(q) => {
-            let snapshot = state.timeline().lock()
+            let snapshot = state
+                .timeline()
+                .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
             let revision = stamp(state, &snapshot, instance);
@@ -1262,7 +1264,9 @@ pub async fn run(
                     let raw = q.path.as_deref().unwrap_or_default();
                     let path = path_safety::ensure_allowed_read(state, control, raw, "path")?;
                     let parsed = super::midi::parse_midi_for_mcp(path.io(), snapshot.bpm)?;
-                    let file_size = std::fs::metadata(path.io()).map(|meta| meta.len()).unwrap_or(0);
+                    let file_size = std::fs::metadata(path.io())
+                        .map(|meta| meta.len())
+                        .unwrap_or(0);
                     let end_sec = parsed
                         .tracks
                         .iter()
@@ -1299,7 +1303,8 @@ pub async fn run(
                         serde_json::to_value(&parsed.tracks).unwrap_or(Value::Null);
                     if let Some(tracks) = tracks_value.as_array_mut() {
                         for (index, track) in tracks.iter_mut().enumerate() {
-                            let (total, cc) = track_expression.get(index).copied().unwrap_or((0, 0));
+                            let (total, cc) =
+                                track_expression.get(index).copied().unwrap_or((0, 0));
                             if let Some(object) = track.as_object_mut() {
                                 object.insert("expression_event_count".into(), json!(total));
                                 object.insert("control_change_count".into(), json!(cc));
@@ -1770,7 +1775,9 @@ pub async fn run(
                 })));
             }
             let (target, intent, step, action_label) = {
-                let history = state.timeline_history().lock()
+                let history = state
+                    .timeline_history()
+                    .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 match (request.action, request.position) {
                     (Some(HistoryAction::Undo), None) => {
@@ -1860,13 +1867,8 @@ pub async fn run(
                 Some((&request.expected_revision, instance)),
             );
             let rev = match outcome {
-                crate::host::HistoryJumpOutcome::Applied { revision } => {
-                    revision
-                }
-                crate::host::HistoryJumpOutcome::RevisionConflict {
-                    expected,
-                    current,
-                } => {
+                crate::host::HistoryJumpOutcome::Applied { revision } => revision,
+                crate::host::HistoryJumpOutcome::RevisionConflict { expected, current } => {
                     return Err(Failure::new(
                         McpErrorCode::RevisionConflict.as_str(),
                         "The project changed. Read current context and retry with a new idempotency key.",
@@ -2627,7 +2629,12 @@ pub fn beat_position(tl: &hifishifter_kernel::state::TimelineState, t: f64) -> (
     let mut bpm = tl.bpm;
     let mut n = 4u32;
     let mut d = 4u32;
-    for point in tl.tempo_map.iter().flatten().take_while(|p| p.position_sec <= offset) {
+    for point in tl
+        .tempo_map
+        .iter()
+        .flatten()
+        .take_while(|p| p.position_sec <= offset)
+    {
         bpm = point.bpm;
         n = point.numerator.unwrap_or(n);
         d = point.denominator.unwrap_or(d);
@@ -2789,7 +2796,9 @@ async fn execute_wait(
     let mut render_reused = 0usize;
     let mut render_elapsed_ms = 0u64;
     loop {
-        let mut snapshot = state.timeline().lock()
+        let mut snapshot = state
+            .timeline()
+            .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let mut rev = stamp(state, &snapshot, instance);
@@ -2812,7 +2821,9 @@ async fn execute_wait(
             }
             // Assembly above may have just published the live root curve. Refresh
             // the snapshot and revision so ready=true describes exactly this state.
-            snapshot = state.timeline().lock()
+            snapshot = state
+                .timeline()
+                .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
             rev = stamp(state, &snapshot, instance);
@@ -2875,7 +2886,9 @@ async fn execute_wait(
                 })
                 .collect();
             let ready_clips = readiness.ready_clips
-                + readiness.evaluated_clips.saturating_sub(readiness.required_clips.len());
+                + readiness
+                    .evaluated_clips
+                    .saturating_sub(readiness.required_clips.len());
             if !readiness.ready {
                 all_ready = false;
             }
@@ -3439,16 +3452,22 @@ mod wait_ready_tests {
             self.ensure_render_calls.fetch_add(1, Ordering::SeqCst);
             // The real synchronous render takes far longer than the wait budget.
             std::thread::sleep(std::time::Duration::from_millis(20));
-            let mut manager = hifishifter_kernel::clip_rendering_state::global_clip_rendering_state()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut manager =
+                hifishifter_kernel::clip_rendering_state::global_clip_rendering_state()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
             manager.set_state(
                 &self.clip_id,
                 hifishifter_kernel::clip_rendering_state::ClipRenderingState::Ready,
                 1.0,
                 None,
             );
-            Ok(ClipRenderReport { rendered: 1, reused: 0, failed: Vec::new(), elapsed_ms: 20 })
+            Ok(ClipRenderReport {
+                rendered: 1,
+                reused: 0,
+                failed: Vec::new(),
+                elapsed_ms: 20,
+            })
         }
     }
 
@@ -3487,9 +3506,10 @@ mod wait_ready_tests {
     fn wait_ready_reprojects_readiness_after_synchronous_render() {
         let clip_id = format!("wait-ready-clip-{}", uuid::Uuid::new_v4());
         {
-            let mut manager = hifishifter_kernel::clip_rendering_state::global_clip_rendering_state()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut manager =
+                hifishifter_kernel::clip_rendering_state::global_clip_rendering_state()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
             manager.set_state(
                 &clip_id,
                 hifishifter_kernel::clip_rendering_state::ClipRenderingState::Pending,
@@ -3498,8 +3518,11 @@ mod wait_ready_tests {
             );
         }
         let host = SyncRenderHost::new(&clip_id);
-        *host.document.timeline.lock().unwrap_or_else(|e| e.into_inner()) =
-            render_needed_timeline(&clip_id);
+        *host
+            .document
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = render_needed_timeline(&clip_id);
         let request: WaitRequest = serde_json::from_value(json!({
             "targets": ["clip_render"],
             "timeout_ms": 1
@@ -3509,8 +3532,20 @@ mod wait_ready_tests {
         assert_eq!(host.ensure_render_calls.load(Ordering::SeqCst), 1);
         assert_eq!(value["ready"], json!(true), "{value}");
         assert_eq!(value["timed_out"], json!(false), "{value}");
-        assert_eq!(value["status"]["clip_render"]["ready"], json!(true), "{value}");
-        assert_eq!(value["status"]["clip_render"]["pending_clips"], json!([]), "{value}");
-        assert_eq!(value["status"]["clip_render"]["rendered_now"], json!(1), "{value}");
+        assert_eq!(
+            value["status"]["clip_render"]["ready"],
+            json!(true),
+            "{value}"
+        );
+        assert_eq!(
+            value["status"]["clip_render"]["pending_clips"],
+            json!([]),
+            "{value}"
+        );
+        assert_eq!(
+            value["status"]["clip_render"]["rendered_now"],
+            json!(1),
+            "{value}"
+        );
     }
 }

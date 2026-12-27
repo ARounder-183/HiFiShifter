@@ -4,10 +4,10 @@
 //! exported contract schemas instead of being hand-copied, so adding a
 //! contract variant can never leave `hifs describe` silently behind.
 
+use hifishifter_mcp::{AgentContract, InspectHint, Remedy};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use hifishifter_mcp::{AgentContract, InspectHint, Remedy};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -41,7 +41,9 @@ impl DescribeEnv {
             let path = if path.is_absolute() {
                 path.to_path_buf()
             } else {
-                std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(path)
+                std::env::current_dir()
+                    .unwrap_or_else(|_| PathBuf::from("."))
+                    .join(path)
             };
             path.to_string_lossy().to_string()
         }
@@ -53,7 +55,11 @@ impl DescribeEnv {
             models_dir,
             config_dir: hifishifter_kernel::app_paths::config_dir()
                 .map(|dir| dir.to_string_lossy().to_string()),
-            settings_source: if config.isolated { "isolated".to_string() } else { "user".to_string() },
+            settings_source: if config.isolated {
+                "isolated".to_string()
+            } else {
+                "user".to_string()
+            },
             settings_digest: crate::session::HeadlessSession::settings_digest(),
             settings_applied: true,
         }
@@ -175,7 +181,10 @@ fn reachable_defs(schema: &Value, defs: &Value) -> Map<String, Value> {
 pub fn operation_detail(name: &str) -> Result<Value, String> {
     let schemas = hifishifter_mcp::server::export_contract_schemas();
     let defs = &schemas["tools"]["hfs_edit"]["$defs"];
-    let branches = defs["Operation"]["oneOf"].as_array().cloned().unwrap_or_default();
+    let branches = defs["Operation"]["oneOf"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let branch = branches
         .iter()
         .find(|branch| {
@@ -191,7 +200,13 @@ pub fn operation_detail(name: &str) -> Result<Value, String> {
     let required: Vec<String> = branch
         .get("required")
         .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
         .unwrap_or_default();
     let fields: Vec<String> = branch
         .get("properties")
@@ -212,10 +227,12 @@ pub fn operation_detail(name: &str) -> Result<Value, String> {
         "example": example,
         "inspect": inspect_hints_for(name),
     });
-    if matches!(name, "write_curve" | "restore_curve" | "transform_curve" | "set_param_blocks") {
-        detail["frame_period_ms"] = json!(
-            hifishifter_kernel::editor::param_authority::DEFAULT_FRAME_PERIOD_MS
-        );
+    if matches!(
+        name,
+        "write_curve" | "restore_curve" | "transform_curve" | "set_param_blocks"
+    ) {
+        detail["frame_period_ms"] =
+            json!(hifishifter_kernel::editor::param_authority::DEFAULT_FRAME_PERIOD_MS);
     }
     if let Some(notes) = field_notes_for(name) {
         detail["field_notes"] = notes;
@@ -568,7 +585,12 @@ pub fn error_code_details(error_codes: &[String]) -> Vec<Value> {
 fn retryable_for(code: &str) -> bool {
     matches!(
         code,
-        "ANALYSIS_PENDING" | "EDITOR_BUSY" | "MCP_BUSY" | "WAIT_TIMEOUT" | "MCP_CANCELLED" | "PLAN_STALE"
+        "ANALYSIS_PENDING"
+            | "EDITOR_BUSY"
+            | "MCP_BUSY"
+            | "WAIT_TIMEOUT"
+            | "MCP_CANCELLED"
+            | "PLAN_STALE"
     )
 }
 
@@ -626,7 +648,13 @@ pub fn describe_value(with_schemas: bool, env: &DescribeEnv) -> Value {
         .get("error_codes")
         .and_then(|schema| schema.get("enum"))
         .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
         .unwrap_or_default();
     let operations = operations_from(&schemas);
     let query_kinds = query_kinds_from(&schemas);
@@ -697,7 +725,11 @@ pub fn runtime_status() -> Value {
     let onnx = crate::session::onnx_status_payload();
     let vslib = crate::session::vslib_status_payload();
     let mut platform_capabilities: Vec<&str> = Vec::new();
-    if onnx.get("compiled").and_then(Value::as_bool).unwrap_or(false) {
+    if onnx
+        .get("compiled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
         platform_capabilities.push("onnx");
     }
     if cfg!(target_os = "windows") {
@@ -710,7 +742,11 @@ pub fn runtime_status() -> Value {
     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         platform_capabilities.push("webgpu");
     }
-    if vslib.get("compiled").and_then(Value::as_bool).unwrap_or(false) {
+    if vslib
+        .get("compiled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
         platform_capabilities.push("vslib");
     }
     json!({
@@ -778,7 +814,11 @@ mod tests {
         assert_eq!(value["query_kinds"].as_array().unwrap().len(), 18);
         assert!(!value["curve_transforms"].as_array().unwrap().is_empty());
         assert_eq!(value["flows"].as_array().unwrap().len(), 5);
-        assert!(value["capabilities"].as_array().unwrap().iter().any(|item| item == "flow-library"));
+        assert!(value["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item == "flow-library"));
         let tools = value["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 27);
         assert!(tools.iter().any(|tool| tool["name"] == "hfs_validate"));
@@ -804,7 +844,11 @@ mod tests {
         for expected in ["auto", "cpu", "gpu", "directml", "webgpu", "coreml"] {
             assert!(values.iter().any(|item| item == expected), "{ep}");
         }
-        assert!(ep["per_model"].as_array().unwrap().iter().any(|v| v == "HIFISHIFTER_HIFIGAN_ORT_EP"));
+        assert!(ep["per_model"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "HIFISHIFTER_HIFIGAN_ORT_EP"));
     }
 
     #[test]
@@ -815,14 +859,21 @@ mod tests {
             assert!(fields.iter().any(|field| field == expected), "{detail}");
             assert!(detail["field_notes"][expected].is_string(), "{detail}");
         }
-        assert!(detail["required"].as_array().unwrap().iter().all(|field| field != "compose_enabled"));
+        assert!(detail["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|field| field != "compose_enabled"));
     }
 
     #[test]
     fn describe_with_schemas_includes_input_schema() {
         let value = describe_value(true, &DescribeEnv::default());
         let tools = value["tools"].as_array().unwrap();
-        let edit = tools.iter().find(|tool| tool["name"] == "hfs_edit").unwrap();
+        let edit = tools
+            .iter()
+            .find(|tool| tool["name"] == "hfs_edit")
+            .unwrap();
         assert!(edit.get("input_schema").is_some());
     }
 
@@ -851,7 +902,11 @@ mod tests {
     fn operation_detail_has_schema_required_and_example() {
         let detail = operation_detail("transform_curve").unwrap();
         assert_eq!(detail["name"], "transform_curve");
-        assert!(detail["required"].as_array().unwrap().iter().any(|v| v == "transform"));
+        assert!(detail["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "transform"));
         assert!(detail["schema"]["properties"]["transform"].is_object());
         assert!(detail["example"].is_object());
         assert!(operation_detail("nope").is_err());
@@ -882,7 +937,10 @@ mod tests {
                 let definition = reference
                     .strip_prefix("#/$defs/")
                     .unwrap_or_else(|| panic!("{name}: unexpected $ref {reference}"));
-                assert!(defs.get(definition).is_some(), "{name}: unresolved $ref {reference}");
+                assert!(
+                    defs.get(definition).is_some(),
+                    "{name}: unresolved $ref {reference}"
+                );
             }
         }
     }
@@ -890,7 +948,9 @@ mod tests {
     #[test]
     fn transform_curve_operation_carries_the_curve_transform_definition() {
         let detail = operation_detail("transform_curve").unwrap();
-        let defs = detail["schema"]["$defs"].as_object().expect("$defs closure");
+        let defs = detail["schema"]["$defs"]
+            .as_object()
+            .expect("$defs closure");
         assert!(defs.contains_key("CurveTransform"));
         assert!(defs.contains_key("CurveAnchor"));
         assert_eq!(defs["CurveTransform"]["oneOf"].as_array().unwrap().len(), 9);
@@ -942,25 +1002,46 @@ mod tests {
 
     #[test]
     fn describe_has_paths_settings_and_capabilities() {
-        let env = DescribeEnv { workspace: "D:/w".into(), settings_digest: "abc".into(), settings_applied: true, ..DescribeEnv::default() };
+        let env = DescribeEnv {
+            workspace: "D:/w".into(),
+            settings_digest: "abc".into(),
+            settings_applied: true,
+            ..DescribeEnv::default()
+        };
         let value = describe_value(false, &env);
         assert_eq!(value["paths"]["workspace"], "D:/w");
         assert_eq!(value["settings"]["digest"], "abc");
         assert_eq!(value["settings"]["applied"], true);
-        assert!(value["capabilities"].as_array().unwrap().iter().any(|c| c == "timeout"));
+        assert!(value["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "timeout"));
         assert!(!value["command_details"].as_array().unwrap().is_empty());
     }
 
     #[test]
     fn describe_exposes_agent_contract_and_operation_inspect_hints() {
         let value = describe_value(false, &DescribeEnv::default());
-        assert_eq!(value["agent_contract"]["contract_version"], "hifs-agent-contract/1");
+        assert_eq!(
+            value["agent_contract"]["contract_version"],
+            "hifs-agent-contract/1"
+        );
         assert_eq!(value["agent_contract"]["guide"]["topic"], "agent");
-        assert_eq!(value["agent_contract"]["guide"]["command"], "hifs guide agent");
-        let topics = value["guide_topics"].as_array().expect("guide_topics array");
+        assert_eq!(
+            value["agent_contract"]["guide"]["command"],
+            "hifs guide agent"
+        );
+        let topics = value["guide_topics"]
+            .as_array()
+            .expect("guide_topics array");
         assert_eq!(topics.first().and_then(Value::as_str), Some("agent"));
         assert!(topics.iter().any(|topic| topic == "cli"));
-        assert!(value["capabilities"].as_array().unwrap().iter().any(|c| c == "agent-contract"));
+        assert!(value["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "agent-contract"));
         for name in operations() {
             let detail = operation_detail(&name).unwrap();
             let inspect = detail["inspect"].as_array().expect("inspect array");
@@ -972,8 +1053,12 @@ mod tests {
         }
         let transform = operation_detail("transform_curve").unwrap();
         let inspect = transform["inspect"].as_array().unwrap();
-        assert!(inspect.iter().any(|hint| hint["tool"] == "hfs_get_edit_capabilities"));
-        assert!(inspect.iter().any(|hint| hint["cli"] == "hifs capabilities <PROJECT>"));
+        assert!(inspect
+            .iter()
+            .any(|hint| hint["tool"] == "hfs_get_edit_capabilities"));
+        assert!(inspect
+            .iter()
+            .any(|hint| hint["cli"] == "hifs capabilities <PROJECT>"));
         assert!(inspect.iter().any(|hint| hint["tool"] == "hfs_query"));
     }
 
@@ -983,11 +1068,26 @@ mod tests {
         assert_eq!(details["reason"], "operation_name_is_tool");
         assert_eq!(details["known_tool"], "hfs_edit");
         assert_eq!(details["tool_schema_command"], "hifs tool schema hfs_edit");
-        assert!(details["next_action"].as_str().unwrap().contains("hifs tool schema hfs_edit"));
+        assert!(details["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("hifs tool schema hfs_edit"));
         assert_eq!(details["remedies"][0]["kind"], "fix_argument");
-        assert_eq!(operation_error_details("not_a_thing")["reason"], "unknown_operation");
-        assert_eq!(operation_error_details("not_a_thing")["remedies"][0]["kind"], "fix_argument");
-        assert_eq!(query_kind_error_details("nope")["reason"], "unknown_query_kind");
-        assert_eq!(query_kind_error_details("nope")["remedies"][0]["kind"], "fix_argument");
+        assert_eq!(
+            operation_error_details("not_a_thing")["reason"],
+            "unknown_operation"
+        );
+        assert_eq!(
+            operation_error_details("not_a_thing")["remedies"][0]["kind"],
+            "fix_argument"
+        );
+        assert_eq!(
+            query_kind_error_details("nope")["reason"],
+            "unknown_query_kind"
+        );
+        assert_eq!(
+            query_kind_error_details("nope")["remedies"][0]["kind"],
+            "fix_argument"
+        );
     }
 }

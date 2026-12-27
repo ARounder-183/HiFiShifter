@@ -32,7 +32,10 @@ pub fn render(value: &Value) -> String {
 }
 
 fn render_success(value: &Value) -> Vec<String> {
-    let command = value.get("command").and_then(Value::as_str).unwrap_or("hifs");
+    let command = value
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or("hifs");
     let result = value.get("result").cloned().unwrap_or(Value::Null);
     let mut lines = render_result(command, &result);
     append_warnings(&mut lines, value);
@@ -40,8 +43,14 @@ fn render_success(value: &Value) -> Vec<String> {
 }
 
 fn render_failure(value: &Value) -> Vec<String> {
-    let command = value.get("command").and_then(Value::as_str).unwrap_or("hifs");
-    let code = value.get("code").and_then(Value::as_str).unwrap_or("INTERNAL_ERROR");
+    let command = value
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or("hifs");
+    let code = value
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or("INTERNAL_ERROR");
     let message = value.get("message").and_then(Value::as_str).unwrap_or("");
     let mut lines = vec![format!("hifs: error[{code}]: {message}")];
     if let Some(hint) = value.get("hint").and_then(Value::as_str) {
@@ -87,7 +96,10 @@ fn append_warnings(lines: &mut Vec<String>, value: &Value) {
         return;
     };
     for warning in warnings {
-        let code = warning.get("code").and_then(Value::as_str).unwrap_or("WARNING");
+        let code = warning
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or("WARNING");
         let message = warning.get("message").and_then(Value::as_str).unwrap_or("");
         match warning.get("path").and_then(Value::as_str) {
             Some(path) => lines.push(format!("warning: {code}: {message} ({path})")),
@@ -108,7 +120,11 @@ fn append_details(lines: &mut Vec<String>, details: &Value) {
             Value::String(text) => lines.push(format!("  {key}: {text}")),
             Value::Number(_) | Value::Bool(_) => lines.push(format!("  {key}: {value}")),
             Value::Array(items) if !items.is_empty() && items.iter().all(Value::is_string) => {
-                let text = items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+                let text = items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 lines.push(format!("  {key}: {text}"));
             }
             _ => {}
@@ -175,7 +191,12 @@ fn push_tree_field(lines: &mut Vec<String>, key: &str, value: &Value, indent: us
             lines.push(format!("{pad}{key}:"));
             push_tree(lines, value, indent + 2);
         }
-        Value::Array(items) if !items.is_empty() && items.iter().all(|item| !item.is_object() && !item.is_array()) => {
+        Value::Array(items)
+            if !items.is_empty()
+                && items
+                    .iter()
+                    .all(|item| !item.is_object() && !item.is_array()) =>
+        {
             let text = items.iter().map(scalar_text).collect::<Vec<_>>().join(", ");
             lines.push(format!("{pad}{key}: {text}"));
         }
@@ -217,7 +238,11 @@ fn flow_param_line_with_value(param: &Value, value: Option<&Value>) -> String {
 fn flow_step_line(step: &Value) -> String {
     match step.get("type").and_then(Value::as_str) {
         Some("call") => {
-            let mut text = step.get("name").and_then(Value::as_str).unwrap_or("?").to_string();
+            let mut text = step
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+                .to_string();
             if let Some(arguments) = step.get("arguments").and_then(Value::as_object) {
                 for (key, value) in arguments {
                     text.push(' ');
@@ -230,7 +255,9 @@ fn flow_step_line(step: &Value) -> String {
         }
         Some("raw") => format!(
             "raw {}",
-            step.get("operation").map(Value::to_string).unwrap_or_default()
+            step.get("operation")
+                .map(Value::to_string)
+                .unwrap_or_default()
         ),
         _ => step.to_string(),
     }
@@ -294,7 +321,11 @@ fn render_flow_list(result: &Value) -> Vec<String> {
         }
         if let Some(requires) = flow.get("requires").and_then(Value::as_array) {
             if !requires.is_empty() {
-                let text = requires.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+                let text = requires
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 lines.push(format!("  requires: {text}"));
             }
         }
@@ -323,12 +354,20 @@ fn render_flow_show(result: &Value) -> Vec<String> {
 }
 
 fn render_compiled_flow(manifest: &Value) -> Vec<String> {
-    let jobs = manifest.get("jobs").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+    let jobs = manifest
+        .get("jobs")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
     let mut lines = vec![format!("compiled hifs-headless-batch/1: {jobs} job(s)")];
     if let Some(jobs) = manifest.get("jobs").and_then(Value::as_array) {
         for job in jobs {
             let id = job.get("id").and_then(Value::as_str).unwrap_or("?");
-            let steps = job.get("steps").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+            let steps = job
+                .get("steps")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
             lines.push(format!("  {id}: {steps} step(s)"));
         }
     }
@@ -351,7 +390,11 @@ fn render_flow_show_detail(result: &Value) -> Vec<String> {
         }
         if let Some(requires) = flow.get("requires").and_then(Value::as_array) {
             if !requires.is_empty() {
-                let text = requires.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+                let text = requires
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 lines.push(format!("  requires: {text}"));
             }
         }
@@ -363,12 +406,15 @@ fn render_flow_show_detail(result: &Value) -> Vec<String> {
                 .and_then(|flow| flow.get("params"))
                 .and_then(Value::as_array)
                 .and_then(|items| {
-                    items
-                        .iter()
-                        .find(|item| item.get("name").and_then(Value::as_str) == Some(name.as_str()))
+                    items.iter().find(|item| {
+                        item.get("name").and_then(Value::as_str) == Some(name.as_str())
+                    })
                 });
             match summary {
-                Some(summary) => lines.push(format!("  {}", flow_param_line_with_value(summary, Some(value)))),
+                Some(summary) => lines.push(format!(
+                    "  {}",
+                    flow_param_line_with_value(summary, Some(value))
+                )),
                 None => lines.push(format!("  {name}: {}", scalar_text(value))),
             }
         }
@@ -392,7 +438,9 @@ fn render_flow_show_detail(result: &Value) -> Vec<String> {
             Some("set_project_length") => " (from set_project_length)",
             _ => " (default)",
         };
-        lines.push(format!("export window: start_sec={start} end_sec={end}{suffix}"));
+        lines.push(format!(
+            "export window: start_sec={start} end_sec={end}{suffix}"
+        ));
     }
     if let Some(catalog) = result.get("step_catalog").and_then(Value::as_array) {
         let names = catalog
@@ -429,7 +477,10 @@ fn render_batch_result(result: &Value) -> Vec<String> {
         lines.push(format!(
             "summary: jobs={} succeeded={} failed={} skipped={}",
             summary.get("jobs").and_then(Value::as_u64).unwrap_or(0),
-            summary.get("succeeded").and_then(Value::as_u64).unwrap_or(0),
+            summary
+                .get("succeeded")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
             summary.get("failed").and_then(Value::as_u64).unwrap_or(0),
             summary.get("skipped").and_then(Value::as_u64).unwrap_or(0),
         ));
@@ -464,14 +515,29 @@ fn render_job_line(job: &Value) -> String {
 fn render_check_result(result: &Value) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(preflight) = result.get("preflight") {
-        let verdict = preflight.get("verdict").and_then(Value::as_str).unwrap_or("?");
-        let action = preflight.get("action").and_then(Value::as_str).unwrap_or("?");
+        let verdict = preflight
+            .get("verdict")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let action = preflight
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
         lines.push(format!("preflight: {verdict} (action: {action})"));
         lines.push(format!(
             "checked: {} step(s), planned: {}, assumed: {}, unverified: {}",
-            preflight.get("checked_steps").and_then(Value::as_u64).unwrap_or(0),
-            preflight.get("planned_steps").and_then(Value::as_u64).unwrap_or(0),
-            preflight.get("assumed_steps").and_then(Value::as_u64).unwrap_or(0),
+            preflight
+                .get("checked_steps")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            preflight
+                .get("planned_steps")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            preflight
+                .get("assumed_steps")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
             preflight
                 .get("unverified_steps")
                 .and_then(Value::as_array)
@@ -498,7 +564,11 @@ fn render_check_result(result: &Value) -> Vec<String> {
 
 fn render_verify(result: &Value) -> Vec<String> {
     let checked = result.get("checked").and_then(Value::as_u64).unwrap_or(0);
-    let failures = result.get("failures").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+    let failures = result
+        .get("failures")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
     let mut lines = vec![format!("verify: {checked} checked, {failures} failed")];
     if let Some(failures) = result.get("failures").and_then(Value::as_array) {
         for failure in failures {
@@ -519,14 +589,20 @@ fn render_validate(result: &Value) -> Vec<String> {
             summary.get("tracks").and_then(Value::as_u64).unwrap_or(0),
             summary.get("clips").and_then(Value::as_u64).unwrap_or(0),
             summary.get("takes").and_then(Value::as_u64).unwrap_or(0),
-            summary.get("missing_media").and_then(Value::as_u64).unwrap_or(0),
+            summary
+                .get("missing_media")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
             summary.get("errors").and_then(Value::as_u64).unwrap_or(0),
             summary.get("warnings").and_then(Value::as_u64).unwrap_or(0),
         ));
     }
     if let Some(findings) = result.get("findings").and_then(Value::as_array) {
         for finding in findings {
-            let severity = finding.get("severity").and_then(Value::as_str).unwrap_or("?");
+            let severity = finding
+                .get("severity")
+                .and_then(Value::as_str)
+                .unwrap_or("?");
             let code = finding.get("code").and_then(Value::as_str).unwrap_or("?");
             let message = finding.get("message").and_then(Value::as_str).unwrap_or("");
             let path = finding.get("path").and_then(Value::as_str).unwrap_or("");
@@ -561,8 +637,14 @@ fn render_describe(result: &Value) -> Vec<String> {
     }
     let mut lines = Vec::new();
     let version = result.get("version").and_then(Value::as_str).unwrap_or("?");
-    let surface = result.get("surface").and_then(Value::as_str).unwrap_or("headless");
-    let protocol = result.get("protocol_version").and_then(Value::as_u64).unwrap_or(0);
+    let surface = result
+        .get("surface")
+        .and_then(Value::as_str)
+        .unwrap_or("headless");
+    let protocol = result
+        .get("protocol_version")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     lines.push(format!("hifs {version} ({surface}, protocol {protocol})"));
     if let Some(workspace) = result
         .get("paths")
@@ -580,20 +662,43 @@ fn render_describe(result: &Value) -> Vec<String> {
     }
     lines.push(format!(
         "tools: {}  operations: {}  query kinds: {}",
-        result.get("tools").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
-        result.get("operations").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
-        result.get("query_kinds").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
+        result
+            .get("tools")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0),
+        result
+            .get("operations")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0),
+        result
+            .get("query_kinds")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0),
     ));
     if let Some(flows) = result.get("flows").and_then(Value::as_array) {
-        let names = flows.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+        let names = flows
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
         lines.push(format!("flows: {names}"));
     }
     if let Some(topics) = result.get("guide_topics").and_then(Value::as_array) {
-        let names = topics.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+        let names = topics
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
         lines.push(format!("guide topics: {names}"));
     }
     if let Some(contract) = result.get("agent_contract") {
-        let version = contract.get("contract_version").and_then(Value::as_str).unwrap_or("?");
+        let version = contract
+            .get("contract_version")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
         let command = contract
             .get("guide")
             .and_then(|guide| guide.get("command"))

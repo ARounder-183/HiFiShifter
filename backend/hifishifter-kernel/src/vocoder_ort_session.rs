@@ -2500,13 +2500,31 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn auto_directml_skips_the_strict_probe() {
-        assert!(!should_probe_strict_directml(OrtSessionRole::Vocoder, "auto"));
-        assert!(!should_probe_strict_directml(OrtSessionRole::PitchDetector, "auto"));
-        assert!(!should_probe_strict_directml(OrtSessionRole::Separator, "auto"));
-        assert!(should_probe_strict_directml(OrtSessionRole::Vocoder, "directml"));
-        assert!(should_probe_strict_directml(OrtSessionRole::PitchDetector, "gpu"));
+        assert!(!should_probe_strict_directml(
+            OrtSessionRole::Vocoder,
+            "auto"
+        ));
+        assert!(!should_probe_strict_directml(
+            OrtSessionRole::PitchDetector,
+            "auto"
+        ));
+        assert!(!should_probe_strict_directml(
+            OrtSessionRole::Separator,
+            "auto"
+        ));
+        assert!(should_probe_strict_directml(
+            OrtSessionRole::Vocoder,
+            "directml"
+        ));
+        assert!(should_probe_strict_directml(
+            OrtSessionRole::PitchDetector,
+            "gpu"
+        ));
         // GAME always builds directly with CPU fallback, regardless of choice.
-        assert!(!should_probe_strict_directml(OrtSessionRole::Game, "directml"));
+        assert!(!should_probe_strict_directml(
+            OrtSessionRole::Game,
+            "directml"
+        ));
     }
 
     /// `HIFISHIFTER_ORT_EP=cpu` 必须压过运行时覆盖：UI 设置的默认值是 `auto`，

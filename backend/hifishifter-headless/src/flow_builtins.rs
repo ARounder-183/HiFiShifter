@@ -5,8 +5,10 @@
 //! user flow files.
 
 use crate::cli_i18n;
+use crate::flow::{
+    parse_flow_text, summary_for, FlowDefinition, FlowError, FlowSummary, LoadedFlow,
+};
 use serde_json::json;
-use crate::flow::{parse_flow_text, summary_for, FlowDefinition, FlowError, LoadedFlow, FlowSummary};
 use std::sync::OnceLock;
 
 pub struct EmbeddedFlow {
@@ -76,7 +78,10 @@ fn definition_for(embedded: &EmbeddedFlow) -> Result<FlowDefinition, FlowError> 
 }
 
 pub fn ids() -> Vec<String> {
-    FLOW_BUILTINS.iter().map(|embedded| embedded.id.to_string()).collect()
+    FLOW_BUILTINS
+        .iter()
+        .map(|embedded| embedded.id.to_string())
+        .collect()
 }
 
 pub fn is_builtin(id: &str) -> bool {
@@ -89,7 +94,11 @@ fn embedded(id: &str) -> Option<&'static EmbeddedFlow> {
 
 fn summary_for_embedded(embedded: &EmbeddedFlow, definition: &FlowDefinition) -> FlowSummary {
     let locale = cli_i18n::active_locale();
-    let requires: Vec<String> = embedded.requires.iter().map(|value| (*value).to_string()).collect();
+    let requires: Vec<String> = embedded
+        .requires
+        .iter()
+        .map(|value| (*value).to_string())
+        .collect();
     summary_for(
         definition,
         embedded.id,
@@ -161,10 +170,17 @@ mod tests {
         let definitions = load_all().expect("built-ins must parse");
         for definition in definitions {
             let params = crate::flow::resolve_flow_params(&definition, &[]).unwrap();
-            let manifest = crate::flow::compile_flow_definition(&definition, &params, std::path::Path::new(".")).unwrap();
+            let manifest = crate::flow::compile_flow_definition(
+                &definition,
+                &params,
+                std::path::Path::new("."),
+            )
+            .unwrap();
             assert_eq!(manifest.jobs.len(), 1);
             assert_eq!(manifest.jobs[0].id, "preview");
-            let operations = manifest.jobs[0].steps[0].arguments["operations"].as_array().unwrap();
+            let operations = manifest.jobs[0].steps[0].arguments["operations"]
+                .as_array()
+                .unwrap();
             assert!(!operations.is_empty());
         }
     }

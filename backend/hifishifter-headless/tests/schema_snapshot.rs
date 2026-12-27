@@ -50,14 +50,26 @@ fn headless_cli_json_schemas_match_snapshots() {
     assert_or_write_snapshot("hifs-headless-envelope.schema.json", &envelope);
 
     let batch = schemars::schema_for!(BatchManifest);
-    assert_or_write_snapshot("hifs-headless-batch.schema.json", &serde_json::to_value(batch).unwrap());
+    assert_or_write_snapshot(
+        "hifs-headless-batch.schema.json",
+        &serde_json::to_value(batch).unwrap(),
+    );
 
     let report = schemars::schema_for!(BatchReport);
-    assert_or_write_snapshot("hifs-headless-report.schema.json", &serde_json::to_value(report).unwrap());
+    assert_or_write_snapshot(
+        "hifs-headless-report.schema.json",
+        &serde_json::to_value(report).unwrap(),
+    );
 
     let outputs = schemars::schema_for!(OutputsManifest);
-    assert_or_write_snapshot("hifs-headless-outputs.schema.json", &serde_json::to_value(outputs).unwrap());
+    assert_or_write_snapshot(
+        "hifs-headless-outputs.schema.json",
+        &serde_json::to_value(outputs).unwrap(),
+    );
 
     let flow = schemars::schema_for!(hifishifter_headless::flow::FlowDefinition);
-    assert_or_write_snapshot("hifs-flow.schema.json", &serde_json::to_value(flow).unwrap());
+    assert_or_write_snapshot(
+        "hifs-flow.schema.json",
+        &serde_json::to_value(flow).unwrap(),
+    );
 }

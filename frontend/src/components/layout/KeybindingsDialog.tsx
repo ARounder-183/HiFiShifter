@@ -715,7 +715,10 @@ export const KeybindingsDialog: React.FC<KeybindingsDialogProps> = ({ open, onOp
                                 visibleEntries.length > 0 ? (
                                     <Flex direction="column" gap="1">
                                         {visibleEntries.map((entry) =>
-                                            renderRow(entry.id, resolveGroupNavLabel(entry.group, tf)),
+                                            renderRow(
+                                                entry.id,
+                                                resolveGroupNavLabel(entry.group, tf),
+                                            ),
                                         )}
                                     </Flex>
                                 ) : (

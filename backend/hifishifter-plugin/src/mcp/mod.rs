@@ -281,7 +281,8 @@ impl Shared {
             .activity
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let record = activity.finish_call(call_id, ok, code, duration_ms, revision, output_paths)?;
+        let record =
+            activity.finish_call(call_id, ok, code, duration_ms, revision, output_paths)?;
         let record = record.to_value();
         drop(activity);
         // Durable per-host audit trail. The App uses calls.jsonl; the plug-in

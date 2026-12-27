@@ -713,7 +713,10 @@ pub fn flush_pending_blocking(timeout: Duration) -> Result<FlushStats, String> {
         (count, bytes)
     };
     if writer::flush_blocking(timeout) {
-        Ok(FlushStats { flushed_entries, flushed_bytes })
+        Ok(FlushStats {
+            flushed_entries,
+            flushed_bytes,
+        })
     } else {
         Err(format!(
             "render cache writer did not acknowledge flush within {} ms",

@@ -75,7 +75,11 @@ impl DocumentRuntime {
     }
 
     pub fn project_meta_payload(&self) -> ProjectMetaPayload {
-        let p = self.project.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let p = self
+            .project
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         ProjectMetaPayload {
             name: p.name,
             path: p.path.as_deref().map(crate::path_safety::display_path_str),
@@ -105,9 +109,9 @@ impl DocumentRuntime {
             .unwrap_or_else(|e| e.into_inner());
         let (undo_depth, redo_depth) = history_depths_of(&h);
         let can_undo_agent = h.position > 0
-            && h.records
-                .get(h.position - 1)
-                .is_some_and(|record| record.source == hifishifter_kernel::state::HistorySource::Agent);
+            && h.records.get(h.position - 1).is_some_and(|record| {
+                record.source == hifishifter_kernel::state::HistorySource::Agent
+            });
         let can_redo_agent = h
             .records
             .get(h.position + 1)
@@ -118,7 +122,9 @@ impl DocumentRuntime {
             h.started_at_ms
         };
         let records: Vec<Value> = if h.records.is_empty() {
-            vec![json!({ "label": null, "atMs": started_at_ms, "source": "human", "detailLabel": null })]
+            vec![
+                json!({ "label": null, "atMs": started_at_ms, "source": "human", "detailLabel": null }),
+            ]
         } else {
             h.records
                 .iter()
@@ -161,7 +167,12 @@ impl DocumentRuntime {
                 .timeline_history
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let notes = self.project.lock().unwrap_or_else(|e| e.into_inner()).notes_markdown.clone();
+            let notes = self
+                .project
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .notes_markdown
+                .clone();
             hifishifter_kernel::editor::history::checkpoint_with_source(
                 &mut h,
                 snapshot,
@@ -288,12 +299,12 @@ impl DocumentRuntime {
         HistoryJumpOutcome::Applied { revision }
     }
 
-    pub fn sync_project_record_from_tempo_map(
-        &self,
-        tl: &mut TimelineState,
-        p: &mut ProjectState,
-    ) {
-        let Some(first) = tl.tempo_map.as_ref().and_then(|points| points.first()).cloned()
+    pub fn sync_project_record_from_tempo_map(&self, tl: &mut TimelineState, p: &mut ProjectState) {
+        let Some(first) = tl
+            .tempo_map
+            .as_ref()
+            .and_then(|points| points.first())
+            .cloned()
         else {
             return;
         };
@@ -338,9 +349,7 @@ impl DocumentRuntime {
                         .filter(|n| !n.trim().is_empty())
                         .unwrap_or_else(|| "Custom Scale".to_string());
                     let same = p.use_custom_scale
-                        && p.custom_scale
-                            .as_ref()
-                            .map(|c| (&c.name, &c.notes))
+                        && p.custom_scale.as_ref().map(|c| (&c.name, &c.notes))
                             == Some((&name, &normalized));
                     if !same {
                         p.custom_scale = Some(hifishifter_kernel::project::CustomScale {
@@ -365,7 +374,11 @@ impl DocumentRuntime {
     }
 }
 
-fn carry_analysis_forward(live: &TimelineState, restored: &mut TimelineState, frame_period_ms: f64) {
+fn carry_analysis_forward(
+    live: &TimelineState,
+    restored: &mut TimelineState,
+    frame_period_ms: f64,
+) {
     for clip in &mut restored.clips {
         let Some(live_clip) = live.clips.iter().find(|item| item.id == clip.id) else {
             continue;
@@ -494,17 +507,27 @@ impl EditorHost for DocumentRuntime {
         // Do NOT rewrite `tl.project_sec` here: headless revisions are content-derived,
         // so a save that silently changed the timeline would make the revision returned
         // by `hifs edit --save-as` disagree with the reopened file.
-        let tl = self.timeline.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let p = self.project.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let tl = self
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let p = self
+            .project
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let base_scale = hifishifter_kernel::state::normalize_scale_key(&p.base_scale);
         let custom_scale = p.custom_scale.clone().map(|s| s.normalized());
         let beats_per_bar = p.beats_per_bar.clamp(1, 32);
-        let time_signature_denominator = if matches!(p.time_signature_denominator, 1 | 2 | 4 | 8 | 16 | 32) {
-            p.time_signature_denominator
-        } else {
-            4
-        };
-        let grid_size = hifishifter_kernel::config::TimelineSnapSettings::normalize_grid_size(&p.grid_size);
+        let time_signature_denominator =
+            if matches!(p.time_signature_denominator, 1 | 2 | 4 | 8 | 16 | 32) {
+                p.time_signature_denominator
+            } else {
+                4
+            };
+        let grid_size =
+            hifishifter_kernel::config::TimelineSnapSettings::normalize_grid_size(&p.grid_size);
         let tl_saved = hifishifter_kernel::project::prepare_timeline_for_project_save(tl, path);
         let mut pf = ProjectFile::new(
             name.to_string(),

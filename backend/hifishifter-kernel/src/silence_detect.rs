@@ -622,7 +622,6 @@ mod tests {
     }
 }
 
-
 // ─────────────────────────────────────────────────────────────────────────────
 // Timeline-level analysis (moved from the App's commands::silence so the App
 // and the headless editor service share one implementation).
@@ -654,7 +653,11 @@ struct ClipMeta {
     note_takes: Vec<crate::state::ClipTake>,
 }
 
-fn snapshot_clips(tl: &crate::state::TimelineState, clip_ids: &[String], all_takes: bool) -> Vec<ClipMeta> {
+fn snapshot_clips(
+    tl: &crate::state::TimelineState,
+    clip_ids: &[String],
+    all_takes: bool,
+) -> Vec<ClipMeta> {
     let mut metas = Vec::with_capacity(clip_ids.len());
     for clip_id in clip_ids {
         let Some(clip) = tl.clips.iter().find(|c| c.id == *clip_id) else {

@@ -595,9 +595,7 @@ fn build_soundtouch() {
         return;
     }
     if std::env::var_os("CARGO_FEATURE_SOUNDTOUCH").is_none() {
-        println!(
-            "[soundtouch] feature 'soundtouch' is off; skipping SoundTouchDLL build"
-        );
+        println!("[soundtouch] feature 'soundtouch' is off; skipping SoundTouchDLL build");
         return;
     }
 
@@ -702,10 +700,7 @@ fn build_soundtouch() {
     let target = std::env::var("TARGET").unwrap_or_default();
     let target_os = std::env::var("CARGO_CFG_TARGET_OS")
         .unwrap_or_else(|_| target.split('-').nth(2).unwrap_or_default().to_string());
-    println!(
-        "[soundtouch] TARGET={} TARGET_OS={}",
-        target, target_os
-    );
+    println!("[soundtouch] TARGET={} TARGET_OS={}", target, target_os);
 
     let is_windows = target_os == "windows";
     let is_apple = target_os == "macos";
@@ -745,10 +740,7 @@ fn build_soundtouch() {
         .unwrap_or_else(|| "default".to_string());
     let build_dir =
         native_build_root().join(format!("soundtouch-{}-{}", target_slug(), generator_key));
-    println!(
-        "[soundtouch] build_dir={}",
-        build_dir.display()
-    );
+    println!("[soundtouch] build_dir={}", build_dir.display());
 
     // 资源脚本的 include shim：只有 Windows 会编 .rc，占位目录也只在那里生成。
     //
@@ -819,10 +811,7 @@ fn build_soundtouch() {
         is_apple,
         apple_arch.as_deref(),
     ) {
-        println!(
-            "[soundtouch] reusing {} (up to date)",
-            build_dir.display()
-        );
+        println!("[soundtouch] reusing {} (up to date)", build_dir.display());
     } else {
         // 【为什么要重试一次】上面那条判据能挡住"残骸目录"，但挡不住"configure 本身被中断在
         // 半路"。一次擦除重来把任何这类残骸都变成一次成功构建 —— 这正是本仓库在别处已经
@@ -873,10 +862,7 @@ fn build_soundtouch() {
             build_dir.display()
         )
     });
-    println!(
-        "[soundtouch] found shared lib: {}",
-        lib_src.display()
-    );
+    println!("[soundtouch] found shared lib: {}", lib_src.display());
 
     // Force a stable, relocatable Mach-O install name.
     if is_apple {
@@ -1175,10 +1161,7 @@ fn configure_and_build_soundtouch(
     cfg.arg("-DSOUNDSTRETCH=OFF");
     if let Some(generator) = requested_generator {
         cfg.arg("-G").arg(generator);
-        println!(
-            "[soundtouch] using pinned CMAKE_GENERATOR={}",
-            generator
-        );
+        println!("[soundtouch] using pinned CMAKE_GENERATOR={}", generator);
     }
     if is_windows {
         // 引号是给 rc.exe 的：OUT_DIR 可能落在带空格的路径下（用户名里带空格很常见）。

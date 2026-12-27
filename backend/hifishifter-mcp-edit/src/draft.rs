@@ -75,7 +75,10 @@ impl Failure {
                     map.insert("reason".into(), json!(failure_reason(self.code)));
                 }
                 if !map.contains_key("remedies") {
-                    map.insert("remedies".into(), json!(default_failure_remedies(self.code)));
+                    map.insert(
+                        "remedies".into(),
+                        json!(default_failure_remedies(self.code)),
+                    );
                 }
             }
             value["details"] = details;
@@ -133,16 +136,15 @@ pub fn finite(value: f64, min: f64, max: f64, field: &str) -> Result<()> {
     if value.is_finite() && value >= min && value <= max {
         Ok(())
     } else {
-        Err(invalid(format!(
-            "{field} must be finite and in [{min}, {max}]"
-        ))
-        .with_details(json!({
-            "reason": "value_out_of_range",
-            "field": field,
-            "value": if value.is_finite() { json!(value) } else { Value::Null },
-            "min": min,
-            "max": max,
-        })))
+        Err(
+            invalid(format!("{field} must be finite and in [{min}, {max}]")).with_details(json!({
+                "reason": "value_out_of_range",
+                "field": field,
+                "value": if value.is_finite() { json!(value) } else { Value::Null },
+                "min": min,
+                "max": max,
+            })),
+        )
     }
 }
 
@@ -1258,7 +1260,11 @@ pub fn apply(
                 )?;
                 operation_receipts.push(receipt);
             }
-            Operation::SetTempo { points, bar_offset_sec, pickup_beats } => {
+            Operation::SetTempo {
+                points,
+                bar_offset_sec,
+                pickup_beats,
+            } => {
                 if let Some(offset) = bar_offset_sec {
                     finite(*offset, 0.0, 86400.0, "bar_offset_sec")?;
                 }
@@ -2064,8 +2070,9 @@ pub fn apply(
                     });
                     let mut remedies = Vec::new();
                     if note_blocks {
-                        details["argument_path"] =
-                            json!(format!("arguments.operations[{operation_index}].options.method"));
+                        details["argument_path"] = json!(format!(
+                            "arguments.operations[{operation_index}].options.method"
+                        ));
                         details["suggested_value"] = json!("rms");
                         remedies.push(Remedy::fix_argument(
                             "silence.note-blocks.use-rms",
@@ -2532,7 +2539,10 @@ fn transform_curve(
                 let mut acc = 0.0f64;
                 let mut n = 0usize;
                 for j in lo..=hi {
-                    if pitch && !include_unvoiced && frames.orig.get(j).copied().unwrap_or(0.0) <= 0.0 {
+                    if pitch
+                        && !include_unvoiced
+                        && frames.orig.get(j).copied().unwrap_or(0.0) <= 0.0
+                    {
                         continue;
                     }
                     if source_edit[j].is_finite() {
@@ -2577,12 +2587,7 @@ fn transform_curve(
     ))?;
     let transform_mode = serde_json::to_value(transform)
         .ok()
-        .and_then(|value| {
-            value
-                .get("mode")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
+        .and_then(|value| value.get("mode").and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_default();
     let end_frame = first + count;
     Ok(json!({

@@ -112,7 +112,10 @@ fn is_valid_name(name: &str) -> bool {
 
 fn scalar_value(value: &Value) -> Option<Value> {
     match value {
-        Value::Number(number) => number.as_f64().filter(|v| v.is_finite()).map(|_| value.clone()),
+        Value::Number(number) => number
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .map(|_| value.clone()),
         Value::String(_) | Value::Bool(_) => Some(value.clone()),
         _ => None,
     }
@@ -163,7 +166,10 @@ pub fn evaluate_var_specs(
                 let Some(value) = scalar_value(value) else {
                     return Err(VarError::new(
                         VarErrorKind::Type,
-                        format!("variable '{}' value must be a number, string or boolean", spec.name),
+                        format!(
+                            "variable '{}' value must be a number, string or boolean",
+                            spec.name
+                        ),
                     )
                     .with_field(format!("{base}/value"))
                     .with_variable(spec.name.clone()));
@@ -213,7 +219,10 @@ pub fn evaluate_var_specs(
             (None, None) => {
                 return Err(VarError::new(
                     VarErrorKind::Syntax,
-                    format!("variable '{}' must have exactly one of value or expr", spec.name),
+                    format!(
+                        "variable '{}' must have exactly one of value or expr",
+                        spec.name
+                    ),
                 )
                 .with_field(base)
                 .with_variable(spec.name.clone()));
@@ -224,14 +233,20 @@ pub fn evaluate_var_specs(
 }
 
 /// Parse and evaluate one expression against a flat variable map.
-pub fn evaluate_expression(expression: &str, context: &Map<String, Value>) -> Result<Value, VarError> {
+pub fn evaluate_expression(
+    expression: &str,
+    context: &Map<String, Value>,
+) -> Result<Value, VarError> {
     if expression.len() > MAX_EXPR_BYTES {
         return Err(VarError::new(
             VarErrorKind::Limit,
             format!("expression exceeds {MAX_EXPR_BYTES} bytes"),
         ));
     }
-    let parser = Parser { src: expression, pos: 0 };
+    let parser = Parser {
+        src: expression,
+        pos: 0,
+    };
     let expr = parser.parse()?;
     let value = eval_expr(&expr, context)?;
     Ok(value.to_json())
@@ -311,7 +326,9 @@ enum Scalar {
 impl Scalar {
     fn to_json(&self) -> Value {
         match self {
-            Self::Number(value) => Value::Number(Number::from_f64(*value).unwrap_or_else(|| Number::from(0))),
+            Self::Number(value) => {
+                Value::Number(Number::from_f64(*value).unwrap_or_else(|| Number::from(0)))
+            }
             Self::Bool(value) => Value::Bool(*value),
             Self::String(value) => Value::String(value.clone()),
         }
@@ -322,7 +339,10 @@ fn number(value: f64) -> Result<Scalar, VarError> {
     if value.is_finite() {
         Ok(Scalar::Number(value))
     } else {
-        Err(VarError::new(VarErrorKind::Eval, "expression produced a non-finite number"))
+        Err(VarError::new(
+            VarErrorKind::Eval,
+            "expression produced a non-finite number",
+        ))
     }
 }
 
@@ -404,9 +424,17 @@ fn eval_expr(expr: &Expr, context: &Map<String, Value>) -> Result<Scalar, VarErr
                         (Scalar::Number(a), Scalar::Number(b)) => a == b,
                         (Scalar::Bool(a), Scalar::Bool(b)) => a == b,
                         (Scalar::String(a), Scalar::String(b)) => a == b,
-                        _ => return Err(type_error("equality compares values of the same scalar type")),
+                        _ => {
+                            return Err(type_error(
+                                "equality compares values of the same scalar type",
+                            ))
+                        }
                     };
-                    Ok(Scalar::Bool(if matches!(op, BinaryOp::Eq) { equal } else { !equal }))
+                    Ok(Scalar::Bool(if matches!(op, BinaryOp::Eq) {
+                        equal
+                    } else {
+                        !equal
+                    }))
                 }
                 BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
                     let a = eval_number(left, "comparison")?;
@@ -422,7 +450,11 @@ fn eval_expr(expr: &Expr, context: &Map<String, Value>) -> Result<Scalar, VarErr
                 BinaryOp::And | BinaryOp::Or => {
                     let a = eval_bool(left, "logical operator")?;
                     let b = eval_bool(right, "logical operator")?;
-                    Ok(Scalar::Bool(if matches!(op, BinaryOp::And) { a && b } else { a || b }))
+                    Ok(Scalar::Bool(if matches!(op, BinaryOp::And) {
+                        a && b
+                    } else {
+                        a || b
+                    }))
                 }
             }
         }
@@ -430,10 +462,17 @@ fn eval_expr(expr: &Expr, context: &Map<String, Value>) -> Result<Scalar, VarErr
     }
 }
 
-fn eval_call(function: Function, args: &[Expr], context: &Map<String, Value>) -> Result<Scalar, VarError> {
+fn eval_call(
+    function: Function,
+    args: &[Expr],
+    context: &Map<String, Value>,
+) -> Result<Scalar, VarError> {
     if matches!(function, Function::If) {
         if args.len() != 3 {
-            return Err(VarError::new(VarErrorKind::Syntax, "if expects exactly 3 arguments"));
+            return Err(VarError::new(
+                VarErrorKind::Syntax,
+                "if expects exactly 3 arguments",
+            ));
         }
         let condition = eval_bool(eval_expr(&args[0], context)?, "if condition")?;
         return if condition {
@@ -449,7 +488,10 @@ fn eval_call(function: Function, args: &[Expr], context: &Map<String, Value>) ->
     match function {
         Function::Min | Function::Max => {
             if values.is_empty() {
-                return Err(VarError::new(VarErrorKind::Syntax, "min/max expects at least 1 argument"));
+                return Err(VarError::new(
+                    VarErrorKind::Syntax,
+                    "min/max expects at least 1 argument",
+                ));
             }
             let mut numbers = Vec::with_capacity(values.len());
             for value in values {
@@ -464,7 +506,10 @@ fn eval_call(function: Function, args: &[Expr], context: &Map<String, Value>) ->
         }
         Function::Clamp => {
             if values.len() != 3 {
-                return Err(VarError::new(VarErrorKind::Syntax, "clamp expects exactly 3 arguments"));
+                return Err(VarError::new(
+                    VarErrorKind::Syntax,
+                    "clamp expects exactly 3 arguments",
+                ));
             }
             let mut numbers = Vec::with_capacity(3);
             for value in values {
@@ -477,9 +522,15 @@ fn eval_call(function: Function, args: &[Expr], context: &Map<String, Value>) ->
         }
         Function::Abs | Function::Floor | Function::Ceil | Function::Round => {
             if values.len() != 1 {
-                return Err(VarError::new(VarErrorKind::Syntax, "numeric function expects exactly 1 argument"));
+                return Err(VarError::new(
+                    VarErrorKind::Syntax,
+                    "numeric function expects exactly 1 argument",
+                ));
             }
-            let value = eval_number(values.into_iter().next().expect("one value"), "numeric function")?;
+            let value = eval_number(
+                values.into_iter().next().expect("one value"),
+                "numeric function",
+            )?;
             number(match function {
                 Function::Abs => value.abs(),
                 Function::Floor => value.floor(),
@@ -490,7 +541,10 @@ fn eval_call(function: Function, args: &[Expr], context: &Map<String, Value>) ->
         }
         Function::Pow => {
             if values.len() != 2 {
-                return Err(VarError::new(VarErrorKind::Syntax, "pow expects exactly 2 arguments"));
+                return Err(VarError::new(
+                    VarErrorKind::Syntax,
+                    "pow expects exactly 2 arguments",
+                ));
             }
             let mut numbers = Vec::with_capacity(2);
             for value in values {
@@ -559,7 +613,10 @@ impl<'a> Parser<'a> {
 
     fn parse_or(&mut self, depth: usize) -> Result<Expr, VarError> {
         if depth > MAX_AST_DEPTH {
-            return Err(VarError::new(VarErrorKind::Limit, format!("expression nesting exceeds {MAX_AST_DEPTH}")));
+            return Err(VarError::new(
+                VarErrorKind::Limit,
+                format!("expression nesting exceeds {MAX_AST_DEPTH}"),
+            ));
         }
         let mut expr = self.parse_and(depth)?;
         loop {
@@ -669,17 +726,26 @@ impl<'a> Parser<'a> {
 
     fn parse_unary(&mut self, depth: usize) -> Result<Expr, VarError> {
         if depth > MAX_AST_DEPTH {
-            return Err(VarError::new(VarErrorKind::Limit, format!("expression nesting exceeds {MAX_AST_DEPTH}")));
+            return Err(VarError::new(
+                VarErrorKind::Limit,
+                format!("expression nesting exceeds {MAX_AST_DEPTH}"),
+            ));
         }
         self.skip_ws();
         match self.peek() {
             Some('-') => {
                 self.bump();
-                Ok(Expr::Unary(UnaryOp::Negate, Box::new(self.parse_unary(depth + 1)?)))
+                Ok(Expr::Unary(
+                    UnaryOp::Negate,
+                    Box::new(self.parse_unary(depth + 1)?),
+                ))
             }
             Some('!') => {
                 self.bump();
-                Ok(Expr::Unary(UnaryOp::Not, Box::new(self.parse_unary(depth + 1)?)))
+                Ok(Expr::Unary(
+                    UnaryOp::Not,
+                    Box::new(self.parse_unary(depth + 1)?),
+                ))
             }
             _ => self.parse_primary(depth),
         }
@@ -720,8 +786,13 @@ impl<'a> Parser<'a> {
             if ch == '"' {
                 self.bump();
                 let text = &self.src[start..self.pos];
-                let value: String = serde_json::from_str(text)
-                    .map_err(|error| VarError::new(VarErrorKind::Syntax, format!("invalid string literal: {error}")).at(start))?;
+                let value: String = serde_json::from_str(text).map_err(|error| {
+                    VarError::new(
+                        VarErrorKind::Syntax,
+                        format!("invalid string literal: {error}"),
+                    )
+                    .at(start)
+                })?;
                 return Ok(Expr::String(value));
             }
             self.bump();
@@ -756,11 +827,17 @@ impl<'a> Parser<'a> {
             }
         }
         let text = &self.src[start..self.pos];
-        let value = text
-            .parse::<f64>()
-            .map_err(|_| VarError::new(VarErrorKind::Syntax, format!("invalid number literal '{text}'")).at(start))?;
+        let value = text.parse::<f64>().map_err(|_| {
+            VarError::new(
+                VarErrorKind::Syntax,
+                format!("invalid number literal '{text}'"),
+            )
+            .at(start)
+        })?;
         if !value.is_finite() {
-            return Err(VarError::new(VarErrorKind::Eval, "number literal is not finite").at(start));
+            return Err(
+                VarError::new(VarErrorKind::Eval, "number literal is not finite").at(start),
+            );
         }
         Ok(Expr::Number(value))
     }
@@ -781,10 +858,18 @@ impl<'a> Parser<'a> {
         self.skip_ws();
         if self.peek() == Some('(') {
             if path.contains('.') {
-                return Err(VarError::new(VarErrorKind::Unknown, format!("unknown function '{path}'")).at(start));
+                return Err(VarError::new(
+                    VarErrorKind::Unknown,
+                    format!("unknown function '{path}'"),
+                )
+                .at(start));
             }
             let Some(function) = Function::from_name(&path) else {
-                return Err(VarError::new(VarErrorKind::Unknown, format!("unknown function '{path}'")).at(start));
+                return Err(VarError::new(
+                    VarErrorKind::Unknown,
+                    format!("unknown function '{path}'"),
+                )
+                .at(start));
             };
             self.bump();
             let mut args = Vec::new();
@@ -817,12 +902,20 @@ impl<'a> Parser<'a> {
             return Ok(Expr::Bool(false));
         }
         if !valid_variable_path(&path) {
-            return Err(VarError::new(VarErrorKind::Unknown, format!("unknown variable '{path}'")).at(start));
+            return Err(
+                VarError::new(VarErrorKind::Unknown, format!("unknown variable '{path}'"))
+                    .at(start),
+            );
         }
         Ok(Expr::Var(path))
     }
 
-    fn validate_call_arity(&self, function: Function, args: &[Expr], start: usize) -> Result<(), VarError> {
+    fn validate_call_arity(
+        &self,
+        function: Function,
+        args: &[Expr],
+        start: usize,
+    ) -> Result<(), VarError> {
         let ok = match function {
             Function::Min | Function::Max => !args.is_empty(),
             Function::Clamp | Function::If => args.len() == 3,
@@ -842,7 +935,10 @@ fn valid_variable_path(path: &str) -> bool {
         return true;
     }
     if let Some(field) = path.strip_prefix("input.") {
-        return matches!(field, "path" | "duration_sec" | "sample_rate" | "channels" | "stem");
+        return matches!(
+            field,
+            "path" | "duration_sec" | "sample_rate" | "channels" | "stem"
+        );
     }
     if let Some(field) = path.strip_prefix("job.") {
         return matches!(field, "id" | "index");
@@ -882,18 +978,39 @@ mod tests {
     fn arithmetic_and_precedence_follow_f64_rules() {
         let value = evaluate_expression("1 + 2 * 3 - 4 / 2", &context()).unwrap();
         assert_eq!(value, json!(5.0));
-        assert_eq!(evaluate_expression("-(1 + 2) * 3", &context()).unwrap(), json!(-9.0));
-        assert_eq!(evaluate_expression("7 % 4", &context()).unwrap(), json!(3.0));
+        assert_eq!(
+            evaluate_expression("-(1 + 2) * 3", &context()).unwrap(),
+            json!(-9.0)
+        );
+        assert_eq!(
+            evaluate_expression("7 % 4", &context()).unwrap(),
+            json!(3.0)
+        );
     }
 
     #[test]
     fn functions_cover_the_documented_set() {
         let ctx = context();
-        assert_eq!(evaluate_expression("clamp(input.duration_sec * 0.12, 0.08, 0.45)", &ctx).unwrap(), json!(0.16224));
-        assert_eq!(evaluate_expression("min(0.045, input.duration_sec * 0.12)", &ctx).unwrap(), json!(0.045));
-        assert_eq!(evaluate_expression("max(2, 5, 3)", &ctx).unwrap(), json!(5.0));
-        assert_eq!(evaluate_expression("abs(-2) + floor(2.9) + ceil(2.1) + round(2.5)", &ctx).unwrap(), json!(10.0));
-        assert_eq!(evaluate_expression("if(input.channels == 2, 10, 20)", &ctx).unwrap(), json!(10.0));
+        assert_eq!(
+            evaluate_expression("clamp(input.duration_sec * 0.12, 0.08, 0.45)", &ctx).unwrap(),
+            json!(0.16224)
+        );
+        assert_eq!(
+            evaluate_expression("min(0.045, input.duration_sec * 0.12)", &ctx).unwrap(),
+            json!(0.045)
+        );
+        assert_eq!(
+            evaluate_expression("max(2, 5, 3)", &ctx).unwrap(),
+            json!(5.0)
+        );
+        assert_eq!(
+            evaluate_expression("abs(-2) + floor(2.9) + ceil(2.1) + round(2.5)", &ctx).unwrap(),
+            json!(10.0)
+        );
+        assert_eq!(
+            evaluate_expression("if(input.channels == 2, 10, 20)", &ctx).unwrap(),
+            json!(10.0)
+        );
     }
 
     #[test]
@@ -901,9 +1018,22 @@ mod tests {
         let value = evaluate_expression("pow(10, -3 / 20)", &context()).unwrap();
         let value = value.as_f64().unwrap();
         assert!((value - 0.7079457843841379).abs() < 1e-12, "{value}");
-        assert_eq!(evaluate_expression("pow(2, 3)", &context()).unwrap(), json!(8.0));
-        assert_eq!(evaluate_expression("pow(1, 2, 3)", &context()).unwrap_err().kind, VarErrorKind::Syntax);
-        assert_eq!(evaluate_expression("pow(10, 1000)", &context()).unwrap_err().kind, VarErrorKind::Eval);
+        assert_eq!(
+            evaluate_expression("pow(2, 3)", &context()).unwrap(),
+            json!(8.0)
+        );
+        assert_eq!(
+            evaluate_expression("pow(1, 2, 3)", &context())
+                .unwrap_err()
+                .kind,
+            VarErrorKind::Syntax
+        );
+        assert_eq!(
+            evaluate_expression("pow(10, 1000)", &context())
+                .unwrap_err()
+                .kind,
+            VarErrorKind::Eval
+        );
     }
 
     #[test]
@@ -915,50 +1045,119 @@ mod tests {
     #[test]
     fn errors_have_stable_reasons() {
         let ctx = context();
-        assert_eq!(evaluate_expression("1 / 0", &ctx).unwrap_err().kind, VarErrorKind::Eval);
-        assert_eq!(evaluate_expression("vars.nope", &ctx).unwrap_err().kind, VarErrorKind::Unknown);
-        assert_eq!(evaluate_expression("nope(1)", &ctx).unwrap_err().kind, VarErrorKind::Unknown);
-        assert_eq!(evaluate_expression("1 + true", &ctx).unwrap_err().kind, VarErrorKind::Type);
-        assert_eq!(evaluate_expression("clamp(1, 3, 2)", &ctx).unwrap_err().kind, VarErrorKind::Eval);
-        assert_eq!(evaluate_expression("1 +", &ctx).unwrap_err().kind, VarErrorKind::Syntax);
+        assert_eq!(
+            evaluate_expression("1 / 0", &ctx).unwrap_err().kind,
+            VarErrorKind::Eval
+        );
+        assert_eq!(
+            evaluate_expression("vars.nope", &ctx).unwrap_err().kind,
+            VarErrorKind::Unknown
+        );
+        assert_eq!(
+            evaluate_expression("nope(1)", &ctx).unwrap_err().kind,
+            VarErrorKind::Unknown
+        );
+        assert_eq!(
+            evaluate_expression("1 + true", &ctx).unwrap_err().kind,
+            VarErrorKind::Type
+        );
+        assert_eq!(
+            evaluate_expression("clamp(1, 3, 2)", &ctx)
+                .unwrap_err()
+                .kind,
+            VarErrorKind::Eval
+        );
+        assert_eq!(
+            evaluate_expression("1 +", &ctx).unwrap_err().kind,
+            VarErrorKind::Syntax
+        );
     }
 
     #[test]
     fn expression_length_and_depth_are_bounded() {
         let ctx = context();
         let too_long = format!("1{}", " + 1".repeat(MAX_EXPR_BYTES));
-        assert_eq!(evaluate_expression(&too_long, &ctx).unwrap_err().kind, VarErrorKind::Limit);
+        assert_eq!(
+            evaluate_expression(&too_long, &ctx).unwrap_err().kind,
+            VarErrorKind::Limit
+        );
         let nested = format!("{}1{}", "(".repeat(40), ")".repeat(40));
-        assert_eq!(evaluate_expression(&nested, &ctx).unwrap_err().kind, VarErrorKind::Limit);
+        assert_eq!(
+            evaluate_expression(&nested, &ctx).unwrap_err().kind,
+            VarErrorKind::Limit
+        );
     }
 
     #[test]
     fn var_specs_resolve_in_order_and_reject_forward_refs() {
         let mut ctx = context();
         let specs = vec![
-            VarSpec { name: "a".into(), value: Some(json!(2)), expr: None },
-            VarSpec { name: "b".into(), value: None, expr: Some("vars.a * 3".into()) },
+            VarSpec {
+                name: "a".into(),
+                value: Some(json!(2)),
+                expr: None,
+            },
+            VarSpec {
+                name: "b".into(),
+                value: None,
+                expr: Some("vars.a * 3".into()),
+            },
         ];
         let resolved = evaluate_var_specs(&specs, &mut ctx, "/jobs/0/vars").unwrap();
         assert_eq!(resolved["a"], json!(2));
         assert_eq!(resolved["b"], json!(6.0));
         let forward = vec![
-            VarSpec { name: "a".into(), value: None, expr: Some("vars.b + 1".into()) },
-            VarSpec { name: "b".into(), value: Some(json!(2)), expr: None },
+            VarSpec {
+                name: "a".into(),
+                value: None,
+                expr: Some("vars.b + 1".into()),
+            },
+            VarSpec {
+                name: "b".into(),
+                value: Some(json!(2)),
+                expr: None,
+            },
         ];
         let mut fresh = context();
-        assert_eq!(evaluate_var_specs(&forward, &mut fresh, "/jobs/0/vars").unwrap_err().kind, VarErrorKind::Unknown);
+        assert_eq!(
+            evaluate_var_specs(&forward, &mut fresh, "/jobs/0/vars")
+                .unwrap_err()
+                .kind,
+            VarErrorKind::Unknown
+        );
     }
 
     #[test]
     fn var_specs_reject_duplicates_and_non_scalar_values() {
         let mut ctx = context();
         let duplicate = vec![
-            VarSpec { name: "a".into(), value: Some(json!(1)), expr: None },
-            VarSpec { name: "a".into(), value: Some(json!(2)), expr: None },
+            VarSpec {
+                name: "a".into(),
+                value: Some(json!(1)),
+                expr: None,
+            },
+            VarSpec {
+                name: "a".into(),
+                value: Some(json!(2)),
+                expr: None,
+            },
         ];
-        assert_eq!(evaluate_var_specs(&duplicate, &mut ctx, "/jobs/0/vars").unwrap_err().kind, VarErrorKind::Duplicate);
-        let invalid = vec![VarSpec { name: "a".into(), value: Some(json!([1])), expr: None }];
-        assert_eq!(evaluate_var_specs(&invalid, &mut ctx, "/jobs/0/vars").unwrap_err().kind, VarErrorKind::Type);
+        assert_eq!(
+            evaluate_var_specs(&duplicate, &mut ctx, "/jobs/0/vars")
+                .unwrap_err()
+                .kind,
+            VarErrorKind::Duplicate
+        );
+        let invalid = vec![VarSpec {
+            name: "a".into(),
+            value: Some(json!([1])),
+            expr: None,
+        }];
+        assert_eq!(
+            evaluate_var_specs(&invalid, &mut ctx, "/jobs/0/vars")
+                .unwrap_err()
+                .kind,
+            VarErrorKind::Type
+        );
     }
 }

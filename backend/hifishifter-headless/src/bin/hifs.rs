@@ -4,7 +4,9 @@
 // All user-facing CLI copy is referenced by stable message key; never put raw
 // user-facing Chinese in hifs.rs or the locale catalogs.
 macro_rules! t {
-    ($key:literal) => { hifishifter_headless::cli_i18n::t(hifishifter_headless::cli_i18n::Locale::ZhCn, $key) };
+    ($key:literal) => {
+        hifishifter_headless::cli_i18n::t(hifishifter_headless::cli_i18n::Locale::ZhCn, $key)
+    };
 }
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use hifishifter_headless::batch::{
@@ -23,13 +25,15 @@ use hifishifter_headless::flow_steps;
 use hifishifter_headless::request::{apply_cli_overwrite, request_output_paths};
 use hifishifter_headless::session::HeadlessSession;
 use hifishifter_headless::toolcall::editor_request_from_tool;
-use hifishifter_mcp::{EditRequest, EditorRequest, ExportAudioRequest, QueryRequest, TargetRequest, WaitRequest, WaitTarget};
+use hifishifter_mcp::{
+    EditRequest, EditorRequest, ExportAudioRequest, QueryRequest, TargetRequest, WaitRequest,
+    WaitTarget,
+};
 use hifishifter_mcp_contract::PreflightReport;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-
 
 #[derive(Parser)]
 #[command(
@@ -71,13 +75,30 @@ struct Cli {
     #[arg(long, global = true, value_enum, value_name = "LOCALE")]
     lang: Option<hifishifter_headless::cli_i18n::Locale>,
     /// cli.arg.log_level
-    #[arg(long = "log-level", global = true, value_enum, value_name = "LEVEL", default_value = "low")]
+    #[arg(
+        long = "log-level",
+        global = true,
+        value_enum,
+        value_name = "LEVEL",
+        default_value = "low"
+    )]
     log_level: LogLevelArg,
     /// cli.arg.log_file
-    #[arg(long = "log-file", global = true, value_name = "PATH", allow_hyphen_values = true)]
+    #[arg(
+        long = "log-file",
+        global = true,
+        value_name = "PATH",
+        allow_hyphen_values = true
+    )]
     log_file: Option<String>,
     /// cli.arg.progress
-    #[arg(long, global = true, value_enum, value_name = "MODE", default_value = "off")]
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        value_name = "MODE",
+        default_value = "off"
+    )]
     progress: ProgressMode,
     #[command(subcommand)]
     command: Command,
@@ -747,7 +768,8 @@ fn main() {
     }
 }
 
-fn real_main() {    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+fn real_main() {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // Resolve the locale before clap builds --help, then localize the whole
     // command tree so every help string follows --lang / HIFISHIFTER_LANG /
     // the saved App locale / the OS locale.
@@ -816,10 +838,8 @@ fn handle_clap_error(error: clap::Error, args: &[std::ffi::OsString]) -> ! {
             let locale = hifishifter_headless::cli_i18n::resolve_locale(
                 hifishifter_headless::cli_i18n::locale_from_args(args),
             );
-            let message = hifishifter_headless::cli_i18n::t(
-                locale,
-                "cli.error.clap.missing_subcommand",
-            );
+            let message =
+                hifishifter_headless::cli_i18n::t(locale, "cli.error.clap.missing_subcommand");
             let next_action =
                 hifishifter_headless::cli_i18n::t(locale, "cli.hint.missing_subcommand");
             let envelope = envelope::failure(
@@ -843,7 +863,9 @@ fn handle_clap_error(error: clap::Error, args: &[std::ffi::OsString]) -> ! {
             let message = error.to_string();
             let key = match error.kind() {
                 ErrorKind::UnknownArgument => "cli.error.clap.unknown_argument",
-                ErrorKind::InvalidValue | ErrorKind::ValueValidation => "cli.error.clap.invalid_value",
+                ErrorKind::InvalidValue | ErrorKind::ValueValidation => {
+                    "cli.error.clap.invalid_value"
+                }
                 ErrorKind::MissingRequiredArgument => "cli.error.clap.missing_required",
                 _ => "cli.error.clap.generic",
             };
@@ -882,9 +904,9 @@ fn command_name_from_argv(args: &[std::ffi::OsString]) -> String {
 /// Did the raw argv ask for the JSON envelope? Used before clap has parsed a
 /// `Cli`, so a usage error is rendered in the requested mode too.
 fn json_requested(args: &[std::ffi::OsString]) -> bool {
-    args.iter().skip(1).any(|arg| {
-        matches!(arg.to_str(), Some("--json") | Some("--pretty"))
-    })
+    args.iter()
+        .skip(1)
+        .any(|arg| matches!(arg.to_str(), Some("--json") | Some("--pretty")))
 }
 
 fn emit(out: &mut dyn Write, value: &Value, pretty: bool) {
@@ -915,7 +937,9 @@ fn elapsed_ms(started: &Instant) -> u64 {
 
 fn brief(session: &HeadlessSession) -> ProjectBrief {
     ProjectBrief {
-        path: session.current_project_path().map(|p| hifishifter_editor_service::path_safety::path_string(&p)),
+        path: session
+            .current_project_path()
+            .map(|p| hifishifter_editor_service::path_safety::path_string(&p)),
         revision: session.revision(),
     }
 }
@@ -927,12 +951,15 @@ fn brief(session: &HeadlessSession) -> ProjectBrief {
 /// would flush them; without this the next process misses the cache (and
 /// `manual` turns a successful `wait-ready` into a failed `render`).
 fn flush_render_cache_on_exit() {
-    match hifishifter_kernel::render_cache::flush_pending_blocking(std::time::Duration::from_secs(30)) {
+    match hifishifter_kernel::render_cache::flush_pending_blocking(std::time::Duration::from_secs(
+        30,
+    )) {
         Ok(stats) => {
             if stats.flushed_entries > 0 {
                 log::info!(
                     "render cache: flushed {} entries ({} bytes) before exit",
-                    stats.flushed_entries, stats.flushed_bytes
+                    stats.flushed_entries,
+                    stats.flushed_bytes
                 );
             }
         }
@@ -983,7 +1010,10 @@ fn fail_from(
     value: &Value,
     started: &Instant,
 ) -> i32 {
-    let code = value.get("code").and_then(Value::as_str).unwrap_or("INTERNAL_ERROR");
+    let code = value
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or("INTERNAL_ERROR");
     let envelope = envelope::failure_from(command, value, elapsed_ms(started));
     emit(out, &envelope, pretty);
     envelope::exit_code_for(Some(code))
@@ -996,7 +1026,10 @@ struct InputError {
 
 impl InputError {
     fn new(message: impl Into<String>, details: Value) -> Self {
-        Self { message: message.into(), details }
+        Self {
+            message: message.into(),
+            details,
+        }
     }
 }
 
@@ -1008,10 +1041,18 @@ fn read_json_input(arg: &str) -> Result<Value, InputError> {
     let trimmed = arg.trim_start();
     if arg == "-" {
         let mut text = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
-            .map_err(|error| InputError::new(format!("cannot read request from stdin: {error}"), json!({})))?;
-        return serde_json::from_str(&text)
-            .map_err(|error| InputError::new(format!("request from stdin is not valid JSON: {error}"), json!({})));
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|error| {
+            InputError::new(
+                format!("cannot read request from stdin: {error}"),
+                json!({}),
+            )
+        })?;
+        return serde_json::from_str(&text).map_err(|error| {
+            InputError::new(
+                format!("request from stdin is not valid JSON: {error}"),
+                json!({}),
+            )
+        });
     }
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
         return serde_json::from_str(arg)
@@ -1035,8 +1076,9 @@ fn read_json_input(arg: &str) -> Result<Value, InputError> {
 fn read_text_input(arg: &str) -> Result<String, InputError> {
     if arg == "-" {
         let mut text = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
-            .map_err(|error| InputError::new(format!("cannot read from stdin: {error}"), json!({})))?;
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|error| {
+            InputError::new(format!("cannot read from stdin: {error}"), json!({}))
+        })?;
         return Ok(text);
     }
     std::fs::read_to_string(arg).map_err(|error| {
@@ -1143,7 +1185,9 @@ fn read_flac_header(bytes: &[u8]) -> Result<FlacHeader, String> {
     let block_type = (header >> 24) & 0x7F;
     let block_len = (header & 0x00FF_FFFF) as usize;
     if block_type != 0 {
-        return Err(format!("first metadata block is type {block_type}, expected STREAMINFO"));
+        return Err(format!(
+            "first metadata block is type {block_type}, expected STREAMINFO"
+        ));
     }
     if block_len < 34 || bytes.len() < 8 + 34 {
         return Err("STREAMINFO block is truncated".to_string());
@@ -1158,7 +1202,11 @@ fn read_flac_header(bytes: &[u8]) -> Result<FlacHeader, String> {
     if sample_rate == 0 {
         return Err("STREAMINFO sample rate is zero".to_string());
     }
-    Ok(FlacHeader { sample_rate, channels, total_samples })
+    Ok(FlacHeader {
+        sample_rate,
+        channels,
+        total_samples,
+    })
 }
 
 struct Mp3Header {
@@ -1201,8 +1249,15 @@ fn read_mp3_header(bytes: &[u8]) -> Result<Mp3Header, String> {
             _ => [11_025, 12_000, 8_000],
         };
         let sample_rate = rates[rate_index as usize];
-        let channels = if (bytes[pos + 3] >> 6) & 0x03 == 3 { 1 } else { 2 };
-        return Ok(Mp3Header { sample_rate, channels });
+        let channels = if (bytes[pos + 3] >> 6) & 0x03 == 3 {
+            1
+        } else {
+            2
+        };
+        return Ok(Mp3Header {
+            sample_rate,
+            channels,
+        });
     }
     Err("no MPEG audio frame sync found".to_string())
 }
@@ -1425,7 +1480,8 @@ fn verify_report(
                     }
                 }
             }
-            Err(error) => failures.push(json!({"path": path, "reason": "missing", "message": error.to_string()})),
+            Err(error) => failures
+                .push(json!({"path": path, "reason": "missing", "message": error.to_string()})),
         }
     }
     let mut warnings: Vec<Value> = Vec::new();
@@ -1478,10 +1534,18 @@ fn verify_report(
         "clipping_coverage": { "clipped": clipping_coverage },
     });
     if failures.is_empty() {
-        emit(out, &envelope::success("verify", None, result, elapsed_ms(started)), pretty);
+        emit(
+            out,
+            &envelope::success("verify", None, result, elapsed_ms(started)),
+            pretty,
+        );
         0
     } else {
-        let message = format!("verify found {} problem(s) in {} output(s)", failures.len(), checked);
+        let message = format!(
+            "verify found {} problem(s) in {} output(s)",
+            failures.len(),
+            checked
+        );
         let value = envelope::failure_with_result(
             "verify",
             "VALIDATION_FAILED",
@@ -1495,7 +1559,12 @@ fn verify_report(
     }
 }
 
-fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+fn run_with(
+    cli: Cli,
+    command_tree: &clap::Command,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
     let started = Instant::now();
     let Cli {
         workspace,
@@ -1534,7 +1603,10 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
         hifishifter_headless::cli_log::LogFileChoice::from_arg(log_file.as_deref()),
     );
     hifishifter_headless::cli_progress::set_enabled(progress == ProgressMode::Stderr);
-    log::info!("hifs command starting (workspace={})", config.workspace.display());
+    log::info!(
+        "hifs command starting (workspace={})",
+        config.workspace.display()
+    );
 
     // A CLI process exits immediately after one command: the ONNX session
     // prewarm threads that ui_settings_apply would start cannot be joined at
@@ -1552,7 +1624,15 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                     let _ = out.write_all(script.as_bytes());
                     0
                 }
-                None => fail(out, pretty, "completions", "INVALID_ARGUMENT", "unknown shell", json!({ "shell": shell.as_str() }), &started),
+                None => fail(
+                    out,
+                    pretty,
+                    "completions",
+                    "INVALID_ARGUMENT",
+                    "unknown shell",
+                    json!({ "shell": shell.as_str() }),
+                    &started,
+                ),
             }
         }
         Command::Complete { words } => {
@@ -1571,24 +1651,51 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 "dirty": hifishifter_kernel::build_info::dirty(),
                 "repoUrl": hifishifter_kernel::build_info::repo_url(),
             });
-            emit(out, &envelope::success("version", None, result, elapsed_ms(&started)), pretty);
+            emit(
+                out,
+                &envelope::success("version", None, result, elapsed_ms(&started)),
+                pretty,
+            );
             0
         }
-        Command::Describe { tool, with_schemas, check, operation, query_kind, brief } => {
+        Command::Describe {
+            tool,
+            with_schemas,
+            check,
+            operation,
+            query_kind,
+            brief,
+        } => {
             if let Some(tool) = tool {
                 let schemas = hifishifter_mcp::server::export_contract_schemas();
                 let schema = schemas["tools"].get(&tool).cloned().unwrap_or(Value::Null);
                 if schema.is_null() {
-                    return fail(out, pretty, "describe", "INVALID_ARGUMENT", &format!("unknown tool '{tool}'"), json!({ "tool": tool }), &started);
+                    return fail(
+                        out,
+                        pretty,
+                        "describe",
+                        "INVALID_ARGUMENT",
+                        &format!("unknown tool '{tool}'"),
+                        json!({ "tool": tool }),
+                        &started,
+                    );
                 }
                 let result = json!({ "tool": tool, "input_schema": schema });
-                emit(out, &envelope::success("describe", None, result, elapsed_ms(&started)), pretty);
+                emit(
+                    out,
+                    &envelope::success("describe", None, result, elapsed_ms(&started)),
+                    pretty,
+                );
                 return 0;
             }
             if let Some(operation) = operation {
                 return match operation_detail(&operation) {
                     Ok(detail) => {
-                        emit(out, &envelope::success("describe", None, detail, elapsed_ms(&started)), pretty);
+                        emit(
+                            out,
+                            &envelope::success("describe", None, detail, elapsed_ms(&started)),
+                            pretty,
+                        );
                         0
                     }
                     Err(message) => fail(
@@ -1605,7 +1712,11 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             if let Some(kind) = query_kind {
                 return match query_kind_detail(&kind) {
                     Ok(detail) => {
-                        emit(out, &envelope::success("describe", None, detail, elapsed_ms(&started)), pretty);
+                        emit(
+                            out,
+                            &envelope::success("describe", None, detail, elapsed_ms(&started)),
+                            pretty,
+                        );
                         0
                     }
                     Err(message) => fail(
@@ -1627,26 +1738,50 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             if brief {
                 value = brief_describe_value(&value);
             }
-            emit(out, &envelope::success("describe", None, value, elapsed_ms(&started)), pretty);
+            emit(
+                out,
+                &envelope::success("describe", None, value, elapsed_ms(&started)),
+                pretty,
+            );
             0
         }
-        Command::Validate { project, check_media, check_hashes, strict, for_render } => {
+        Command::Validate {
+            project,
+            check_media,
+            check_hashes,
+            strict,
+            for_render,
+        } => {
             add_project_root(&mut config, &project);
             let session = HeadlessSession::new(config);
             match session.open(&project, false) {
                 Err(failure) => fail_from(out, pretty, "validate", &failure.value(), &started),
                 Ok(_) => {
                     let result = hifishifter_headless::validate::validate_session(
-                        &session, check_media, check_hashes, strict, for_render,
+                        &session,
+                        check_media,
+                        check_hashes,
+                        strict,
+                        for_render,
                     );
                     let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
                     if ok {
-                        emit(out, &envelope::success("validate", Some(brief(&session)), result, elapsed_ms(&started)), pretty);
+                        emit(
+                            out,
+                            &envelope::success(
+                                "validate",
+                                Some(brief(&session)),
+                                result,
+                                elapsed_ms(&started),
+                            ),
+                            pretty,
+                        );
                         0
                     } else {
                         let errors = result["summary"]["errors"].as_u64().unwrap_or(0);
                         let warnings = result["summary"]["warnings"].as_u64().unwrap_or(0);
-                        let message = format!("validation failed: {errors} error(s), {warnings} warning(s)");
+                        let message =
+                            format!("validation failed: {errors} error(s), {warnings} warning(s)");
                         let value = envelope::failure_with_result(
                             "validate",
                             "VALIDATION_FAILED",
@@ -1688,7 +1823,11 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                     "tracks": pf.timeline.tracks.len(),
                     "clips": pf.timeline.clips.len(),
                 });
-                emit(out, &envelope::success("probe", None, result, elapsed_ms(&started)), pretty);
+                emit(
+                    out,
+                    &envelope::success("probe", None, result, elapsed_ms(&started)),
+                    pretty,
+                );
                 return 0;
             }
             if let Some(info) = hifishifter_kernel::audio_utils::try_read_audio_header_only(&path) {
@@ -1700,13 +1839,25 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                     "frames": info.total_frames,
                     "duration_sec": info.duration_sec,
                 });
-                emit(out, &envelope::success("probe", None, result, elapsed_ms(&started)), pretty);
+                emit(
+                    out,
+                    &envelope::success("probe", None, result, elapsed_ms(&started)),
+                    pretty,
+                );
                 return 0;
             }
             let error = hifishifter_kernel::project::load_project_file(&bytes)
                 .err()
                 .unwrap_or_else(|| "not a HiFiShifter project or audio file".to_string());
-            fail(out, pretty, "probe", "PROJECT_INVALID", &error, json!({ "path": hifishifter_editor_service::path_safety::display_path_str(&path.to_string_lossy()) }), &started)
+            fail(
+                out,
+                pretty,
+                "probe",
+                "PROJECT_INVALID",
+                &error,
+                json!({ "path": hifishifter_editor_service::path_safety::display_path_str(&path.to_string_lossy()) }),
+                &started,
+            )
         }
         Command::Query {
             project,
@@ -1737,59 +1888,127 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             }
             let query: QueryRequest = if let Some(request) = request {
                 match read_json_input(&request).and_then(|value| {
-                    serde_json::from_value::<QueryRequest>(value)
-                        .map_err(|error| InputError::new(format!("invalid QueryRequest: {error}"), json!({})))
+                    serde_json::from_value::<QueryRequest>(value).map_err(|error| {
+                        InputError::new(format!("invalid QueryRequest: {error}"), json!({}))
+                    })
                 }) {
                     Ok(query) => query,
                     Err(error) => {
-                        return fail(out, pretty, "query", "INVALID_ARGUMENT", &error.message, error.details, &started)
+                        return fail(
+                            out,
+                            pretty,
+                            "query",
+                            "INVALID_ARGUMENT",
+                            &error.message,
+                            error.details,
+                            &started,
+                        )
                     }
                 }
             } else {
                 let Some(kind) = kind else {
-                    return fail(out, pretty, "query", "INVALID_ARGUMENT", "--kind or --request is required", json!({ "missing": "kind" }), &started);
+                    return fail(
+                        out,
+                        pretty,
+                        "query",
+                        "INVALID_ARGUMENT",
+                        "--kind or --request is required",
+                        json!({ "missing": "kind" }),
+                        &started,
+                    );
                 };
                 let kind_name = kind.as_str();
                 let frame_kind = matches!(kind_name, "curve" | "static" | "param_blocks");
                 let seconds_kind = matches!(kind_name, "beat_position" | "phrases");
                 let mut object = serde_json::Map::new();
                 object.insert("kind".into(), json!(kind_name));
-                if let Some(value) = track_id { object.insert("track_id".into(), json!(value)); }
-                if let Some(value) = root_track_id { object.insert("root_track_id".into(), json!(value)); }
-                if let Some(value) = clip_id { object.insert("clip_id".into(), json!(value)); }
-                if let Some(value) = param { object.insert("param".into(), json!(value)); }
-                if let Some(value) = take_id { object.insert("take_id".into(), json!(value)); }
+                if let Some(value) = track_id {
+                    object.insert("track_id".into(), json!(value));
+                }
+                if let Some(value) = root_track_id {
+                    object.insert("root_track_id".into(), json!(value));
+                }
+                if let Some(value) = clip_id {
+                    object.insert("clip_id".into(), json!(value));
+                }
+                if let Some(value) = param {
+                    object.insert("param".into(), json!(value));
+                }
+                if let Some(value) = take_id {
+                    object.insert("take_id".into(), json!(value));
+                }
                 if let Some(value) = path {
-                    let resolved = match hifishifter_headless::cli_paths::resolve_cli_path(&value, &session.config.workspace) {
+                    let resolved = match hifishifter_headless::cli_paths::resolve_cli_path(
+                        &value,
+                        &session.config.workspace,
+                    ) {
                         Ok(path) => path,
-                        Err(failure) => return fail_from(out, pretty, "query", &failure.value(), &started),
+                        Err(failure) => {
+                            return fail_from(out, pretty, "query", &failure.value(), &started)
+                        }
                     };
                     object.insert("path".into(), json!(resolved.to_string_lossy()));
                 }
-                if let Some(value) = library_id { object.insert("library_id".into(), json!(value)); }
-                if !phrase_ids.is_empty() { object.insert("phrase_ids".into(), json!(phrase_ids)); }
-                if let Some(value) = reference_track_id { object.insert("reference_track_id".into(), json!(value)); }
-                if let Some(value) = start_frame { object.insert("start_frame".into(), json!(value)); }
-                if let Some(value) = frame_count { object.insert("frame_count".into(), json!(value)); }
-                if let Some(value) = offset { object.insert("offset".into(), json!(value)); }
-                if let Some(value) = limit { object.insert("limit".into(), json!(value)); }
-                if include_waveform { object.insert("include_waveform".into(), json!(true)); }
+                if let Some(value) = library_id {
+                    object.insert("library_id".into(), json!(value));
+                }
+                if !phrase_ids.is_empty() {
+                    object.insert("phrase_ids".into(), json!(phrase_ids));
+                }
+                if let Some(value) = reference_track_id {
+                    object.insert("reference_track_id".into(), json!(value));
+                }
+                if let Some(value) = start_frame {
+                    object.insert("start_frame".into(), json!(value));
+                }
+                if let Some(value) = frame_count {
+                    object.insert("frame_count".into(), json!(value));
+                }
+                if let Some(value) = offset {
+                    object.insert("offset".into(), json!(value));
+                }
+                if let Some(value) = limit {
+                    object.insert("limit".into(), json!(value));
+                }
+                if include_waveform {
+                    object.insert("include_waveform".into(), json!(true));
+                }
                 if let Some(value) = fields {
                     object.insert(
                         "fields".into(),
-                        json!(value.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>()),
+                        json!(value
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()),
                     );
                 }
                 match (start_sec, end_sec) {
                     (Some(start), Some(end)) => {
                         if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start {
-                            return fail(out, pretty, "query", "INVALID_ARGUMENT", "--start-sec and --end-sec must be finite, with 0 <= start < end", json!({ "start_sec": start, "end_sec": end }), &started);
+                            return fail(
+                                out,
+                                pretty,
+                                "query",
+                                "INVALID_ARGUMENT",
+                                "--start-sec and --end-sec must be finite, with 0 <= start < end",
+                                json!({ "start_sec": start, "end_sec": end }),
+                                &started,
+                            );
                         }
                         if frame_kind {
                             let start_value = (start / 0.005).round();
                             let count_value = ((end - start) / 0.005).round();
                             if count_value < 1.0 {
-                                return fail(out, pretty, "query", "INVALID_ARGUMENT", "the time window is shorter than one 5 ms frame", json!({ "start_sec": start, "end_sec": end, "frame_period_ms": 5.0 }), &started);
+                                return fail(
+                                    out,
+                                    pretty,
+                                    "query",
+                                    "INVALID_ARGUMENT",
+                                    "the time window is shorter than one 5 ms frame",
+                                    json!({ "start_sec": start, "end_sec": end, "frame_period_ms": 5.0 }),
+                                    &started,
+                                );
                             }
                             object.insert("start_frame".into(), json!(start_value as u32));
                             object.insert("frame_count".into(), json!(count_value as u32));
@@ -1809,13 +2028,31 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                         }
                     }
                     (Some(_), None) | (None, Some(_)) => {
-                        return fail(out, pretty, "query", "INVALID_ARGUMENT", "--start-sec and --end-sec must be given together", json!({ "start_sec": start_sec, "end_sec": end_sec }), &started);
+                        return fail(
+                            out,
+                            pretty,
+                            "query",
+                            "INVALID_ARGUMENT",
+                            "--start-sec and --end-sec must be given together",
+                            json!({ "start_sec": start_sec, "end_sec": end_sec }),
+                            &started,
+                        );
                     }
                     (None, None) => {}
                 }
                 match serde_json::from_value::<QueryRequest>(Value::Object(object)) {
                     Ok(query) => query,
-                    Err(error) => return fail(out, pretty, "query", "INVALID_ARGUMENT", &error.to_string(), json!({}), &started),
+                    Err(error) => {
+                        return fail(
+                            out,
+                            pretty,
+                            "query",
+                            "INVALID_ARGUMENT",
+                            &error.to_string(),
+                            json!({}),
+                            &started,
+                        )
+                    }
                 }
             };
             let mut result = hifishifter_headless::session::execute_with_timeout(
@@ -1840,10 +2077,21 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                     object.insert("hint".into(), json!(hint));
                 }
             }
-            emit(out, &envelope::success("query", Some(brief(&session)), result, elapsed_ms(&started)), pretty);
+            emit(
+                out,
+                &envelope::success("query", Some(brief(&session)), result, elapsed_ms(&started)),
+                pretty,
+            );
             0
         }
-        Command::WaitReady { project, target, track_id, clip_id, root_track_id, timeout_ms } => {
+        Command::WaitReady {
+            project,
+            target,
+            track_id,
+            clip_id,
+            root_track_id,
+            timeout_ms,
+        } => {
             add_project_root(&mut config, &project);
             let session = HeadlessSession::new(config);
             if let Err(failure) = session.open(&project, false) {
@@ -1872,12 +2120,21 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             }
             emit(
                 out,
-                &envelope::success("wait-ready", Some(brief(&session)), result, elapsed_ms(&started)),
+                &envelope::success(
+                    "wait-ready",
+                    Some(brief(&session)),
+                    result,
+                    elapsed_ms(&started),
+                ),
                 pretty,
             );
             0
         }
-        Command::Capabilities { project, track, summary } => {
+        Command::Capabilities {
+            project,
+            track,
+            summary,
+        } => {
             add_project_root(&mut config, &project);
             let session = HeadlessSession::new(config);
             if let Err(failure) = session.open(&project, false) {
@@ -1897,7 +2154,12 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             }
             emit(
                 out,
-                &envelope::success("capabilities", Some(brief(&session)), result, elapsed_ms(&started)),
+                &envelope::success(
+                    "capabilities",
+                    Some(brief(&session)),
+                    result,
+                    elapsed_ms(&started),
+                ),
                 pretty,
             );
             0
@@ -1914,9 +2176,14 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             label,
         } => {
             let save_as = match save_as {
-                Some(raw) => match hifishifter_headless::cli_paths::resolve_cli_path(&raw.to_string_lossy(), &config.workspace) {
+                Some(raw) => match hifishifter_headless::cli_paths::resolve_cli_path(
+                    &raw.to_string_lossy(),
+                    &config.workspace,
+                ) {
                     Ok(path) => Some(path),
-                    Err(failure) => return fail_from(out, pretty, "edit", &failure.value(), &started),
+                    Err(failure) => {
+                        return fail_from(out, pretty, "edit", &failure.value(), &started)
+                    }
                 },
                 None => None,
             };
@@ -1932,11 +2199,31 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             let mut edit: EditRequest = if let Some(request) = request {
                 let value = match read_json_input(&request) {
                     Ok(value) => value,
-                    Err(error) => return fail(out, pretty, "edit", "INVALID_ARGUMENT", &error.message, error.details, &started),
+                    Err(error) => {
+                        return fail(
+                            out,
+                            pretty,
+                            "edit",
+                            "INVALID_ARGUMENT",
+                            &error.message,
+                            error.details,
+                            &started,
+                        )
+                    }
                 };
                 let mut edit: EditRequest = match serde_json::from_value(value) {
                     Ok(edit) => edit,
-                    Err(error) => return fail(out, pretty, "edit", "INVALID_ARGUMENT", &format!("invalid EditRequest: {error}"), json!({}), &started),
+                    Err(error) => {
+                        return fail(
+                            out,
+                            pretty,
+                            "edit",
+                            "INVALID_ARGUMENT",
+                            &format!("invalid EditRequest: {error}"),
+                            json!({}),
+                            &started,
+                        )
+                    }
                 };
                 if edit.expected_revision.is_none() && edit.expected_scope.is_none() {
                     edit.expected_revision = expected_revision.clone();
@@ -1953,21 +2240,51 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             } else if let Some(operations) = operations {
                 let text = match read_text_input(&operations.to_string_lossy()) {
                     Ok(text) => text,
-                    Err(error) => return fail(out, pretty, "edit", "INVALID_ARGUMENT", &error.message, error.details, &started),
+                    Err(error) => {
+                        return fail(
+                            out,
+                            pretty,
+                            "edit",
+                            "INVALID_ARGUMENT",
+                            &error.message,
+                            error.details,
+                            &started,
+                        )
+                    }
                 };
                 let ops: Vec<hifishifter_mcp::Operation> = match serde_json::from_str(&text) {
                     Ok(ops) => ops,
-                    Err(error) => return fail(out, pretty, "edit", "INVALID_ARGUMENT", &format!("operations is not a JSON array of operations: {error}"), json!({}), &started),
+                    Err(error) => {
+                        return fail(
+                            out,
+                            pretty,
+                            "edit",
+                            "INVALID_ARGUMENT",
+                            &format!("operations is not a JSON array of operations: {error}"),
+                            json!({}),
+                            &started,
+                        )
+                    }
                 };
                 EditRequest {
                     expected_revision: expected_revision.clone(),
                     expected_scope: None,
-                    idempotency_key: idempotency_key.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                    idempotency_key: idempotency_key
+                        .clone()
+                        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
                     label: label.clone(),
                     operations: ops,
                 }
             } else {
-                return fail(out, pretty, "edit", "INVALID_ARGUMENT", "--request or --operations is required", json!({}), &started);
+                return fail(
+                    out,
+                    pretty,
+                    "edit",
+                    "INVALID_ARGUMENT",
+                    "--request or --operations is required",
+                    json!({}),
+                    &started,
+                );
             };
             if edit.expected_revision.is_none() && edit.expected_scope.is_none() {
                 edit.expected_revision = Some(session.revision());
@@ -1975,7 +2292,11 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             }
             if dry_run {
                 let snapshot = {
-                    let tl = session.document.timeline.lock().unwrap_or_else(|e| e.into_inner());
+                    let tl = session
+                        .document
+                        .timeline
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
                     tl.clone()
                 };
                 if let Some(expected) = &edit.expected_revision {
@@ -1997,12 +2318,19 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                         &snapshot,
                         &session.document.control.instance_id,
                     );
-                    if let Err(failure) = hifishifter_editor_service::scope::check_scope_matches(&live, scope) {
+                    if let Err(failure) =
+                        hifishifter_editor_service::scope::check_scope_matches(&live, scope)
+                    {
                         return fail_from(out, pretty, "edit", &failure.value(), &started);
                     }
                 }
                 let move_linked = session.document.ui_settings.lock_param_lines;
-                match hifishifter_editor_service::draft::apply(snapshot, &edit.operations, move_linked, &session) {
+                match hifishifter_editor_service::draft::apply(
+                    snapshot,
+                    &edit.operations,
+                    move_linked,
+                    &session,
+                ) {
                     Ok((_candidate, created, normalization, operation)) => {
                         let result = json!({
                             "dry_run": true,
@@ -2013,10 +2341,21 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                             "expected_revision_source": expected_revision_source,
                             "preflight": PreflightReport::passed(1),
                         });
-                        emit(out, &envelope::success("edit", Some(brief(&session)), result, elapsed_ms(&started)), pretty);
+                        emit(
+                            out,
+                            &envelope::success(
+                                "edit",
+                                Some(brief(&session)),
+                                result,
+                                elapsed_ms(&started),
+                            ),
+                            pretty,
+                        );
                         return 0;
                     }
-                    Err(failure) => return fail_from(out, pretty, "edit", &failure.value(), &started),
+                    Err(failure) => {
+                        return fail_from(out, pretty, "edit", &failure.value(), &started)
+                    }
                 }
             }
             let result = hifishifter_headless::session::execute_with_timeout(
@@ -2034,7 +2373,9 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             if save {
                 match session.save() {
                     Ok(saved) => result["saved"] = saved,
-                    Err(failure) => return fail_from(out, pretty, "edit", &failure.value(), &started),
+                    Err(failure) => {
+                        return fail_from(out, pretty, "edit", &failure.value(), &started)
+                    }
                 }
             }
             if let Some(path) = save_as {
@@ -2054,10 +2395,16 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                             }
                         }
                     }
-                    Err(failure) => return fail_from(out, pretty, "edit", &failure.value(), &started),
+                    Err(failure) => {
+                        return fail_from(out, pretty, "edit", &failure.value(), &started)
+                    }
                 }
             }
-            emit(out, &envelope::success("edit", Some(brief(&session)), result, elapsed_ms(&started)), pretty);
+            emit(
+                out,
+                &envelope::success("edit", Some(brief(&session)), result, elapsed_ms(&started)),
+                pretty,
+            );
             0
         }
         Command::Render {
@@ -2075,16 +2422,26 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             no_prepare_render,
         } => {
             let output = match output {
-                Some(raw) => match hifishifter_headless::cli_paths::resolve_cli_path(&raw.to_string_lossy(), &config.workspace) {
+                Some(raw) => match hifishifter_headless::cli_paths::resolve_cli_path(
+                    &raw.to_string_lossy(),
+                    &config.workspace,
+                ) {
                     Ok(path) => Some(path),
-                    Err(failure) => return fail_from(out, pretty, "render", &failure.value(), &started),
+                    Err(failure) => {
+                        return fail_from(out, pretty, "render", &failure.value(), &started)
+                    }
                 },
                 None => None,
             };
             let manifest = match manifest {
-                Some(raw) => match hifishifter_headless::cli_paths::resolve_cli_path(&raw.to_string_lossy(), &config.workspace) {
+                Some(raw) => match hifishifter_headless::cli_paths::resolve_cli_path(
+                    &raw.to_string_lossy(),
+                    &config.workspace,
+                ) {
                     Ok(path) => Some(path),
-                    Err(failure) => return fail_from(out, pretty, "render", &failure.value(), &started),
+                    Err(failure) => {
+                        return fail_from(out, pretty, "render", &failure.value(), &started)
+                    }
                 },
                 None => None,
             };
@@ -2101,24 +2458,49 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             }
             let mut export: ExportAudioRequest = if let Some(request) = request {
                 match read_json_input(&request).and_then(|value| {
-                    serde_json::from_value::<ExportAudioRequest>(value)
-                        .map_err(|error| InputError::new(format!("invalid ExportAudioRequest: {error}"), json!({})))
+                    serde_json::from_value::<ExportAudioRequest>(value).map_err(|error| {
+                        InputError::new(format!("invalid ExportAudioRequest: {error}"), json!({}))
+                    })
                 }) {
                     Ok(export) => export,
-                    Err(error) => return fail(out, pretty, "render", "INVALID_ARGUMENT", &error.message, error.details, &started),
+                    Err(error) => {
+                        return fail(
+                            out,
+                            pretty,
+                            "render",
+                            "INVALID_ARGUMENT",
+                            &error.message,
+                            error.details,
+                            &started,
+                        )
+                    }
                 }
             } else {
                 let Some(output) = output.clone() else {
-                    return fail(out, pretty, "render", "INVALID_ARGUMENT", "--output or --request is required", json!({}), &started);
+                    return fail(
+                        out,
+                        pretty,
+                        "render",
+                        "INVALID_ARGUMENT",
+                        "--output or --request is required",
+                        json!({}),
+                        &started,
+                    );
                 };
                 let mut track_list: Vec<String> = track_ids.clone();
                 if let Some(tracks) = &tracks {
                     if tracks == "all" || tracks == "audible" {
-                        let tl = session.document.timeline.lock().unwrap_or_else(|e| e.into_inner());
-                        let gains = hifishifter_kernel::state::compute_track_output_gains(&tl.tracks);
+                        let tl = session
+                            .document
+                            .timeline
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let gains =
+                            hifishifter_kernel::state::compute_track_output_gains(&tl.tracks);
                         for track in tl.tracks.iter().filter(|t| t.parent_id.is_none()) {
                             let has_clip = tl.clips.iter().any(|clip| {
-                                tl.resolve_root_track_id(&clip.track_id).as_deref() == Some(track.id.as_str())
+                                tl.resolve_root_track_id(&clip.track_id).as_deref()
+                                    == Some(track.id.as_str())
                             });
                             let audible = gains
                                 .get(&track.id)
@@ -2129,18 +2511,34 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                         }
                     } else {
                         track_list.extend(
-                            tracks.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
+                            tracks
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned),
                         );
                     }
                 }
                 track_list.sort();
                 track_list.dedup();
                 if track_list.is_empty() {
-                    return fail(out, pretty, "render", "INVALID_ARGUMENT", "--tracks all or --track-id is required", json!({}), &started);
+                    return fail(
+                        out,
+                        pretty,
+                        "render",
+                        "INVALID_ARGUMENT",
+                        "--tracks all or --track-id is required",
+                        json!({}),
+                        &started,
+                    );
                 }
                 let start = start_sec.unwrap_or(0.0);
                 let end = end_sec.unwrap_or_else(|| {
-                    let tl = session.document.timeline.lock().unwrap_or_else(|e| e.into_inner());
+                    let tl = session
+                        .document
+                        .timeline
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
                     hifishifter_kernel::validation::latest_clip_end_sec(&tl).max(tl.project_sec)
                 });
                 let mut quality = serde_json::Map::new();
@@ -2152,17 +2550,37 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 object.insert("start_sec".into(), json!(start));
                 object.insert("end_sec".into(), json!(end));
                 object.insert("track_ids".into(), json!(track_list));
-                if let Some(sr) = sample_rate { object.insert("sample_rate".into(), json!(sr)); }
-                if let Some(format) = format { object.insert("format".into(), json!(format.as_str())); }
-                if !quality.is_empty() { object.insert("quality".into(), Value::Object(quality)); }
+                if let Some(sr) = sample_rate {
+                    object.insert("sample_rate".into(), json!(sr));
+                }
+                if let Some(format) = format {
+                    object.insert("format".into(), json!(format.as_str()));
+                }
+                if !quality.is_empty() {
+                    object.insert("quality".into(), Value::Object(quality));
+                }
                 match serde_json::from_value::<ExportAudioRequest>(Value::Object(object)) {
                     Ok(export) => export,
-                    Err(error) => return fail(out, pretty, "render", "INVALID_ARGUMENT", &error.to_string(), json!({}), &started),
+                    Err(error) => {
+                        return fail(
+                            out,
+                            pretty,
+                            "render",
+                            "INVALID_ARGUMENT",
+                            &error.to_string(),
+                            json!({}),
+                            &started,
+                        )
+                    }
                 }
             };
             let mut warnings: Vec<Warning> = Vec::new();
             {
-                let tl = session.document.timeline.lock().unwrap_or_else(|e| e.into_inner());
+                let tl = session
+                    .document
+                    .timeline
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 let latest = hifishifter_kernel::validation::latest_clip_end_sec(&tl);
                 if export.end_sec > latest + 1e-9 {
                     let end_text = format!("{:.3}", export.end_sec);
@@ -2172,7 +2590,9 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                         "cli.warning.empty_tail",
                         &[("end", end_text.as_str()), ("last", last_text.as_str())],
                     );
-                    warnings.push(Warning::new("EMPTY_TAIL", message).with_path(export.output_path.clone()));
+                    warnings.push(
+                        Warning::new("EMPTY_TAIL", message).with_path(export.output_path.clone()),
+                    );
                 }
             }
             let effective_overwrite = overwrite || export.overwrite.unwrap_or(false);
@@ -2188,7 +2608,9 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             if !no_prepare_render && export.apply_pitch_edit.unwrap_or(true) {
                 prepare_clip_render(&session);
             }
-            session.authorize_output_paths(&request_output_paths(&EditorRequest::ExportAudio(export.clone())));
+            session.authorize_output_paths(&request_output_paths(&EditorRequest::ExportAudio(
+                export.clone(),
+            )));
             let result = hifishifter_headless::session::execute_with_timeout(
                 &session,
                 EditorRequest::ExportAudio(export),
@@ -2201,8 +2623,14 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             result["provenance"] = hifishifter_headless::session::provenance_value(&session.config);
             if let Some(path) = &manifest {
                 let manifest_value = match output_record_from_result(&result) {
-                    Some(record) => OutputsManifest { schema: OUTPUTS_SCHEMA.to_string(), outputs: vec![record] },
-                    None => OutputsManifest { schema: OUTPUTS_SCHEMA.to_string(), outputs: Vec::new() },
+                    Some(record) => OutputsManifest {
+                        schema: OUTPUTS_SCHEMA.to_string(),
+                        outputs: vec![record],
+                    },
+                    None => OutputsManifest {
+                        schema: OUTPUTS_SCHEMA.to_string(),
+                        outputs: Vec::new(),
+                    },
                 };
                 let bytes = serde_json::to_vec_pretty(&manifest_value).unwrap_or_default();
                 let text = path.to_string_lossy().to_string();
@@ -2217,17 +2645,29 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                     Ok((written, _, _)) => {
                         result["manifest_path"] = json!(written.display());
                     }
-                    Err(failure) => return fail_from(out, pretty, "render", &failure.value(), &started),
+                    Err(failure) => {
+                        return fail_from(out, pretty, "render", &failure.value(), &started)
+                    }
                 }
             }
             emit(
                 out,
-                &envelope::success_with_warnings("render", Some(brief(&session)), result, warnings, elapsed_ms(&started)),
+                &envelope::success_with_warnings(
+                    "render",
+                    Some(brief(&session)),
+                    result,
+                    warnings,
+                    elapsed_ms(&started),
+                ),
                 pretty,
             );
             0
         }
-        Command::Preview { project, request, no_prepare_render } => {
+        Command::Preview {
+            project,
+            request,
+            no_prepare_render,
+        } => {
             add_project_root(&mut config, &project);
             let session = HeadlessSession::new(config);
             if let Err(failure) = session.open(&project, false) {
@@ -2235,11 +2675,32 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             }
             let value = match read_json_input(&request) {
                 Ok(value) => value,
-                Err(error) => return fail(out, pretty, "preview", "INVALID_ARGUMENT", &error.message, error.details, &started),
+                Err(error) => {
+                    return fail(
+                        out,
+                        pretty,
+                        "preview",
+                        "INVALID_ARGUMENT",
+                        &error.message,
+                        error.details,
+                        &started,
+                    )
+                }
             };
-            let preview: hifishifter_mcp::RenderPreviewRequest = match serde_json::from_value(value) {
+            let preview: hifishifter_mcp::RenderPreviewRequest = match serde_json::from_value(value)
+            {
                 Ok(preview) => preview,
-                Err(error) => return fail(out, pretty, "preview", "INVALID_ARGUMENT", &error.to_string(), json!({}), &started),
+                Err(error) => {
+                    return fail(
+                        out,
+                        pretty,
+                        "preview",
+                        "INVALID_ARGUMENT",
+                        &error.to_string(),
+                        json!({}),
+                        &started,
+                    )
+                }
             };
             if !no_prepare_render && preview.apply_pitch_edit.unwrap_or(true) {
                 prepare_clip_render(&session);
@@ -2249,32 +2710,80 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 session.set_overwrite_allowed(true);
             }
             session.authorize_output_paths(&request_output_paths(&request));
-            let result = hifishifter_headless::session::execute_with_timeout(&session, request, timeout_secs);
+            let result = hifishifter_headless::session::execute_with_timeout(
+                &session,
+                request,
+                timeout_secs,
+            );
             if result.get("ok").and_then(Value::as_bool) == Some(false) {
                 return fail_from(out, pretty, "preview", &result, &started);
             }
-            emit(out, &envelope::success("preview", Some(brief(&session)), result, elapsed_ms(&started)), pretty);
+            emit(
+                out,
+                &envelope::success(
+                    "preview",
+                    Some(brief(&session)),
+                    result,
+                    elapsed_ms(&started),
+                ),
+                pretty,
+            );
             0
         }
         Command::Project { action } => match action {
-            ProjectCommand::New { path, name, bpm, project_sec, base_scale, beats_per_bar } => {
-                let path = match hifishifter_headless::cli_paths::resolve_cli_path(&path.to_string_lossy(), &config.workspace) {
+            ProjectCommand::New {
+                path,
+                name,
+                bpm,
+                project_sec,
+                base_scale,
+                beats_per_bar,
+            } => {
+                let path = match hifishifter_headless::cli_paths::resolve_cli_path(
+                    &path.to_string_lossy(),
+                    &config.workspace,
+                ) {
                     Ok(path) => path,
-                    Err(failure) => return fail_from(out, pretty, "project new", &failure.value(), &started),
+                    Err(failure) => {
+                        return fail_from(out, pretty, "project new", &failure.value(), &started)
+                    }
                 };
                 add_output_root(&mut config, &path);
                 let session = HeadlessSession::new(config);
-                let name = name.or_else(|| path.file_stem().and_then(|s| s.to_str()).map(str::to_owned));
-                match session.new_project_with(&path, name.as_deref(), bpm, project_sec, base_scale.as_deref(), beats_per_bar) {
+                let name =
+                    name.or_else(|| path.file_stem().and_then(|s| s.to_str()).map(str::to_owned));
+                match session.new_project_with(
+                    &path,
+                    name.as_deref(),
+                    bpm,
+                    project_sec,
+                    base_scale.as_deref(),
+                    beats_per_bar,
+                ) {
                     Ok(value) => {
-                        emit(out, &envelope::success("project new", None, value, elapsed_ms(&started)), pretty);
+                        emit(
+                            out,
+                            &envelope::success("project new", None, value, elapsed_ms(&started)),
+                            pretty,
+                        );
                         0
                     }
-                    Err(failure) => fail_from(out, pretty, "project new", &failure.value(), &started),
+                    Err(failure) => {
+                        fail_from(out, pretty, "project new", &failure.value(), &started)
+                    }
                 }
             }
         },
-        Command::Batch { manifest, jobs, fail_fast, skip_blocked, report, check, summary, max_errors } => {
+        Command::Batch {
+            manifest,
+            jobs,
+            fail_fast,
+            skip_blocked,
+            report,
+            check,
+            summary,
+            max_errors,
+        } => {
             if jobs == 0 || jobs > MAX_BATCH_JOBS {
                 return fail(
                     out,
@@ -2287,9 +2796,14 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 );
             }
             let report = match report {
-                Some(raw) => match hifishifter_headless::cli_paths::resolve_cli_path(&raw.to_string_lossy(), &config.workspace) {
+                Some(raw) => match hifishifter_headless::cli_paths::resolve_cli_path(
+                    &raw.to_string_lossy(),
+                    &config.workspace,
+                ) {
                     Ok(path) => Some(path),
-                    Err(failure) => return fail_from(out, pretty, "batch", &failure.value(), &started),
+                    Err(failure) => {
+                        return fail_from(out, pretty, "batch", &failure.value(), &started)
+                    }
                 },
                 None => None,
             };
@@ -2312,13 +2826,32 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             };
             let input = match BatchInput::from_path(&manifest) {
                 Ok(input) => input,
-                Err(error) => return fail(out, pretty, "batch", &error.code, &error.message, error.details, &started),
+                Err(error) => {
+                    return fail(
+                        out,
+                        pretty,
+                        "batch",
+                        &error.code,
+                        &error.message,
+                        error.details,
+                        &started,
+                    )
+                }
             };
             if check {
-                let options = CheckOptions { summary, max_errors, jobs, fail_fast };
+                let options = CheckOptions {
+                    summary,
+                    max_errors,
+                    jobs,
+                    fail_fast,
+                };
                 let (summary, code) = check_batch(&input, &config, &options);
                 let Some(code) = code else {
-                    emit(out, &envelope::success("batch", None, summary, elapsed_ms(&started)), pretty);
+                    emit(
+                        out,
+                        &envelope::success("batch", None, summary, elapsed_ms(&started)),
+                        pretty,
+                    );
                     return 0;
                 };
                 let verdict = summary["preflight"]["verdict"]
@@ -2347,31 +2880,49 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 report_path: report.clone(),
             };
             match run_batch(&input, &opts, &config) {
-                Err(error) => fail(out, pretty, "batch", &error.code, &error.message, error.details, &started),
+                Err(error) => fail(
+                    out,
+                    pretty,
+                    "batch",
+                    &error.code,
+                    &error.message,
+                    error.details,
+                    &started,
+                ),
                 Ok((batch_report, exit)) => {
                     let report_value = serde_json::to_value(&batch_report).unwrap_or(Value::Null);
                     if let Some(path) = &report {
                         let bytes = serde_json::to_vec_pretty(&report_value).unwrap_or_default();
                         let session = HeadlessSession::new(config.clone());
                         let text = path.to_string_lossy().to_string();
-                        if let Err(failure) = hifishifter_editor_service::path_safety::write_bytes_atomic(
-                            &session,
-                            &session.document.control,
-                            &text,
-                            "batch report",
-                            &bytes,
-                            config.overwrite,
-                        ) {
+                        if let Err(failure) =
+                            hifishifter_editor_service::path_safety::write_bytes_atomic(
+                                &session,
+                                &session.document.control,
+                                &text,
+                                "batch report",
+                                &bytes,
+                                config.overwrite,
+                            )
+                        {
                             return fail_from(out, pretty, "batch", &failure.value(), &started);
                         }
                     }
                     if batch_report.ok {
-                        emit(out, &envelope::success("batch", None, report_value, elapsed_ms(&started)), pretty);
+                        emit(
+                            out,
+                            &envelope::success("batch", None, report_value, elapsed_ms(&started)),
+                            pretty,
+                        );
                         0
                     } else {
                         let summary = &batch_report.summary;
                         let partial = summary.failed == 0 && summary.skipped > 0;
-                        let code = if partial { "BATCH_PARTIAL" } else { "BATCH_FAILED" };
+                        let code = if partial {
+                            "BATCH_PARTIAL"
+                        } else {
+                            "BATCH_FAILED"
+                        };
                         let message = if partial {
                             format!(
                                 "batch completed: {} succeeded, {} skipped, {} failed",
@@ -2412,30 +2963,86 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                     );
                     0
                 }
-                Err(error) => fail(out, pretty, "flow list", &error.code, &error.message, error.details, &started),
+                Err(error) => fail(
+                    out,
+                    pretty,
+                    "flow list",
+                    &error.code,
+                    &error.message,
+                    error.details,
+                    &started,
+                ),
             },
-            FlowCommand::Show { flow, set, definition, compiled } => {
+            FlowCommand::Show {
+                flow,
+                set,
+                definition,
+                compiled,
+            } => {
                 let loaded = match flow::load_flow(&flow, &config.workspace) {
                     Ok(loaded) => loaded,
-                    Err(error) => return fail(out, pretty, "flow show", &error.code, &error.message, error.details, &started),
+                    Err(error) => {
+                        return fail(
+                            out,
+                            pretty,
+                            "flow show",
+                            &error.code,
+                            &error.message,
+                            error.details,
+                            &started,
+                        )
+                    }
                 };
                 let params = match flow::resolve_flow_params(&loaded.definition, &set) {
                     Ok(params) => params,
-                    Err(error) => return fail(out, pretty, "flow show", &error.code, &error.message, error.details, &started),
+                    Err(error) => {
+                        return fail(
+                            out,
+                            pretty,
+                            "flow show",
+                            &error.code,
+                            &error.message,
+                            error.details,
+                            &started,
+                        )
+                    }
                 };
                 let result = if compiled {
-                    match flow::compile_flow_preview(&loaded.definition, &params, &config.workspace) {
-                        Ok(value) => value,
-                        Err(error) => return fail(out, pretty, "flow show", &error.code, &error.message, error.details, &started),
-                    }
-                } else if definition {
-                    serde_json::to_value(flow::definition_with_effective_params(&loaded.definition, &params))
-                        .unwrap_or(Value::Null)
-                } else {
-                    let output_window = match flow::flow_output_window(&loaded.definition, &params) {
+                    match flow::compile_flow_preview(&loaded.definition, &params, &config.workspace)
+                    {
                         Ok(value) => value,
                         Err(error) => {
-                            return fail(out, pretty, "flow show", &error.code, &error.message, error.details, &started)
+                            return fail(
+                                out,
+                                pretty,
+                                "flow show",
+                                &error.code,
+                                &error.message,
+                                error.details,
+                                &started,
+                            )
+                        }
+                    }
+                } else if definition {
+                    serde_json::to_value(flow::definition_with_effective_params(
+                        &loaded.definition,
+                        &params,
+                    ))
+                    .unwrap_or(Value::Null)
+                } else {
+                    let output_window = match flow::flow_output_window(&loaded.definition, &params)
+                    {
+                        Ok(value) => value,
+                        Err(error) => {
+                            return fail(
+                                out,
+                                pretty,
+                                "flow show",
+                                &error.code,
+                                &error.message,
+                                error.details,
+                                &started,
+                            )
                         }
                     };
                     json!({
@@ -2446,7 +3053,11 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                         "step_catalog": flow_steps::catalog_json(),
                     })
                 };
-                emit(out, &envelope::success("flow show", None, result, elapsed_ms(&started)), pretty);
+                emit(
+                    out,
+                    &envelope::success("flow show", None, result, elapsed_ms(&started)),
+                    pretty,
+                );
                 0
             }
             FlowCommand::New { path, from, set } => {
@@ -2464,16 +3075,39 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                         &started,
                     );
                 }
-                let source_id = from.clone().unwrap_or_else(|| "flatten-to-note".to_string());
+                let source_id = from
+                    .clone()
+                    .unwrap_or_else(|| "flatten-to-note".to_string());
                 let loaded = match flow::load_flow(&source_id, &config.workspace) {
                     Ok(loaded) => loaded,
-                    Err(error) => return fail(out, pretty, "flow new", &error.code, &error.message, error.details, &started),
+                    Err(error) => {
+                        return fail(
+                            out,
+                            pretty,
+                            "flow new",
+                            &error.code,
+                            &error.message,
+                            error.details,
+                            &started,
+                        )
+                    }
                 };
                 let params = match flow::resolve_flow_params(&loaded.definition, &set) {
                     Ok(params) => params,
-                    Err(error) => return fail(out, pretty, "flow new", &error.code, &error.message, error.details, &started),
+                    Err(error) => {
+                        return fail(
+                            out,
+                            pretty,
+                            "flow new",
+                            &error.code,
+                            &error.message,
+                            error.details,
+                            &started,
+                        )
+                    }
                 };
-                let definition = flow::definition_with_effective_params(&loaded.definition, &params);
+                let definition =
+                    flow::definition_with_effective_params(&loaded.definition, &params);
                 let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
                 let target = match path {
                     Some(path) if path.is_absolute() => path,
@@ -2493,7 +3127,10 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                         pretty,
                         "flow new",
                         "MCP_OVERWRITE_DENIED",
-                        &format!("flow file already exists; enable --overwrite or choose a new path: {}", target.display()),
+                        &format!(
+                            "flow file already exists; enable --overwrite or choose a new path: {}",
+                            target.display()
+                        ),
                         json!({
                             "path": target.to_string_lossy(),
                             "reason": "target_exists",
@@ -2512,7 +3149,10 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                                 pretty,
                                 "flow new",
                                 "INVALID_ARGUMENT",
-                                &format!("cannot create flow directory '{}': {error}", parent.display()),
+                                &format!(
+                                    "cannot create flow directory '{}': {error}",
+                                    parent.display()
+                                ),
                                 json!({ "reason": "flow_unwritable", "path": parent.to_string_lossy() }),
                                 &started,
                             );
@@ -2536,7 +3176,11 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                     "overwritten": existed,
                     "flow_id": source_id,
                 });
-                emit(out, &envelope::success("flow new", None, result, elapsed_ms(&started)), pretty);
+                emit(
+                    out,
+                    &envelope::success("flow new", None, result, elapsed_ms(&started)),
+                    pretty,
+                );
                 0
             }
             FlowCommand::Run {
@@ -2559,39 +3203,54 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 max_errors,
                 quiet,
             } => {
-                let resolve = |raw: &Path| hifishifter_headless::cli_paths::resolve_cli_path(&raw.to_string_lossy(), &config.workspace);
+                let resolve = |raw: &Path| {
+                    hifishifter_headless::cli_paths::resolve_cli_path(
+                        &raw.to_string_lossy(),
+                        &config.workspace,
+                    )
+                };
                 let mut inputs = Vec::with_capacity(input.len());
                 for raw in &input {
                     match resolve(raw) {
                         Ok(path) => inputs.push(path),
-                        Err(failure) => return fail_from(out, pretty, "flow run", &failure.value(), &started),
+                        Err(failure) => {
+                            return fail_from(out, pretty, "flow run", &failure.value(), &started)
+                        }
                     }
                 }
                 let input_dir = match input_dir {
                     Some(raw) => match resolve(&raw) {
                         Ok(path) => Some(path),
-                        Err(failure) => return fail_from(out, pretty, "flow run", &failure.value(), &started),
+                        Err(failure) => {
+                            return fail_from(out, pretty, "flow run", &failure.value(), &started)
+                        }
                     },
                     None => None,
                 };
                 let output = match output {
                     Some(raw) => match resolve(&raw) {
                         Ok(path) => Some(path),
-                        Err(failure) => return fail_from(out, pretty, "flow run", &failure.value(), &started),
+                        Err(failure) => {
+                            return fail_from(out, pretty, "flow run", &failure.value(), &started)
+                        }
                     },
                     None => None,
                 };
                 let output_dir = match output_dir {
                     Some(raw) => match resolve(&raw) {
                         Ok(path) => Some(path),
-                        Err(failure) => return fail_from(out, pretty, "flow run", &failure.value(), &started),
+                        Err(failure) => {
+                            return fail_from(out, pretty, "flow run", &failure.value(), &started)
+                        }
                     },
                     None => None,
                 };
                 let report = match report {
                     Some(raw) => match resolve(&raw) {
                         Ok(path) => Some(path),
-                        Err(failure) => return fail_from(out, pretty, "flow run", &failure.value(), &started),
+                        Err(failure) => {
+                            return fail_from(out, pretty, "flow run", &failure.value(), &started)
+                        }
                     },
                     None => None,
                 };
@@ -2663,20 +3322,40 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 let env = DescribeEnv::from_config(&config);
                 let describe = describe_value(false, &env);
                 let result = json!({ "tools": describe["tools"] });
-                emit(out, &envelope::success("tool list", None, result, elapsed_ms(&started)), pretty);
+                emit(
+                    out,
+                    &envelope::success("tool list", None, result, elapsed_ms(&started)),
+                    pretty,
+                );
                 0
             }
             ToolCommand::Schema { name } => {
                 let schemas = hifishifter_mcp::server::export_contract_schemas();
                 let schema = schemas["tools"].get(&name).cloned().unwrap_or(Value::Null);
                 if schema.is_null() {
-                    return fail(out, pretty, "tool schema", "INVALID_ARGUMENT", &format!("unknown tool '{name}'"), json!({ "tool": name }), &started);
+                    return fail(
+                        out,
+                        pretty,
+                        "tool schema",
+                        "INVALID_ARGUMENT",
+                        &format!("unknown tool '{name}'"),
+                        json!({ "tool": name }),
+                        &started,
+                    );
                 }
                 let result = json!({ "name": name, "input_schema": schema });
-                emit(out, &envelope::success("tool schema", None, result, elapsed_ms(&started)), pretty);
+                emit(
+                    out,
+                    &envelope::success("tool schema", None, result, elapsed_ms(&started)),
+                    pretty,
+                );
                 0
             }
-            ToolCommand::Call { name, project, request } => {
+            ToolCommand::Call {
+                name,
+                project,
+                request,
+            } => {
                 if let Some(project) = &project {
                     add_project_root(&mut config, project);
                 }
@@ -2689,24 +3368,52 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 let args = match request {
                     Some(request) => match read_json_input(&request) {
                         Ok(value) => value,
-                        Err(error) => return fail(out, pretty, "tool call", "INVALID_ARGUMENT", &error.message, error.details, &started),
+                        Err(error) => {
+                            return fail(
+                                out,
+                                pretty,
+                                "tool call",
+                                "INVALID_ARGUMENT",
+                                &error.message,
+                                error.details,
+                                &started,
+                            )
+                        }
                     },
                     None => json!({}),
                 };
                 let mut request = match editor_request_from_tool(&name, args) {
                     Ok(request) => request,
-                    Err(error) => return fail(out, pretty, "tool call", "INVALID_ARGUMENT", &error, json!({ "tool": name }), &started),
+                    Err(error) => {
+                        return fail(
+                            out,
+                            pretty,
+                            "tool call",
+                            "INVALID_ARGUMENT",
+                            &error,
+                            json!({ "tool": name }),
+                            &started,
+                        )
+                    }
                 };
                 if apply_cli_overwrite(&mut request, overwrite) {
                     session.set_overwrite_allowed(true);
                 }
                 session.authorize_output_paths(&request_output_paths(&request));
-                let result = hifishifter_headless::session::execute_with_timeout(&session, request, timeout_secs);
+                let result = hifishifter_headless::session::execute_with_timeout(
+                    &session,
+                    request,
+                    timeout_secs,
+                );
                 if result.get("ok").and_then(Value::as_bool) == Some(false) {
                     return fail_from(out, pretty, "tool call", &result, &started);
                 }
                 let project_brief = project.as_ref().map(|_| brief(&session));
-                emit(out, &envelope::success("tool call", project_brief, result, elapsed_ms(&started)), pretty);
+                emit(
+                    out,
+                    &envelope::success("tool call", project_brief, result, elapsed_ms(&started)),
+                    pretty,
+                );
                 0
             }
         },
@@ -2716,7 +3423,15 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                     let _ = writeln!(out, "{}", doc.markdown);
                     0
                 }
-                None => fail(out, pretty, "guide", "INVALID_ARGUMENT", &format!("unknown guide topic '{topic}'"), json!({ "topic": topic }), &started),
+                None => fail(
+                    out,
+                    pretty,
+                    "guide",
+                    "INVALID_ARGUMENT",
+                    &format!("unknown guide topic '{topic}'"),
+                    json!({ "topic": topic }),
+                    &started,
+                ),
             },
             None => {
                 for topic in hifishifter_mcp::guide::guide_topics() {
@@ -2725,12 +3440,36 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 0
             }
         },
-        Command::Mcp { stdio, http, project, allow_edit, allow_overwrite, http_token_file, http_info } => {
+        Command::Mcp {
+            stdio,
+            http,
+            project,
+            allow_edit,
+            allow_overwrite,
+            http_token_file,
+            http_info,
+        } => {
             if !stdio && http.is_none() {
-                return fail(out, pretty, "mcp", "INVALID_ARGUMENT", "hifs mcp requires --stdio or --http", json!({}), &started);
+                return fail(
+                    out,
+                    pretty,
+                    "mcp",
+                    "INVALID_ARGUMENT",
+                    "hifs mcp requires --stdio or --http",
+                    json!({}),
+                    &started,
+                );
             }
             if stdio && (http_token_file.is_some() || http_info.is_some()) {
-                return fail(out, pretty, "mcp", "INVALID_ARGUMENT", "--http-token-file and --http-info require --http", json!({ "reason": "http_only" }), &started);
+                return fail(
+                    out,
+                    pretty,
+                    "mcp",
+                    "INVALID_ARGUMENT",
+                    "--http-token-file and --http-info require --http",
+                    json!({ "reason": "http_only" }),
+                    &started,
+                );
             }
             config.allow_edit = allow_edit;
             config.overwrite = allow_overwrite;
@@ -2743,10 +3482,24 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                     return fail_from(out, pretty, "mcp", &failure.value(), &started);
                 }
             }
-            let backend = std::sync::Arc::new(hifishifter_headless::backend::HeadlessBackend::new(session));
-            let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+            let backend =
+                std::sync::Arc::new(hifishifter_headless::backend::HeadlessBackend::new(session));
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
                 Ok(runtime) => runtime,
-                Err(error) => return fail(out, pretty, "mcp", "INTERNAL_ERROR", &error.to_string(), json!({}), &started),
+                Err(error) => {
+                    return fail(
+                        out,
+                        pretty,
+                        "mcp",
+                        "INTERNAL_ERROR",
+                        &error.to_string(),
+                        json!({}),
+                        &started,
+                    )
+                }
             };
             let cancel = tokio_util::sync::CancellationToken::new();
             let cancel_for_signal = cancel.clone();
@@ -2756,23 +3509,58 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 }
             });
             if stdio {
-                return match runtime.block_on(hifishifter_mcp::server::serve_stdio(backend, cancel)) {
+                return match runtime.block_on(hifishifter_mcp::server::serve_stdio(backend, cancel))
+                {
                     Ok(()) => 0,
-                    Err(error) => fail(out, pretty, "mcp", "INTERNAL_ERROR", &error.to_string(), json!({}), &started),
+                    Err(error) => fail(
+                        out,
+                        pretty,
+                        "mcp",
+                        "INTERNAL_ERROR",
+                        &error.to_string(),
+                        json!({}),
+                        &started,
+                    ),
                 };
             }
             let addr = http.unwrap_or_else(|| "127.0.0.1:0".to_string());
             let port = match parse_loopback_http_addr(&addr) {
                 Ok(port) => port,
-                Err(message) => return fail(out, pretty, "mcp", "INVALID_ARGUMENT", &message, json!({ "http": addr, "reason": "non_loopback" }), &started),
+                Err(message) => {
+                    return fail(
+                        out,
+                        pretty,
+                        "mcp",
+                        "INVALID_ARGUMENT",
+                        &message,
+                        json!({ "http": addr, "reason": "non_loopback" }),
+                        &started,
+                    )
+                }
             };
             let auth = match resolve_mcp_http_auth(http_token_file.as_deref()) {
                 Ok(auth) => auth,
                 Err(McpHttpAuthError::Invalid { reason, message }) => {
-                    return fail(out, pretty, "mcp", "INVALID_ARGUMENT", &message, json!({ "reason": reason }), &started)
+                    return fail(
+                        out,
+                        pretty,
+                        "mcp",
+                        "INVALID_ARGUMENT",
+                        &message,
+                        json!({ "reason": reason }),
+                        &started,
+                    )
                 }
                 Err(McpHttpAuthError::Internal(message)) => {
-                    return fail(out, pretty, "mcp", "INTERNAL_ERROR", &message, json!({}), &started)
+                    return fail(
+                        out,
+                        pretty,
+                        "mcp",
+                        "INTERNAL_ERROR",
+                        &message,
+                        json!({}),
+                        &started,
+                    )
                 }
             };
             match hifishifter_mcp::server::bind_local(port) {
@@ -2802,20 +3590,33 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                         let _ = writeln!(err, "{info}");
                     }
                     let served = runtime.block_on(hifishifter_mcp::server::serve(
-                        listener,
-                        backend,
-                        auth.auth,
-                        cancel,
+                        listener, backend, auth.auth, cancel,
                     ));
                     if let Some(path) = &http_info {
                         let _ = std::fs::remove_file(path);
                     }
                     match served {
                         Ok(()) => 0,
-                        Err(error) => fail(out, pretty, "mcp", "INTERNAL_ERROR", &error, json!({}), &started),
+                        Err(error) => fail(
+                            out,
+                            pretty,
+                            "mcp",
+                            "INTERNAL_ERROR",
+                            &error,
+                            json!({}),
+                            &started,
+                        ),
                     }
                 }
-                Err(error) => fail(out, pretty, "mcp", "INTERNAL_ERROR", &error.to_string(), json!({}), &started),
+                Err(error) => fail(
+                    out,
+                    pretty,
+                    "mcp",
+                    "INTERNAL_ERROR",
+                    &error.to_string(),
+                    json!({}),
+                    &started,
+                ),
             }
         }
     }
@@ -2847,7 +3648,6 @@ fn parse_loopback_http_addr(addr: &str) -> Result<u16, String> {
     Ok(port)
 }
 
-
 struct McpHttpAuth {
     auth: hifishifter_mcp::server::ServerAuth,
     token: String,
@@ -2855,7 +3655,10 @@ struct McpHttpAuth {
 }
 
 enum McpHttpAuthError {
-    Invalid { reason: &'static str, message: String },
+    Invalid {
+        reason: &'static str,
+        message: String,
+    },
     Internal(String),
 }
 
@@ -2865,7 +3668,10 @@ fn resolve_mcp_http_auth(token_file: Option<&Path>) -> Result<McpHttpAuth, McpHt
     if let Some(path) = token_file {
         let text = std::fs::read_to_string(path).map_err(|error| McpHttpAuthError::Invalid {
             reason: "http_token_unreadable",
-            message: format!("cannot read --http-token-file '{}': {error}", path.display()),
+            message: format!(
+                "cannot read --http-token-file '{}': {error}",
+                path.display()
+            ),
         })?;
         return mcp_http_auth_from_token(text.trim().to_string());
     }
@@ -2875,7 +3681,11 @@ fn resolve_mcp_http_auth(token_file: Option<&Path>) -> Result<McpHttpAuth, McpHt
     match hifishifter_mcp::server::ServerAuth::generate() {
         Ok(auth) => {
             let token = auth.token().to_string();
-            Ok(McpHttpAuth { auth, token, generated: true })
+            Ok(McpHttpAuth {
+                auth,
+                token,
+                generated: true,
+            })
         }
         Err(message) => Err(McpHttpAuthError::Internal(message)),
     }
@@ -2889,7 +3699,11 @@ fn mcp_http_auth_from_token(token: String) -> Result<McpHttpAuth, McpHttpAuthErr
         });
     }
     let auth = hifishifter_mcp::server::ServerAuth::new(token.clone());
-    Ok(McpHttpAuth { auth, token, generated: false })
+    Ok(McpHttpAuth {
+        auth,
+        token,
+        generated: false,
+    })
 }
 
 /// Atomically write the connection-info JSON for `--http-info`.
@@ -2931,7 +3745,12 @@ mod i18n_tests {
                     locale.as_str(),
                     key
                 );
-                assert!(!t(locale, key).trim().is_empty(), "{} has empty translation for {}", locale.as_str(), key);
+                assert!(
+                    !t(locale, key).trim().is_empty(),
+                    "{} has empty translation for {}",
+                    locale.as_str(),
+                    key
+                );
             }
         }
     }
@@ -2950,8 +3769,17 @@ mod i18n_tests {
                 let translated = t(locale, key);
                 assert!(!translated.is_empty(), "{:?} missing {key}", locale);
                 if locale != Locale::ZhCn {
-                    assert_ne!(translated, t(Locale::ZhCn, key), "{:?} did not translate {key}", locale);
-                    assert!(!translated.contains(&t(Locale::ZhCn, "cli.help.footer.zh_marker")), "{:?} footer still Chinese: {translated}", locale);
+                    assert_ne!(
+                        translated,
+                        t(Locale::ZhCn, key),
+                        "{:?} did not translate {key}",
+                        locale
+                    );
+                    assert!(
+                        !translated.contains(&t(Locale::ZhCn, "cli.help.footer.zh_marker")),
+                        "{:?} footer still Chinese: {translated}",
+                        locale
+                    );
                 }
             }
             assert!(!examples.is_empty());
@@ -2963,8 +3791,16 @@ mod i18n_tests {
         for locale in [Locale::EnUs, Locale::JaJp, Locale::KoKr, Locale::ZhTw] {
             let command = hifishifter_headless::cli_i18n::localize_command(Cli::command(), locale);
             let help = command.clone().render_long_help().to_string();
-            assert!(!help.contains(&t(Locale::ZhCn, "cli.help.examples_label")), "{} still shows the Chinese example label", locale.as_str());
-            assert!(!help.contains(&t(Locale::ZhCn, "cli.help.footer.json")), "{} still shows the Chinese footer", locale.as_str());
+            assert!(
+                !help.contains(&t(Locale::ZhCn, "cli.help.examples_label")),
+                "{} still shows the Chinese example label",
+                locale.as_str()
+            );
+            assert!(
+                !help.contains(&t(Locale::ZhCn, "cli.help.footer.json")),
+                "{} still shows the Chinese footer",
+                locale.as_str()
+            );
         }
     }
 
@@ -3008,9 +3844,16 @@ fn completion_candidates(command: &clap::Command, words: &[String]) -> Vec<Strin
         if word.starts_with('-') {
             if let Some(long) = word.strip_prefix("--") {
                 if !long.contains('=') {
-                    if let Some(arg) = current.get_arguments().find(|arg| arg.get_long() == Some(long)) {
-                        let takes_value = arg.get_num_args().is_some_and(|range| range.takes_values());
-                        if takes_value && index + 2 < words.len() && !words[index + 1].starts_with('-') {
+                    if let Some(arg) = current
+                        .get_arguments()
+                        .find(|arg| arg.get_long() == Some(long))
+                    {
+                        let takes_value =
+                            arg.get_num_args().is_some_and(|range| range.takes_values());
+                        if takes_value
+                            && index + 2 < words.len()
+                            && !words[index + 1].starts_with('-')
+                        {
                             index += 1;
                         }
                     }

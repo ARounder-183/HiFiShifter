@@ -103,7 +103,13 @@ fn remove_clip_silence_blocks_when_a_clip_report_fails() {
     let state = DocumentRuntime::default();
     let mut tl = project();
     let track = tl.tracks[0].id.clone();
-    let clip_id = tl.add_clip(Some(track), Some("empty".into()), Some(0.0), Some(1.0), None);
+    let clip_id = tl.add_clip(
+        Some(track),
+        Some("empty".into()),
+        Some(0.0),
+        Some(1.0),
+        None,
+    );
     let failure = apply(
         tl,
         &[Operation::RemoveClipSilence {
@@ -135,7 +141,9 @@ fn remove_clip_silence_note_blocks_requires_generated_blocks() {
     let mut writer = hound::WavWriter::create(&wav, spec).unwrap();
     for i in 0..44_100u32 {
         let value = (i as f32 * 0.05).sin() * 0.3;
-        writer.write_sample((value * i16::MAX as f32) as i16).unwrap();
+        writer
+            .write_sample((value * i16::MAX as f32) as i16)
+            .unwrap();
     }
     writer.finalize().unwrap();
 

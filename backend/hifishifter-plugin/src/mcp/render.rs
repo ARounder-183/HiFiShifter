@@ -1403,7 +1403,8 @@ pub(crate) async fn export_audio_value(
     let peak_guard_before = request
         .peak_guard_dbfs
         .map(|_| compute_metrics(&samples, sample_rate, channels));
-    if let (Some(target_dbfs), Some(before)) = (request.peak_guard_dbfs, peak_guard_before.as_ref()) {
+    if let (Some(target_dbfs), Some(before)) = (request.peak_guard_dbfs, peak_guard_before.as_ref())
+    {
         let peak_before = before["peak_linear"].as_f64().unwrap_or(0.0);
         let target = 10f64.powf(target_dbfs / 20.0);
         if peak_before > target && peak_before > 0.0 {
@@ -1444,7 +1445,11 @@ pub(crate) async fn export_audio_value(
             .expect("peak_guard_before exists when peak_guard_dbfs is set");
         let before_peak = before["peak_linear"].as_f64().unwrap_or(0.0);
         let after_peak = metrics["peak_linear"].as_f64().unwrap_or(0.0);
-        let gain = if before_peak > 0.0 { after_peak / before_peak } else { 1.0 };
+        let gain = if before_peak > 0.0 {
+            after_peak / before_peak
+        } else {
+            1.0
+        };
         json!({
             "target_dbfs": target_dbfs,
             "peak_before_dbfs": before["peak_dbfs"],

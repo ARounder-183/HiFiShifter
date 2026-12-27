@@ -6,14 +6,15 @@ mod host;
 
 mod editor;
 
-pub(crate) use hifishifter_editor_service::{draft, path_safety};
 pub(crate) use hifishifter_editor_service::control::{
     app_executable_path, discovery_dir, McpControl, McpPermissions, Running, DEFAULT_SESSION_ID,
 };
+pub(crate) use hifishifter_editor_service::{draft, path_safety};
 
 const DISCOVERY_HEARTBEAT: Duration = Duration::from_secs(15);
 const DISCOVERY_LEASE_TTL_MS: u64 = 45_000;
 
+use hifishifter_mcp::agent_view::GuideSource;
 use hifishifter_mcp::{
     discovery::{self, InstanceKind, InstanceRecord},
     server::ServerAuth,
@@ -28,7 +29,6 @@ use std::{
     },
     time::Duration,
 };
-use hifishifter_mcp::agent_view::GuideSource;
 use tauri::{Emitter, Manager};
 use tokio_util::sync::CancellationToken;
 
@@ -190,8 +190,6 @@ pub(super) fn sync_discovery_record(
     };
     discovery::write_instance_record(&dir, &record).map(|_| ())
 }
-
-
 
 fn emit_status(app: &tauri::AppHandle, control: &McpControl) {
     let _ = app.emit("mcp_status_changed", control.status());
@@ -700,10 +698,19 @@ pub(crate) fn test_connection(app: &tauri::AppHandle) -> Value {
 pub(crate) fn guide_info(app: &tauri::AppHandle) -> Value {
     let paths = app_guide_paths(app);
     let mut info = hifishifter_mcp::agent_view::GuideInfo::new("app", paths.source);
-    info.resource_dir = paths.resource_dir.as_ref().map(|p| path_safety::path_string(p));
-    info.guide_root = paths.guide_root.as_ref().map(|p| path_safety::path_string(p));
+    info.resource_dir = paths
+        .resource_dir
+        .as_ref()
+        .map(|p| path_safety::path_string(p));
+    info.guide_root = paths
+        .guide_root
+        .as_ref()
+        .map(|p| path_safety::path_string(p));
     info.doc_path = paths.doc_path.as_ref().map(|p| path_safety::path_string(p));
-    info.api_reference_path = paths.api_reference_path.as_ref().map(|p| path_safety::path_string(p));
+    info.api_reference_path = paths
+        .api_reference_path
+        .as_ref()
+        .map(|p| path_safety::path_string(p));
     info.topics = hifishifter_mcp::guide::guide_topics()
         .into_iter()
         .map(str::to_owned)
@@ -747,8 +754,12 @@ pub(crate) fn revision_for_history(
     });
     editor::stamp_from_parts(
         instance,
-        state.timeline_version.load(std::sync::atomic::Ordering::Acquire),
-        state.param_curve_revision.load(std::sync::atomic::Ordering::Acquire),
+        state
+            .timeline_version
+            .load(std::sync::atomic::Ordering::Acquire),
+        state
+            .param_curve_revision
+            .load(std::sync::atomic::Ordering::Acquire),
         hifishifter_kernel::state::timeline_edit_fingerprint(tl),
         &settings,
     )
@@ -872,7 +883,10 @@ mod tests {
         let child = dir.path().join("new-authorized-root");
         let resolved = path_safety::authorize_user_directory(child.to_str().unwrap()).unwrap();
         assert!(resolved.io().is_dir());
-        assert_eq!(resolved.io(), std::fs::canonicalize(&child).unwrap().as_path());
+        assert_eq!(
+            resolved.io(),
+            std::fs::canonicalize(&child).unwrap().as_path()
+        );
     }
 
     #[test]

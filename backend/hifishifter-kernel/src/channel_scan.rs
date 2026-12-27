@@ -68,7 +68,10 @@ pub struct TargetSelection {
 /// 因此这里按渲染语义解析：Take 自己的路径优先；缺位时**只有 active Take**
 /// 退回 Clip 投影（投影就是它的路径）。inactive Take 不能退回 —— 投影是 active
 /// Take 的，借用它会把两个不同素材混为一谈。
-pub fn take_audio_source(clip: &crate::state::Clip, take: &crate::state::ClipTake) -> Option<String> {
+pub fn take_audio_source(
+    clip: &crate::state::Clip,
+    take: &crate::state::ClipTake,
+) -> Option<String> {
     let own = take
         .source_path
         .as_deref()

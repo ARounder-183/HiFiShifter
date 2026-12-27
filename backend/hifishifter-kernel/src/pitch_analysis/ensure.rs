@@ -84,7 +84,9 @@ pub fn ensure_ready_for_roots(
     if !crate::fcpe_onnx::is_available() {
         let needs_analysis = {
             let tl = timeline.lock().unwrap_or_else(|e| e.into_inner());
-            selected.iter().any(|root| root_needs_pitch_analysis(&tl, root))
+            selected
+                .iter()
+                .any(|root| root_needs_pitch_analysis(&tl, root))
         };
         if needs_analysis {
             return ReadyStatus {
@@ -141,9 +143,11 @@ pub fn ensure_ready_for_roots(
         let tl = timeline.lock().unwrap_or_else(|e| e.into_inner());
         let fp = tl.frame_period_ms();
         for root in &pending {
-            for clip in tl.clips.iter().filter(|c| {
-                tl.resolve_root_track_id(&c.track_id).as_deref() == Some(root.as_str())
-            }) {
+            for clip in tl
+                .clips
+                .iter()
+                .filter(|c| tl.resolve_root_track_id(&c.track_id).as_deref() == Some(root.as_str()))
+            {
                 if !crate::pitch_clip::clip_pitch_analysis_can_be_produced(&tl, clip, fp) {
                     failed_clips.push(clip.id.clone());
                 }
@@ -174,9 +178,7 @@ fn root_needs_pitch_analysis(tl: &TimelineState, root: &str) -> bool {
     tl.clips
         .iter()
         .filter(|c| tl.resolve_root_track_id(&c.track_id).as_deref() == Some(root))
-        .any(|clip| {
-            crate::pitch_editing::does_clip_need_processor_render(tl, clip, clip.start_sec)
-        })
+        .any(|clip| crate::pitch_editing::does_clip_need_processor_render(tl, clip, clip.start_sec))
 }
 
 fn cancelled(cancel: Option<&AtomicBool>) -> bool {

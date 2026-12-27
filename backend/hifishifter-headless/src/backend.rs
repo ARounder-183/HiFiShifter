@@ -20,7 +20,10 @@ impl HeadlessBackend {
 }
 
 impl EditorBackend for HeadlessBackend {
-    fn execute(&self, request: EditorRequest) -> Pin<Box<dyn Future<Output = serde_json::Value> + Send>> {
+    fn execute(
+        &self,
+        request: EditorRequest,
+    ) -> Pin<Box<dyn Future<Output = serde_json::Value> + Send>> {
         self.execute_for_session("default", CancellationToken::new(), request)
     }
 

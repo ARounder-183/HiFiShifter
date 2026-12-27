@@ -17,8 +17,8 @@ pub mod preview;
 pub mod reference_pitch;
 pub mod render_guard;
 pub mod scope;
-pub mod voicebank;
 pub mod validate;
+pub mod voicebank;
 pub mod waveform;
 pub mod workspace;
 
@@ -32,6 +32,9 @@ pub use host::{EditorHost, HistoryJumpOutcome, ReadyTarget};
 pub use hifishifter_kernel::{channel_policy, config, encode, mixdown, state, time_stretch};
 
 /// Execute one `EditorRequest` synchronously against any host.
-pub fn execute_request(host: &dyn EditorHost, request: hifishifter_mcp::EditorRequest) -> serde_json::Value {
+pub fn execute_request(
+    host: &dyn EditorHost,
+    request: hifishifter_mcp::EditorRequest,
+) -> serde_json::Value {
     editor::execute_with_host_cancel(host, None, request)
 }

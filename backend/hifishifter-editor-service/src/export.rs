@@ -577,17 +577,21 @@ fn render_wav_streaming_target(
                 gain_scope: hifishifter_kernel::gain::GainScope::AppOwned,
                 cache_stats: None,
             };
-            let chunk_result = crate::mixdown::render_mixdown_to_file_with_gain(timeline, &chunk_path, opts, 1.0)
-                .map_err(|error| {
-                    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-                        Failure::new("MCP_CANCELLED", "export cancelled during streaming peak scan")
-                    } else {
-                        Failure::new(
-                            McpErrorCode::SaveFailed.as_str(),
-                            format!("long audio export peak scan failed: {error}"),
-                        )
-                    }
-                })?;
+            let chunk_result =
+                crate::mixdown::render_mixdown_to_file_with_gain(timeline, &chunk_path, opts, 1.0)
+                    .map_err(|error| {
+                        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                            Failure::new(
+                                "MCP_CANCELLED",
+                                "export cancelled during streaming peak scan",
+                            )
+                        } else {
+                            Failure::new(
+                                McpErrorCode::SaveFailed.as_str(),
+                                format!("long audio export peak scan failed: {error}"),
+                            )
+                        }
+                    })?;
             peak_before = peak_before.max(chunk_result.peak_linear);
             position = end_frame;
         }
@@ -648,17 +652,18 @@ fn render_wav_streaming_target(
             gain_scope: hifishifter_kernel::gain::GainScope::AppOwned,
             cache_stats: None,
         };
-        let chunk_result = crate::mixdown::render_mixdown_to_file_with_gain(timeline, &chunk_path, opts, gain)
-            .map_err(|error| {
-                if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-                    Failure::new("MCP_CANCELLED", "export cancelled during streaming render")
-                } else {
-                    Failure::new(
-                        McpErrorCode::SaveFailed.as_str(),
-                        format!("long audio export chunk failed: {error}"),
-                    )
-                }
-            })?;
+        let chunk_result =
+            crate::mixdown::render_mixdown_to_file_with_gain(timeline, &chunk_path, opts, gain)
+                .map_err(|error| {
+                    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                        Failure::new("MCP_CANCELLED", "export cancelled during streaming render")
+                    } else {
+                        Failure::new(
+                            McpErrorCode::SaveFailed.as_str(),
+                            format!("long audio export chunk failed: {error}"),
+                        )
+                    }
+                })?;
         pitch_edit_application.merge(&chunk_result.pitch_edit_application);
         if chunk_result.sample_rate != sample_rate || chunk_result.channels != channels {
             return Err(Failure::new(
@@ -1038,7 +1043,9 @@ pub fn plan_export_audio_with_protected(
                 .chars()
                 .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
                 .collect();
-            let path = dir.io().join(format!("{index:02}_{safe}.{}", export_format.extension()));
+            let path = dir
+                .io()
+                .join(format!("{index:02}_{safe}.{}", export_format.extension()));
             let target = path_safety::check_allowed_output(
                 permissions,
                 protected_paths,
@@ -1083,10 +1090,7 @@ pub fn plan_export_audio_with_protected(
     })
 }
 
-fn ensure_plan_directory(
-    path: &path_safety::ResolvedPath,
-    label: &str,
-) -> Result<(), Failure> {
+fn ensure_plan_directory(path: &path_safety::ResolvedPath, label: &str) -> Result<(), Failure> {
     fs::create_dir_all(path.io()).map_err(|error| {
         Failure::new(
             McpErrorCode::IoError.as_str(),
@@ -1095,10 +1099,7 @@ fn ensure_plan_directory(
     })
 }
 
-fn ensure_plan_parent(
-    path: &path_safety::ResolvedPath,
-    label: &str,
-) -> Result<(), Failure> {
+fn ensure_plan_parent(path: &path_safety::ResolvedPath, label: &str) -> Result<(), Failure> {
     if let Some(parent) = path.io().parent() {
         fs::create_dir_all(parent).map_err(|error| {
             Failure::new(
@@ -1630,7 +1631,11 @@ mod tests {
         let take = &pf.timeline.clips[0].takes[0];
         assert_eq!(take.source_path_relative.as_deref(), Some("media/take.wav"));
         assert!(
-            !take.source_path.as_deref().unwrap_or_default().contains("\\\\?\\"),
+            !take
+                .source_path
+                .as_deref()
+                .unwrap_or_default()
+                .contains("\\\\?\\"),
             "project copy leaked a verbatim path: {:?}",
             take.source_path
         );
