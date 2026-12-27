@@ -950,7 +950,6 @@ export const koKR = {
     select_tool_block: "파라미터 블록 선택",
     select_tool_menu: "선택 도구",
     param_blocks_always_show: "파라미터 블록 항상 표시",
-    param_blocks_submenu: "파라미터 블록",
     param_blocks_menu: "파라미터 블록 작업",
     param_blocks_ungroup: "그룹 해제",
     param_blocks_group: "그룹",
@@ -1438,7 +1437,7 @@ export const koKR = {
     ripple_mode_track: "트랙 단위",
     ripple_mode_all: "전체 트랙",
     split_transition_tooltip: "분할 트랜지션",
-    split_transition_settings_title: "분할 트랜지션 설정",
+    split_transition_settings_title: "분할 트랜지션 설정...",
     split_transition_settings_desc:
         "분할 후 분할 지점에 자동으로 페이드 인/아웃을 추가하거나 오버랩 확장으로 클릭 노이즈를 줄입니다.",
     split_transition_mode: "모드",

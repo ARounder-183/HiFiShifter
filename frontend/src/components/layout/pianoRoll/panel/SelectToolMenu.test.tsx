@@ -34,7 +34,7 @@ function model(overrides: Record<string, unknown> = {}) {
         selectToolMenuOpen: false,
         selectToolMenuRef: { current: null },
         setSelectToolMenuOpen: vi.fn(),
-        selectToolKb: [{ key: "f7" }],
+        selectToolKb: [{ key: "2", alt: true }],
         blockSelectionKb: [{ key: "__none__" }],
         selectToolButtonTitle: "参数线选择",
         currentSelectToolIcon: <span data-testid="range-icon">range</span>,
@@ -75,7 +75,7 @@ test("打开菜单显示 range / block 与真实快捷键，点击 block 派发"
     const text = items.map((item) => item.textContent?.trim() ?? "");
     expect(text.some((value) => value.includes("参数线选择"))).toBe(true);
     expect(text.some((value) => value.includes("参数块选择"))).toBe(true);
-    expect(text.some((value) => value.includes("F7"))).toBe(true);
+    expect(text.some((value) => value.includes("Alt+2"))).toBe(true);
 
     const block = items.find((item) => item.textContent?.includes("参数块选择"));
     if (block === undefined) throw new Error("block menu item missing");

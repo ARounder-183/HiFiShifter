@@ -1027,7 +1027,6 @@ export const enUS = {
     select_tool_block: "Block Selection",
     select_tool_menu: "Selection Tool",
     param_blocks_always_show: "Always Show Param Blocks",
-    param_blocks_submenu: "Parameter Blocks",
     param_blocks_menu: "Parameter Block Actions",
     param_blocks_ungroup: "Ungroup",
     param_blocks_group: "Group",
@@ -1513,7 +1512,7 @@ export const enUS = {
     ripple_mode_track: "Per Track",
     ripple_mode_all: "All Tracks",
     split_transition_tooltip: "Split Transition",
-    split_transition_settings_title: "Split Transition Settings",
+    split_transition_settings_title: "Split Transition Settings...",
     split_transition_settings_desc:
         "After splitting, automatically add fades or an extended overlap at the split point to reduce clicks.",
     split_transition_mode: "Mode",

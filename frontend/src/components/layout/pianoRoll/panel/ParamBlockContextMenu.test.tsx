@@ -33,8 +33,7 @@ const i18nMock = vi.hoisted(() => {
         param_blocks_restore_game: "还原参数块",
         param_blocks_restore_deleted: "恢复已删除的参数块",
         param_blocks_normalize_pitch: "音高归一化",
-        param_blocks_submenu: "参数块",
-        param_blocks_menu: "参数块操作",
+        param_blocks_menu: "标准参数操作",
         param_blocks_delete: "删除参数块",
     };
     return { labels, tf: (key: string): string => labels[key] ?? key };
@@ -99,28 +98,12 @@ function itemByLabel(label: string): HTMLButtonElement | undefined {
     return items().find((item) => item.textContent?.trim() === label);
 }
 
-async function openBlockCommands(): Promise<void> {
-    const trigger = itemByLabel("参数块");
-    if (trigger === undefined) throw new Error("block submenu trigger missing");
-    await act(async () => trigger.click());
-}
-
-test("块菜单顶部是“参数块”子菜单，标准参数命令来自共享编辑菜单", async () => {
+test("块命令与标准参数命令平铺在同一级菜单，无子菜单", async () => {
     await act(async () => {
         root.render(<ParamBlockContextMenu {...baseProps} />);
     });
     const topLevel = items().map((item) => item.textContent?.trim());
-    expect(topLevel[0]).toBe("参数块");
-    // 8 项块命令收在子菜单里，不再平铺到顶层。
-    expect(topLevel).not.toContain("在播放头处分割");
-    expect(topLevel).toContain("复制");
-    expect(topLevel).toContain("初始化");
-    expect(topLevel).toContain("平滑化...");
-    expect(topLevel).toContain("导出为 MIDI");
-
-    await openBlockCommands();
-    const blockText = items().map((item) => item.textContent?.trim());
-    for (const label of [
+    expect(topLevel.slice(0, 8)).toEqual([
         "在播放头处分割",
         "从选区新建参数块",
         "编组",
@@ -129,9 +112,14 @@ test("块菜单顶部是“参数块”子菜单，标准参数命令来自共�
         "恢复已删除的参数块",
         "音高归一化",
         "删除参数块",
-    ]) {
-        expect(blockText).toContain(label);
-    }
+    ]);
+    expect(document.querySelectorAll(".hs-menu__label")).toHaveLength(1);
+    expect(document.querySelector(".hs-menu__label")?.textContent?.trim()).toBe("标准参数操作");
+    expect(document.querySelectorAll(".hs-menu--submenu").length).toBe(0);
+    expect(topLevel).toContain("复制");
+    expect(topLevel).toContain("初始化");
+    expect(topLevel).toContain("平滑化...");
+    expect(topLevel).toContain("导出为 MIDI");
 });
 
 test("块菜单隐藏不可用命令，pitch-only 归一化不显示在其它参数上", async () => {
@@ -150,7 +138,6 @@ test("块菜单隐藏不可用命令，pitch-only 归一化不显示在其它参
             />,
         );
     });
-    await openBlockCommands();
     expect(itemByLabel("在播放头处分割")).toBeUndefined();
     expect(itemByLabel("从选区新建参数块")).toBeUndefined();
     expect(itemByLabel("编组")).toBeUndefined();
@@ -166,7 +153,6 @@ test("块动作经 paramBlock 通道执行", async () => {
     await act(async () => {
         root.render(<ParamBlockContextMenu {...baseProps} />);
     });
-    await openBlockCommands();
     const group = itemByLabel("编组");
     if (group === undefined) throw new Error("group item missing");
     await act(async () => group.click());
@@ -184,15 +170,21 @@ test("参数动作经 edit 通道执行", async () => {
     expect(onAction).toHaveBeenCalledWith("edit", "smooth");
 });
 
-test("删除项是破坏性项，位于块子菜单最后", async () => {
+test("删除项是破坏性项，位于块命令末尾", async () => {
     await act(async () => {
         root.render(<ParamBlockContextMenu {...baseProps} />);
     });
-    await openBlockCommands();
-    const submenuItems = [
-        ...document.querySelectorAll<HTMLButtonElement>(".hs-menu--submenu .hs-menu__item"),
+    const blockLabels = [
+        "在播放头处分割",
+        "从选区新建参数块",
+        "编组",
+        "取消编组",
+        "还原参数块",
+        "恢复已删除的参数块",
+        "音高归一化",
+        "删除参数块",
     ];
-    const last = submenuItems.at(-1);
-    expect(last?.textContent?.trim()).toBe("删除参数块");
-    expect(last?.getAttribute("data-danger")).toBe("1");
+    const deleteItem = itemByLabel("删除参数块");
+    expect(items().findIndex((item) => item === deleteItem)).toBe(blockLabels.length - 1);
+    expect(deleteItem?.getAttribute("data-danger")).toBe("1");
 });

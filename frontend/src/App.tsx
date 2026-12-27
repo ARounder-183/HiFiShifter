@@ -2384,18 +2384,18 @@ function AppInner() {
                     break;
                 case "mode.toggle": {
                     // 工具族切换：选择族 ↔ 上次的绘制族成员。选择族子模式
-                    // （range / block）留在 `selectToolMode` 里，由 Tab 回来时恢复。
+                    // （range / block）留在 `selectToolMode` 里，由 Alt+1 回来时恢复。
                     const cur = runtimeRef.current.toolMode;
                     const next = cur === "select" ? runtimeRef.current.drawToolMode : "select";
                     void dispatch(toolModeThunks.setToolModePersistent(next));
                     break;
                 }
                 case "mode.selectTool":
-                    // F7 是参数线选择的直达键：不只是进入选择族，还要强制 range。
+                    // Alt+2 是参数线选择的直达键：不只是进入选择族，还要强制 range。
                     void dispatch(toolModeThunks.setSelectToolModePersistent("range"));
                     break;
                 case "mode.toggleBlockSelection": {
-                    // `~` 只管理选择族子模式；从绘制族进入时直达 block。
+                    // Alt+3 只管理选择族子模式；从绘制族进入时直达 block。
                     void dispatch(toolModeThunks.toggleSelectToolModePersistent());
                     break;
                 }

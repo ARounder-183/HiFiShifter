@@ -70,7 +70,7 @@ game baseline                      playback_rate / reverse        参数块编�
 - 块选择动作同时写入参数编辑器选区；在 range / block 之间切换不清空选区，块高亮只在块子模式时显示 —— 选区本身跨工具保留（设计如此），但「选中」在画面上是一组**交互 affordance**（高亮填充、接缝把手、可拖光标）。因此非块选择模式下即使常显开启，块层**只显示**：没有 hover 高亮、没有选中高亮、没有接缝把手、点不动。块选择模式内的背景拖动会把碰到的逻辑块扩展为全部 run，保证高亮与 Delete / Group 的作用域一致。块选择模式 Ctrl/Cmd+A 只选择块实际覆盖的帧区间（多 run 全部纳入），块间空隙与轨道头尾不选；无块时清空。
 - 锚点只服务 Shift：普通点击、Ctrl 点击、Shift 点击都会更新锚点；背景拖动结束落在起点块；右键空白拖动追加后按「原锚点 → 选区首块 → 播放头块」回退；清空 / 根切换清空。
 - 组伸缩与删除递归保留 baseCover：组的基块所有权等于全部叶子 child 的 baseCover 并集；被缩掉 / 丢弃的 base 派生 child 生成墓碑，避免基块复活。组 resize 保持组 id；根块组按 child 生成多个 run，不填满空隙。
-- 右键块体拖动 = 幅度调整：复用选择族的 `createSelectionAmplifier` / `transformSelectionByRightDrag`，上拖放大、下拖平滑，百分比浮窗与参数线选择同源；右键块体单击 = 块菜单。右键空白拖动 = 追加参数选区；右键空白单击 = 块菜单。块菜单顶部只有「参数块」子菜单，标准参数命令与参数线选择共用 `EditContextMenu` 的唯一描述表。
+- 右键块体拖动 = 幅度调整：复用选择族的 `createSelectionAmplifier` / `transformSelectionByRightDrag`，上拖放大、下拖平滑，百分比浮窗与参数线选择同源；右键块体单击 = 块菜单。右键空白拖动 = 追加参数选区；右键空白单击 = 块菜单。块菜单把块命令与标准参数命令平铺成一级菜单，中间以分组标题「标准参数操作」分隔；标准参数命令与参数线选择共用 `EditContextMenu` 的唯一描述表。
 - 新建块：`modifier.paramBlockCreate`（默认 Alt）在空白拖动 = 普通新建并平移原曲线；`modifier.paramBlockCreateFlat`（默认 Ctrl+Alt）在空白拖动 = 新建并把当前参数线拉平。pitch 拉平保留 0 未浊哨兵，非 pitch 全部填平。普通 Alt 不再隐式拉平。创建开始后补按 / 松开 Ctrl 会实时切换普通与平直形态，提交使用最后一次预览形态。
 - 分割：除播放头分割外，`modifier.paramBlockSplitAtClick`（默认 Alt）支持左键点击块内位置分割；点击与拖动以 3px 死区区分，拖动超过死区回到普通块拖动。Ctrl+Alt 在块上按 Ctrl 选择处理，不创建、不分割。分割完成后只选中右侧结果；分割点左侧的旧选中项取消，右侧既有选中项保留。
 - 多选纵向拖动：按逻辑块解析每个选中块的起点中心，再扇出到它的全部 run；未选中块不进入拖动成员，提交时也只写选中逻辑块的 `value`。

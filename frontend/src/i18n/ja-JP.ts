@@ -889,7 +889,6 @@ export const jaJP = {
     select_tool_block: "パラメータブロック選択",
     select_tool_menu: "選択ツール",
     param_blocks_always_show: "パラメータブロックを常に表示",
-    param_blocks_submenu: "パラメータブロック",
     param_blocks_menu: "パラメータブロック操作",
     param_blocks_ungroup: "グループ解除",
     param_blocks_group: "グループ化",
@@ -1385,7 +1384,7 @@ export const jaJP = {
     ripple_mode_track: "トラック単位",
     ripple_mode_all: "全トラック",
     split_transition_tooltip: "分割トランジション",
-    split_transition_settings_title: "分割トランジション設定",
+    split_transition_settings_title: "分割トランジション設定...",
     split_transition_settings_desc:
         "分割後に分割位置へ自動的にフェードイン/フェードアウトを追加するか、拡張オーバーラップでクリックノイズを低減します。",
     split_transition_mode: "モード",

@@ -4,7 +4,7 @@
  * 这里只放“块”这一层才存在的命令（分割 / 成组 / 还原 / 删除…）。复制、剪切、
  * 粘贴、初始化、移调、平滑、量化、导出等标准参数命令属于 `EditContextMenu`
  * 的共享描述表，绝不在这里再抄一份 —— 两张表迟早会在快捷键文本与禁用条件上
- * 漂移，而且块菜单会重新膨胀成 26 项平铺列表。
+ * 漂移。块右键菜单把两张表按当前上下文平铺成一级菜单（见 `ParamBlockContextMenu`）。
  */
 import type { ActionId } from "../../../features/keybindings/types";
 import type { MessageKey } from "../../../i18n/messages";

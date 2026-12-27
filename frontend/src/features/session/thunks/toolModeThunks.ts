@@ -3,7 +3,7 @@
  *
  * 【为什么从 sessionSlice.ts 拆出来】该文件有行数预算，且这几个 thunk 是
  * “状态 reducer + 设置落盘”的组合动作，不是同步 slice 定义。拆开后 reducer
- * 文件只保留状态迁移，工具切换的判重、落盘与 `~` 语义集中在这里。
+ * 文件只保留状态迁移，工具切换的判重、落盘与参数块子模式切换语义集中在这里。
  */
 import { createAsyncThunk } from "@reduxjs/toolkit";
 import type { SelectToolMode, ToolMode } from "../sessionTypes";
@@ -41,7 +41,7 @@ export const setToolModePersistent = createAsyncThunk<ToolMode, ToolMode>(
 /**
  * 写入选择族子模式并落盘。
  *
- * 判重同时看工具族与子模式：从绘制族带着“上次是 block”的记忆按 F7 时，
+ * 判重同时看工具族与子模式：从绘制族带着“上次是 block”的记忆按选择工具直达键时，
  * 目标仍是 select + range，必须真的切一次并落到图层不变量。
  */
 export const setSelectToolModePersistent = createAsyncThunk<void, SelectToolMode>(
@@ -55,11 +55,11 @@ export const setSelectToolModePersistent = createAsyncThunk<void, SelectToolMode
 );
 
 /**
- * 选择族子模式切换（`~`）。
+ * 选择族子模式切换（Alt+3）。
  *
  * 当前在选择族：range ↔ block；当前在绘制族：直接进入 select + block。
  * 不读取旧的 `toolMode === "block"`，也不回退到 drawToolMode —— 退出块选择
- * 的唯一去处是 range，返回绘制族由 `mode.toggle`（Tab）负责。
+ * 的唯一去处是 range，返回绘制族由 `mode.toggle`（Alt+1）负责。
  */
 export const toggleSelectToolModePersistent = createAsyncThunk<void, void>(
     "session/toggleSelectToolModePersistent",

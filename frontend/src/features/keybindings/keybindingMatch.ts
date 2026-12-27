@@ -30,13 +30,19 @@ export function normalizeEventKey(e: MinimalKeyboardEvent): string {
 }
 
 /**
- * 物理键位 → 主键字符（仅覆盖 Shift 会改写字符、且本项目默认绑定用到
- * 的标点键）。`e.code` 是与布局无关的物理键名，Shift 按下时 `e.key`
- * 变成上档字符（US 布局 Shift+= 产出 "+"），按 `e.code` 才能还原出
- * 与默认绑定（key: "="）一致的主键。
+ * 物理键位 → 主键字符（覆盖 Shift / macOS Option 会改写字符、且默认绑定用到
+ * 的标点键与数字键）。`e.code` 是与布局无关的物理键名，按键改写 `e.key`
+ * 字符时按 `e.code` 才能还原出
+ * 与默认绑定一致的主键。
  */
 const PHYSICAL_KEY_BY_CODE: Record<string, string> = {
     backquote: "`",
+    digit1: "1",
+    digit2: "2",
+    digit3: "3",
+    digit4: "4",
+    digit5: "5",
+    digit6: "6",
     equal: "=",
     minus: "-",
     bracketleft: "[",
@@ -44,8 +50,8 @@ const PHYSICAL_KEY_BY_CODE: Record<string, string> = {
 };
 
 /**
- * 从键盘事件解析「物理主键字符」：Shift 改写字符（如 US 布局 Shift+=
- * → "+"）时回退到 `e.code` 对应的基础字符；其它键位（字母、数字等）
+ * 从键盘事件解析「物理主键字符」：Shift / macOS Option 改写字符（如 US 布局 Shift+=
+ * → "+"）时回退到 `e.code` 对应的基础字符；其它键位（字母等）
  * 返回 null，调用方沿用 `normalizeEventKey` 即可。
  */
 export function physicalKeyFromEvent(e: { key: string; code?: string }): string | null {

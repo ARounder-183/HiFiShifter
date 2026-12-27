@@ -616,7 +616,7 @@ Hold the Multi-Range Select modifier (default `Ctrl`, `Command` on macOS; config
 
 ### 3. Draw Tool
 
-The Draw tool lets you draw parameter curves by hand. Default shortcut: `F8`.
+The Draw tool lets you draw parameter curves by hand. Default shortcut: `Alt+4`.
 
 Left-drag to draw freely or horizontally, depending on the `Drag Direction` setting. While left-dragging, press the right button (or the `D` key) to quickly toggle drag direction.
 
@@ -626,11 +626,11 @@ Right-drag resets the current curve.
 
 **Right-click** the draw-type tool button in the parameter editor toolbar to switch between the three drawing tools: Draw, Line and Vibrato (the menu also lists each one's shortcut). The button itself shows the tool you are currently on, and left-clicking it activates that tool directly.
 
-The parameter editor has **two tool families**: Selection (`F7` goes straight to Range Selection) and Drawing (`F8` Draw / `F9` Line / `F10` Vibrato). `~` switches between Range and Block Selection inside the selection family (pressing it from the drawing family enters Block Selection directly); `F6` switches families and restores each family's last submode. **Both the current family and the selection submode are remembered** and restored the next time you start the program.
+The parameter editor has **two tool families**: Selection (`Alt+2` goes straight to Range Selection) and Drawing (`Alt+4` Draw / `Alt+5` Line / `Alt+6` Vibrato). `Alt+3` switches between Range and Block Selection inside the selection family (pressing it from the drawing family enters Block Selection directly); `Alt+1` switches families and restores each family's last submode. **Both the current family and the selection submode are remembered** and restored the next time you start the program.
 
 ### 4. Line Tool
 
-The Line tool draws a straight line from the start point to the end point. Default shortcut: `F9`.
+The Line tool draws a straight line from the start point to the end point. Default shortcut: `Alt+5`.
 
 It _is_ the Vibrato tool plus the Straight preset — so every gesture described in the next section (the wheel for depth and rate, `,` / `.` and the mouse side buttons for presets, the two-key resets, the readout bubble) works on the Line tool too. The only difference is which preset a stroke starts from: the Line tool always starts from `Straight`, the Vibrato tool from the preset you selected.
 
@@ -642,7 +642,7 @@ Right-drag resets the current curve.
 
 ### 5. Vibrato Tool
 
-The Vibrato tool superimposes a vibrato between the start and end points. Default shortcut: `F10`.
+The Vibrato tool superimposes a vibrato between the start and end points. Default shortcut: `Alt+6`.
 
 Left-drag to draw vibrato freely or horizontally, depending on the `Drag Direction` setting. While left-dragging, press the right button (or the `D` key) to quickly toggle drag direction.
 
@@ -805,7 +805,7 @@ For a quick flatten, you can also hold the right button inside a selection and d
 
 ### 11. Parameter Block Editing
 
-Parameter blocks divide a parameter line into editable segments anchored to Clip / Take source ranges. To enter block editing, click the selection family button in the toolbar and choose **Block Selection**, or press `~`; the selection button's context menu offers the same switch. Press `~` again to return to Range Selection, or `F6` to return to the drawing family.
+Parameter blocks divide a parameter line into editable segments anchored to Clip / Take source ranges. To enter block editing, click the selection family button in the toolbar and choose **Block Selection**, or press `Alt+3`; the selection button's context menu offers the same switch. Press `Alt+3` again to return to Range Selection, or `Alt+1` to return to the drawing family.
 
 - **Create**: hold **Alt + left button** on empty space and drag horizontally for a normal create that shifts the original curve; hold **Ctrl+Alt + left button** to create and flatten the current parameter line (pitch keeps its 0 unvoiced sentinel; other parameters are filled completely). Plain Alt no longer flattens implicitly. While creating, press or release Ctrl at any time to switch between normal and flat immediately. You can also use “Create Parameter Block from Selection” in the context menu. Timeline snap settings apply; the “toggle snap while dragging” modifier (default Shift) temporarily inverts the snap switch. Dragging to any viewport edge keeps auto-scrolling.
 - **Select / multi-select**: Block Selection uses the **same selection semantics as Range Selection**. Left-drag on empty space replaces the selection; right-drag adds to it; holding the multi-select modifier (default Ctrl / ⌘) while dragging adds. **Ctrl / ⌘ + click a block** toggles that logical block; **Shift + click a block** range-selects whole blocks from the anchor; Ctrl + Shift falls back to a plain single select. **Alt + click a block** splits at the click position; Ctrl+Alt on a block falls back to Ctrl selection. A two-dimensional 3 px dead zone separates clicks from drags: Shift-click and Shift-drag both select the whole block range from the anchor to the target, and a drag uses that range as its drag set; Ctrl-clicking a block to remove it never starts a drag. The range selection is the single source of truth for block highlighting (a block is highlighted only when all of its visible runs are fully covered), and switching between Range and Block Selection does not clear it.
@@ -815,12 +815,12 @@ Parameter blocks divide a parameter line into editable segments anchored to Clip
 - **Resize**: drag the left or right edge. Horizontal snapping follows the timeline snap engine, including grid, Swing, Tempo Map, clip edges, playhead, and selection markers. Shrinking stops exactly at the target frame even across member boundaries; reversed and looped blocks resize correctly too.
 - **Split**: put the playhead where you want the cut, then press S or choose “Split at Playhead” from the context menu. You can also hold **Alt + left button** and click inside a block to split at the clicked frame; dragging past the 3 px dead zone cancels the split and becomes a normal block drag. The playhead or click position decides which block is cut, independent of the current selection; **if the playhead is inside a block the split always succeeds** (a group recurses into its children), and pressing S while it is outside every block does nothing at all. The cut point is nudged by the timeline snap settings but is never pulled outside the target block. Splitting at a member boundary groups the members instead of leaving a one-frame sliver; when the cut is less than one frame from the block edge the menu is disabled and S shows “Split point is too close to the block edge” in the status bar. After a split only the right-hand result is selected; previously selected blocks on the left are deselected, while previously selected blocks on the right stay selected.
 - **Group / Ungroup**: select two or more blocks and press G to group, U to ungroup; gaps between blocks are allowed and are not filled by the group. A group is an **editable container**: its children are the only geometry, so split and resize recurse into them, and a side that ends up with a single child degrades back to a plain block. Ungrouping restores the **current** children (including the cuts you just made) instead of rolling back to the snapshot taken at group time.
-- **Delete / Restore**: Delete or Backspace removes selected blocks; “Restore Deleted Parameter Blocks” restores the most recent batch. Deleting a block derived from an analysis base leaves a blank gap (it replaced that part of the base); deleting a hand-drawn block lets the base underneath reappear.
+- **Delete / Restore**: Delete removes selected blocks; “Restore Deleted Parameter Blocks” restores the most recent batch. Deleting a block derived from an analysis base leaves a blank gap (it replaced that part of the base); deleting a hand-drawn block lets the base underneath reappear.
 - **Base underlay**: drawing a small block in the middle of an analysis base keeps the base remainders on both sides instead of hiding the whole base; deleting the hand-drawn block restores the full base. Group resize/delete recursively preserves the base ownership carried by child blocks; dropped base-derived children leave tombstones, so the base cannot reappear underneath the group. Group resize keeps the group id, and a root group projects one run per child instead of filling the gaps between them.
 - **Restore Parameter Blocks**: the context-menu “Restore Parameter Blocks” item restores the selection to the initial GAME / analysis segmentation.
 - **Transitions**: drag the handle above a shared block boundary. Every parameter persists the transition layout; only Pitch additionally blends the curve.
 - **Playhead**: with “Allow the parameter editor to move the playhead” enabled, in Block Selection mode clicking empty space, clicking a block, and **left- or right-dragging on empty space** all move the playhead with the pointer; dragging a block body, edge, or transition handle does not.
-- **Context menu**: right-clicking a block or empty space opens it. The top is a **Parameter Blocks ▸** submenu (split, create from selection, group / ungroup, restore, restore deleted, normalize pitch, delete); everything below is the standard parameter command set (copy / cut / paste, select all / deselect, initialize, transpose, set pitch, average, smooth, add vibrato, quantize, save as pitch reference, export MIDI, …). The standard commands come from the same descriptor table as Range Selection, so their shortcut text and keyboard behavior always match.
+- **Context menu**: right-clicking a block or empty space opens it. Block commands and standard parameter commands are laid out flat in a single level: block commands first (split, create from selection, group / ungroup, restore, restore deleted, normalize pitch, delete), followed by a **Parameter Block Actions** group heading, then the standard parameter command set (copy / cut / paste, select all / deselect, initialize, transpose, set pitch, average, smooth, add vibrato, quantize, save as pitch reference, export MIDI, …). The standard commands come from the same descriptor table as Range Selection, so their shortcut text and keyboard behavior always match.
 - **While a Clip is being dragged**: the block layer stays where the gesture started and snaps into place in one step once the edit is committed. The parameter line itself also only refreshes after the commit, so the two always stay aligned — blocks no longer slide off the line they annotate.
 
 When a block action's preconditions are not met the menu item is greyed out (same as splitting / grouping audio clips). The one exception is “playhead inside the block but too close to its edge”, which now shows a status-bar hint instead of failing silently. Edits that the backend actually rejects appear in the bottom-left status bar; hover to read the backend detail.

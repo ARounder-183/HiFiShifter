@@ -3,7 +3,7 @@
  *
  * 默认状态下任何裸 Space/Enter 都是传输/编辑键，绝不能因为菜单触发器恰好被自动恢复
  * 了焦点就变成「打开文件菜单」。只有用户明确进入该模式（Windows 标准的 Alt 点按；
- * F10 已绑定颤音工具，不抢占）后，Space/Enter/方向键才归菜单栏。
+ * F10 留给系统菜单，不抢占）后，Space/Enter/方向键才归菜单栏。
  */
 import { restoreAppFocus } from "../features/uiFocus/focusManager";
 

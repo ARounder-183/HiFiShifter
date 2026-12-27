@@ -9,24 +9,23 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     // 模式切换
     "selection.cycleMarqueeMode": [{ key: "m" }],
     /*
-     * 工具族切换：**不能是 Tab**。
+     * 模式与工具切换：**统一 Alt+1..Alt+6 一排数字键**。
      *
-     * Tab 是焦点导航键 —— 浏览器靠它走遍每一个可聚焦表面（卷帘、琴键、两条
-     * 行栈）。绑在 Tab 上意味着全局分发器在**捕获阶段**就 `preventDefault`，
-     * 焦点一个像素都不动：键盘用户因此进不去 MIDI 编辑器的力度行（那正是
-     * `G-VELOCITY-LANE-TAB` 量的东西），整个应用的 Tab 序等于不存在。
+     * 六项功能共用同一个修饰键与同一排主键，顺序即工具栏槽位；不占 F10 / F11
+     *（菜单与宿主保留）、不占 Tab（焦点导航键 —— 浏览器靠它走遍每一个可聚焦
+     * 表面，绑在 Tab 上会让全局分发器在捕获阶段 preventDefault，键盘用户因此进不去
+     * MIDI 编辑器的力度行，那正是 `G-VELOCITY-LANE-TAB` 量的东西）。
      *
-     * F6 与 F7–F10 是同一排：F7 直达选择族、F8–F10 三种绘制工具，F6 回到上一次
-     * 的工具族。
+     * F6 / Shift+F6 由此专属于 layout.focusNext / layout.focusPrev，不再与
+     * 模式切换抢键。macOS 上 Option+数字会产生特殊字符，由 keybindingMatch 的
+     * 物理键归位统一处理。
      */
-    "mode.toggle": [{ key: "f6" }],
-    "mode.selectTool": [{ key: "f7" }],
-    "mode.toggleBlockSelection": [{ key: "`" }, { key: "`", shift: true }],
-    "mode.drawTool": [{ key: "f8" }],
-    // F7 是选择族的参数线直达键；F8–F10 是绘制族三种工具。
-    // `~` 负责选择族内部的 range ↔ block，F6 负责两个工具族之间切换。
-    "mode.lineTool": [{ key: "f9" }],
-    "mode.vibratoTool": [{ key: "f10" }],
+    "mode.toggle": [{ key: "1", alt: true }],
+    "mode.selectTool": [{ key: "2", alt: true }],
+    "mode.toggleBlockSelection": [{ key: "3", alt: true }],
+    "mode.drawTool": [{ key: "4", alt: true }],
+    "mode.lineTool": [{ key: "5", alt: true }],
+    "mode.vibratoTool": [{ key: "6", alt: true }],
 
     // 播放 / 暂停：播放中暂停（光标留在当前位置），空闲时起播。
     "playback.toggle": [{ key: "space" }],
@@ -169,7 +168,8 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
 
     // 参数块操作（仅在参数编辑器 + 参数块选择模式下激活）
     "paramBlock.split": [{ key: "s" }],
-    "paramBlock.delete": [{ key: "delete" }, { key: "backspace" }],
+    // Backspace 归 edit.initialize（参数线初始化），块删除只占 Delete，避免同键冲突。
+    "paramBlock.delete": [{ key: "delete" }],
     "paramBlock.group": [{ key: "g" }],
     "paramBlock.ungroup": [{ key: "u" }],
     "paramBlock.selectAll": [{ key: "a", ctrl: true }],
