@@ -251,6 +251,7 @@ export function useParamBlockRenderSpec(
                         selected: created,
                         grouped: block.grouped === true,
                         transitionSec: existing?.transitionSec,
+                        sourceKey: block.sourceKey ?? existing?.sourceKey,
                         centerPolicy: created ? "locked" : "live",
                     };
                 });

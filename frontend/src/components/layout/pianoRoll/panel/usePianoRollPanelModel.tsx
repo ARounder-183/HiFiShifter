@@ -92,20 +92,19 @@ import {
     EMPTY_PARAM_BLOCK_STATE,
     canGroupParamBlocks,
     clearParamBlockValues,
-    hitTestParamBlockTransitionHandles,
     hitTestParamBlocks,
     materializeParamBlocks,
     logicalBlockKey,
     shouldUseParamBlockDragSnapshotForRender,
     splitParamBlock,
     setParamBlockTransition,
-    PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_X_PX,
-    PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_Y_PX,
     sortParamBlocksByTime,
     type ParamBlock,
     type ParamBlockState,
 } from "../paramBlocks";
 import { resolveParamBlockFrameView, resolveParamBlockPanelValues } from "../paramBlockFrame";
+import { hitTestParamBlockSeam } from "../paramBlockSeam";
+import type { ParamBlockSeamA11yItem } from "../a11y/ParamBlockSeamA11y";
 import {
     buildParamBlockRenderSpec,
     type ParamBlockRenderBlock,
@@ -2392,7 +2391,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
     /** Shift 范围选择的锚点；不进入 Redux / undo / 持久化。 */
     const paramBlockAnchorRef = useRef<ParamBlockSelectionAnchor | null>(null);
     const hoveredParamBlockIdRef = useRef<string | null>(null);
-    const hoveredTransitionLeftIdRef = useRef<string | null>(null);
+    const hoveredSeamKeyRef = useRef<string | null>(null);
     // Stable callback that delegates to the latest handleEditOp via ref
     const stableEditAction = useCallback((op: string) => {
         handleEditActionRef.current(op);
@@ -3597,12 +3596,6 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
                     themeMode === "dark" ? "rgba(219,246,255,0.92)" : "rgba(0,94,156,0.90)",
                 ),
             ),
-            transitionPointRgba: parseRgbaColor(
-                normalizeCssColor(
-                    themeMode === "dark" ? "rgba(255,255,255,1)" : "rgba(0,66,112,1)",
-                ),
-            ),
-            transitionPointRadiusPx: 2.5,
             selectedRgba: parseRgbaColor(
                 normalizeCssColor(
                     themeMode === "dark" ? "rgba(210,242,255,1)" : "rgba(0,72,128,1)",
@@ -3693,6 +3686,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
                     selected: dragged !== undefined,
                     grouped: block.kind === "grouped",
                     transitionSec: block.transitionSec,
+                    sourceKey: block.sourceKey,
                     centerPolicy: dragged === undefined ? "live" : "locked",
                 };
             });
@@ -3926,6 +3920,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         store,
         suppressBlockDoubleClickUntilRef,
         tf,
+        tVars,
         valueToY,
         yToValue,
     });
@@ -4092,24 +4087,24 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
              * 必须先判手柄、再判块，否则手柄位于块顶上方，会被块体双击
              * 分支漏掉（或误当成“音高归一化”）。
              */
-            const transitionHandle = hitTestParamBlockTransitionHandles({
-                blocks: sortParamBlocksByTime(hostRef.current?.getParamBlockHitRects() ?? []),
-                clientX: localX,
-                localY,
-                secToX: (value) => value * axis.pxPerSec - axis.scrollLeftPx,
-                outsetPx: PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_X_PX,
-                outsetYPx: PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_Y_PX,
-            });
-            if (transitionHandle !== null) {
+            const seamLayouts = hostRef.current?.getParamBlockSeamLayouts() ?? [];
+            const seamHit = hitTestParamBlockSeam(
+                { clientX: localX, localY },
+                seamLayouts.map((layout) => layout.seam),
+                seamLayouts,
+                axis,
+            );
+            if (seamHit !== null) {
+                event.preventDefault();
+                paramBlockClickCandidateRef.current = null;
+                if (seamHit.seam.halfWidthSec <= 0) return;
                 const leftBlock = paramBlocksWithValues.find(
-                    (item) => item.id === transitionHandle.leftId,
+                    (item) => item.id === seamHit.seam.leftId,
                 );
                 const rightBlock = paramBlocksWithValues.find(
-                    (item) => item.id === transitionHandle.rightId,
+                    (item) => item.id === seamHit.seam.rightId,
                 );
                 if (leftBlock !== undefined && rightBlock !== undefined) {
-                    event.preventDefault();
-                    paramBlockClickCandidateRef.current = null;
                     // 块层没有根轨道时没有可持久化的编辑集：只改本地状态。
                     if (paramBlockViewRef.current === null)
                         applyParamBlockEditRef.current?.(
@@ -4192,7 +4187,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
                     paramBlocksWithValues,
                     hostRef,
                     hoveredParamBlockIdRef,
-                    hoveredTransitionLeftIdRef,
+                    hoveredSeamKeyRef,
                     isCreateGesture: () => paramBlockResizeRef.current?.blockId === "__create__",
                     getDefaultCanvasCursor: interactions.getDefaultCanvasCursor,
                     setCanvasCursor,
@@ -4268,6 +4263,62 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         curveOwned: paramBlockViewRef.current !== null,
         buildDragSnapshotSpec: paramBlockSpecForDragSnapshot,
     });
+    const paramBlockSeamA11yItems = useMemo<ParamBlockSeamA11yItem[]>(() => {
+        if (paramBlockSpec === null) return [];
+        const fp = Math.max(
+            1,
+            paramView?.framePeriodMs ?? paramBlockStateRef.current.framePeriodMs,
+        );
+        const blockById = new Map(paramBlockSpec.blocks.map((block) => [block.id, block]));
+        const framesOf = (block: (typeof paramBlockSpec.blocks)[number] | undefined): number =>
+            block === undefined
+                ? 1
+                : Math.max(1, Math.round(((block.endSec - block.startSec) * 1000) / fp));
+        return paramBlockSpec.seams.map((seam) => {
+            const left = blockById.get(seam.leftId);
+            const right = blockById.get(seam.rightId);
+            return {
+                key: seam.key,
+                leftId: seam.leftId,
+                rightId: seam.rightId,
+                leftLabel: left?.label ?? seam.leftId,
+                rightLabel: right?.label ?? seam.rightId,
+                halfWidthSec: seam.halfWidthSec,
+                leftFrames: framesOf(left),
+                rightFrames: framesOf(right),
+                framePeriodMs: fp,
+            };
+        });
+    }, [paramBlockSpec, paramBlockStateRef, paramView?.framePeriodMs]);
+
+    const setParamBlockSeamHalfWidth = useCallback(
+        (item: ParamBlockSeamA11yItem, frames: number) => {
+            const left = paramBlocksWithValues.find((block) => block.id === item.leftId);
+            const right = paramBlocksWithValues.find((block) => block.id === item.rightId);
+            if (left === undefined || right === undefined) return;
+            const fp = Math.max(1, item.framePeriodMs);
+            const maxFrames = Math.max(
+                1,
+                Math.floor(Math.min(item.leftFrames, item.rightFrames) / 2),
+            );
+            const nextFrames = Math.max(0, Math.min(maxFrames, Math.round(frames)));
+            const currentFrames = Math.max(0, Math.round((item.halfWidthSec * 1000) / fp));
+            if (nextFrames === currentFrames) return;
+            const widthSec = (nextFrames * fp) / 1000;
+            if (editParam === "pitch") {
+                void persistPitchTransitionCurve(
+                    left,
+                    right,
+                    widthSec,
+                    nextFrames === 0 ? { restoreOriginal: true } : undefined,
+                );
+            } else {
+                void persistBlockTransition(left, right, widthSec);
+            }
+        },
+        [editParam, paramBlocksWithValues, persistBlockTransition, persistPitchTransitionCurve],
+    );
+
     /*
      * 视觉事务收尾：**唯一**判据是「这次提交产生的权威已经可见」。
      *
@@ -4449,22 +4500,20 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
     const drawParamBlocks = useCallback(
         (spec: PianoRollParamBlockSpec | null) => {
             const hoveredBlockId = hoveredParamBlockIdRef.current;
-            const hoveredTransitionId = hoveredTransitionLeftIdRef.current;
+            const hoveredSeamKey = hoveredSeamKeyRef.current;
             kernelDataRef.current.paramBlocks =
                 spec === null
                     ? spec
                     : {
                           ...spec,
                           curveOwned: paramBlockViewRef.current !== null,
+                          hoveredSeamKey,
                           blocks:
-                              hoveredBlockId === null && hoveredTransitionId === null
+                              hoveredBlockId === null
                                   ? spec.blocks
                                   : spec.blocks.map((block) => ({
                                         ...block,
                                         hovered: block.id === hoveredBlockId,
-                                        transitionHovered:
-                                            hoveredTransitionId !== null &&
-                                            block.id === hoveredTransitionId,
                                     })),
                       };
             /*
@@ -4521,6 +4570,12 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
     useLayoutEffect(() => {
         hostRef.current?.invalidate();
     }, [paramBlockToolActive, paramBlocksLayerVisible]);
+    useEffect(() => {
+        if (paramBlockToolActive && paramBlocksLayerVisible) return;
+        hoveredParamBlockIdRef.current = null;
+        hoveredSeamKeyRef.current = null;
+        hostRef.current?.setHoveredSeamKey?.(null);
+    }, [hostRef, paramBlockToolActive, paramBlocksLayerVisible]);
     useLayoutEffect(() => {
         // 类型/参数切换时，参数窗口要等下一次取数才回来。块高依赖这窗口；
         // 先清掉，避免上一参数的块轮廓停在新标尺上。
@@ -4691,6 +4746,8 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         pitchBridgeScopes,
         paramBlocksLayerVisible,
         paramBlockContextMenu,
+        paramBlockSeamA11yItems,
+        setParamBlockSeamHalfWidth,
         paramBlockMenuContext,
         handleParamBlockMenuAction,
         canRestoreGameParamBlocks,

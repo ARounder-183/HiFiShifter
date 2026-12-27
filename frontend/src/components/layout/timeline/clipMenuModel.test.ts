@@ -11,10 +11,11 @@
 import { expect, test } from "vitest";
 
 import { enUS } from "../../../i18n/en-US";
-import type { ClipInfo } from "../../../features/session/sessionTypes";
+import type { ClipInfo, ClipTakeInfo } from "../../../features/session/sessionTypes";
 import {
     buildClipMenuModel,
     collapseClipMenuEntries,
+    type ClipMenuAvailability,
     type ClipMenuCaps,
     type ClipMenuEntry,
     type ClipMenuInput,
@@ -92,8 +93,25 @@ const REAPER_CAPS: ClipMenuCaps = {
     fadeShape: true,
 };
 
+const APP_AVAILABLE: ClipMenuAvailability = {
+    replaceMidi: true,
+    group: true,
+    ungroup: true,
+    convertToPitchRef: true,
+    updatePitchRef: true,
+    exportMidi: true,
+    addToParamSelection: true,
+    silenceDetection: true,
+    scanFakeStereo: true,
+    toggleLoop: true,
+    channelMode: true,
+    editRate: true,
+    fadeShape: true,
+};
+
 function build(overrides: Partial<ClipMenuInput> = {}): ClipMenuEntry[] {
     const clip = overrides.clip ?? baseClip();
+    const { available, ...rest } = overrides;
     return buildClipMenuModel({
         clip,
         selectedClips: overrides.selectedClips ?? [clip],
@@ -101,24 +119,10 @@ function build(overrides: Partial<ClipMenuInput> = {}): ClipMenuEntry[] {
         canSplitSelected: true,
         pluginMode: false,
         caps: APP_CAPS,
-        available: {
-            replaceMidi: true,
-            group: true,
-            ungroup: true,
-            convertToPitchRef: true,
-            updatePitchRef: true,
-            exportMidi: true,
-            addToParamSelection: true,
-            silenceDetection: true,
-            scanFakeStereo: true,
-            toggleLoop: true,
-            channelMode: true,
-            editRate: true,
-            fadeShape: true,
-        },
+        available: { ...APP_AVAILABLE, ...available },
         shortcuts: {},
         t,
-        ...overrides,
+        ...rest,
     });
 }
 
@@ -309,4 +313,159 @@ test("the pitch bridge entry only exists when the capability says so", () => {
     expect(keysOf(build({ caps: { ...APP_CAPS, pitchBridge: true } }))).toContain(
         "host-pitch-import",
     );
+});
+
+/* ───────────────────────── 音高参考：目标与开关 ───────────────────────── */
+
+type Item = Extract<ClipMenuEntry, { kind: "item" }>;
+
+function midiTake(overrides: Record<string, unknown> = {}): ClipTakeInfo {
+    return {
+        id: "t1",
+        name: "Take A",
+        gain: 1,
+        sourceStartSec: 0,
+        sourceEndSec: 4,
+        playbackRate: 1,
+        reversed: false,
+        channelMode: 0,
+        loopEnabled: false,
+        midiContentKind: "midi_take",
+        midiTakeNoteCount: 2,
+        midiTakeLengthSec: 4,
+        ...overrides,
+    } as ClipTakeInfo;
+}
+
+function midiClip(
+    takeOverrides: Record<string, unknown> = {},
+    clipOverrides: Partial<ClipInfo> = {},
+) {
+    return baseClip({
+        takes: [midiTake(takeOverrides)],
+        activeTakeId: "t1",
+        ...clipOverrides,
+    });
+}
+
+function itemsOf(entries: readonly ClipMenuEntry[]): Item[] {
+    return flatten(entries).filter((entry): entry is Item => entry.kind === "item");
+}
+
+const MIDI_AVAILABLE = { midiTake: true, splitMidi: true, editMidi: true, midiPreview: true };
+
+test("enabled MIDI Take：只有一个 checked 开关（固定标签）+ 设置入口，没有旧 clear", () => {
+    const clip = midiClip({
+        midiPitchSource: {
+            enabled: true,
+            options: { channels: 1 << 2, flatten: "lowest", fillGaps: true },
+        },
+    });
+    const items = itemsOf(build({ clip, available: MIDI_AVAILABLE }));
+    const toggles = items.filter((entry) => entry.key === "midi-as-pitch-ref");
+    expect(toggles).toHaveLength(1);
+    expect(toggles[0]!.checked).toBe(true);
+    expect(toggles[0]!.label).toBe(enUS.midi_pitch_source_enabled);
+    expect(toggles[0]!.disabled).not.toBe(true);
+    expect(items.some((entry) => entry.key === "midi-pitch-source-settings")).toBe(true);
+    expect(items.some((entry) => entry.key === "midi-clear-pitch-ref")).toBe(false);
+});
+
+test("disabled MIDI Take：同一个开关 checked=false，设置入口仍在", () => {
+    const clip = midiClip({ midiPitchSource: { enabled: false, options: DEFAULT_OPTIONS } });
+    const items = itemsOf(build({ clip, available: MIDI_AVAILABLE }));
+    const toggle = items.find((entry) => entry.key === "midi-as-pitch-ref");
+    expect(toggle?.checked).toBe(false);
+    expect(toggle?.label).toBe(enUS.midi_pitch_source_enabled);
+    expect(items.some((entry) => entry.key === "midi-pitch-source-settings")).toBe(true);
+});
+
+const DEFAULT_OPTIONS = { channels: 0xffff, flatten: "highest", fillGaps: false };
+
+test("旧 pitch_reference（无可写状态）只有自己的旧停用路径，绝不与新开关并排", () => {
+    const clip = baseClip({
+        takes: [midiTake({ midiContentKind: "pitch_reference", midiTakeNoteCount: undefined })],
+        activeTakeId: "t1",
+    });
+    const items = itemsOf(build({ clip, available: MIDI_AVAILABLE }));
+    expect(items.some((entry) => entry.key === "midi-clear-pitch-ref")).toBe(true);
+    expect(items.some((entry) => entry.key === "midi-as-pitch-ref")).toBe(false);
+    expect(items.some((entry) => entry.key === "midi-pitch-source-settings")).toBe(false);
+});
+
+test("旧 pitch_reference 有可写 midiPitchSource 时走新开关（无旧 clear）", () => {
+    const clip = midiClip({
+        midiContentKind: "pitch_reference",
+        midiPitchSource: { enabled: true, options: DEFAULT_OPTIONS },
+    });
+    const items = itemsOf(build({ clip, available: MIDI_AVAILABLE }));
+    expect(items.some((entry) => entry.key === "midi-as-pitch-ref")).toBe(true);
+    expect(items.some((entry) => entry.key === "midi-clear-pitch-ref")).toBe(false);
+});
+
+test("active 是音频的混合 Take：不显示只作用于隐藏 MIDI Take 的音高参考项", () => {
+    const audio = baseClip().takes![0]!;
+    const clip = baseClip({
+        takes: [
+            audio,
+            midiTake({ id: "t2", midiPitchSource: { enabled: true, options: DEFAULT_OPTIONS } }),
+        ],
+        activeTakeId: "t1",
+    });
+    const items = itemsOf(build({ clip, available: MIDI_AVAILABLE }));
+    expect(items.some((entry) => entry.key === "midi-as-pitch-ref")).toBe(false);
+    expect(items.some((entry) => entry.key === "midi-pitch-source-settings")).toBe(false);
+});
+
+test("按轨道拆分：没有 midiSourcePath 就没有入口；独立版看 caps.midiAsClip", () => {
+    const noPath = midiClip();
+    expect(
+        itemsOf(build({ clip: noPath, available: MIDI_AVAILABLE })).some(
+            (entry) => entry.key === "split-midi-tracks",
+        ),
+    ).toBe(false);
+    const withPath = midiClip(
+        { midiSourcePath: "C:/midi/vocal.mid" },
+        { midiContentKind: "midi_take", midiTakeNoteCount: 2 },
+    );
+    expect(
+        itemsOf(build({ clip: withPath, available: MIDI_AVAILABLE })).some(
+            (entry) => entry.key === "split-midi-tracks",
+        ),
+    ).toBe(true);
+    // 插件形态：能力位是 midiSplitTracks，而不是 midiAsClip。
+    const pluginItems = itemsOf(
+        build({ clip: withPath, available: MIDI_AVAILABLE, pluginMode: true, caps: REAPER_CAPS }),
+    );
+    expect(pluginItems.some((entry) => entry.key === "split-midi-tracks")).toBe(false);
+    const pluginWithCap = itemsOf(
+        build({
+            clip: withPath,
+            available: MIDI_AVAILABLE,
+            pluginMode: true,
+            caps: { ...REAPER_CAPS, midiSplitTracks: true },
+        }),
+    );
+    expect(pluginWithCap.some((entry) => entry.key === "split-midi-tracks")).toBe(true);
+});
+
+test("attach 候选的 key 带显式 takeId，且没有旧的 pitch-reference-clear", () => {
+    const clip = midiClip();
+    const entries = build({
+        clip,
+        available: { ...MIDI_AVAILABLE, attachPitchReference: true },
+        pitchReferenceCandidates: [
+            { clipId: "src", takeId: "m2", label: "Bass · Harmony", trackName: "Bass" },
+        ],
+    });
+    const submenu = flatten(entries).find(
+        (entry) => entry.kind === "submenu" && entry.key === "pitch-reference",
+    );
+    expect(submenu).toBeTruthy();
+    if (submenu?.kind !== "submenu") return;
+    const keys = submenu.children
+        .filter((entry) => entry.kind === "item")
+        .map((entry) => (entry as Item).key);
+    expect(keys).toContain("pitch-reference-attach:src:m2");
+    expect(keys).not.toContain("pitch-reference-clear");
 });

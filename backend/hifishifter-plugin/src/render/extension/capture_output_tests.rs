@@ -7,6 +7,7 @@
 use super::*;
 use crate::capture::InputBlock;
 use crate::render::extension::timebase::TimebaseKind;
+use hifishifter_capture::tape_index::{ProbeBlock, TapeSamples};
 
 /// 一个"宿主把本插件当普通插入"的 owner：从未绑定、形态未定、窗口也没开过。
 ///
@@ -99,39 +100,80 @@ fn record_at(owner: &Arc<ExtensionOwner>, start: i64, frames: usize) {
     owner.capture().stop().unwrap();
 }
 
-/// **不变量：读位置由片段在工程里的位置决定，不由宿主播放头决定。**
+/// 对齐用例用的非周期素材（与 anchor_probe_tests 同一生成器）。
+struct AnchorTape {
+    origin: i64,
+    left: Vec<f32>,
+}
+
+impl TapeSamples for AnchorTape {
+    fn origin(&self) -> i64 {
+        self.origin
+    }
+    fn left(&self) -> &[f32] {
+        &self.left
+    }
+    fn right(&self) -> &[f32] {
+        &[]
+    }
+    fn covered(&self) -> &[std::ops::Range<i64>] {
+        &[]
+    }
+}
+
+fn anchor_noise(frames: usize, seed: u64) -> Vec<f32> {
+    let mut state = seed | 1;
+    (0..frames)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 40) as f32 / (1_u64 << 24) as f32) - 0.5
+        })
+        .collect()
+}
+
+/// **不变量：宿主读数在片段之外、又没有内容索引候选 ⇒ 没有锚点（直通），不是片段起点。**
 ///
 /// 【现场原形】VEGAS 把捕获片段放在 28.000 s，projectTimeSamples 却停在 18.62 s。
-/// 第三轮把 raw 当起点 ⇒ 整段平移 18.62 s；第四轮把 0 当起点 ⇒ 前 28 s 落在快照
-/// 窗口之外 ⇒ 直通。唯一有证据的答案是**片段自己**。
+/// 旧实现据此退回片段起点 —— 那是猜的：同样形状的现场（预览从片段外起播 /
+/// Render As 从片段外开始）里，这个猜测把预卷读成片段开头、把整段渲染平移。
+/// 现在没有证据就没有锚点；要强制按片段起点换算，得显式选 Clip（现场 A/B 对照）。
 #[test]
-fn project_position_follows_the_clip_not_the_playhead() {
+fn a_playhead_outside_the_clip_is_not_a_guess() {
     const RATE: i64 = 48_000;
     const START: i64 = 28 * RATE;
     let owner = insert_owner();
     record_at(&owner, START, RATE as usize);
-    // 宿主读数（893 720 = 18.62 s）只作消歧线索，绝不参与换算。
+    // 宿主读数（893 720 = 18.62 s）在片段窗口外；这一轮也没有样本可做内容索引候选。
     assert_eq!(
         owner.project_position_for_tape(0, 893_720, 893_720),
-        START,
-        "磁带第 0 帧在工程 28.000 s"
+        super::NO_POSITION,
+        "窗口外 + 没有内容索引候选 ⇒ 没有锚点（直通）"
     );
+    // 现场 A/B 对照：Clip 策略仍然按片段起点换算。
+    let forced = owner
+        .capture()
+        .feed_anchor(
+            893_720,
+            hifishifter_capture::project_map::AnchorPolicy::Clip,
+        )
+        .expect("Clip 仍给片段起点");
+    assert_eq!(forced.project(0), Some(START), "磁带第 0 帧在工程 28.000 s");
     assert_eq!(
-        owner.project_position_for_tape(RATE / 2, 893_720, 893_720),
-        START + RATE / 2,
+        forced.project(RATE / 2),
+        Some(START + RATE / 2),
         "逐帧跟随，步长就是 1:1"
     );
 }
 
-/// **不变量：预览从播放头起播时，读位置就是播放头，而不是片段起点。**
+/// **不变量：预览从播放头起播、没有内容索引候选 ⇒ 没有锚点；显式 Playhead 才回到旧行为。**
 ///
 /// 【现场原形】VEGAS 预览：片段在 15.000 s，播放头在 33.625 s（1 614 000），预卷从
-/// 播放头开始喂 9 040 帧。第五轮把喂入域 0 锚在片段起点 ⇒ 整段预卷读的是
-/// `[15.000 s, 15.188 s]`，而宿主正在播 `[33.625 s, 33.813 s]`。用户听到的就是
-/// "片段起点的处理结果"，直到 kPlaying 升起、喂入流切回传输域才恢复 —— 这就是
-/// "起播 1 s 内内容完全错误"。
+/// 播放头开始喂 9 040 帧。旧规则把 `hint ∈ 窗口` 当播放头；Render As 把同一个数
+/// 留在上一次光标上时，那就是整段偏移的来源。钉住域的 `Auto` 不再接受它。
 #[test]
-fn a_preview_that_starts_mid_item_reads_from_the_playhead() {
+fn a_preview_that_starts_mid_item_has_no_anchor_without_position_evidence() {
     const RATE: i64 = 48_000;
     const START: i64 = 15 * RATE;
     let owner = insert_owner();
@@ -140,20 +182,31 @@ fn a_preview_that_starts_mid_item_reads_from_the_playhead() {
     let playhead = 17 * RATE;
     assert_eq!(
         owner.project_position_for_tape(0, playhead, playhead),
-        playhead,
-        "喂入域第 0 帧就是播放头那一刻"
+        super::NO_POSITION,
+        "没有内容索引候选的钉住域没有位置证据"
     );
     assert_eq!(
         owner.project_position_for_tape(9_040, playhead, playhead),
-        playhead + 9_040,
-        "逐帧跟随，步长 1:1"
+        super::NO_POSITION,
+        "整段预卷都不得用 hint 建锚"
     );
+    // 现场 A/B：强制 Playhead 仍能复现旧行为。
+    let forced = owner
+        .capture()
+        .feed_anchor(
+            playhead,
+            hifishifter_capture::project_map::AnchorPolicy::Playhead,
+        )
+        .expect("强制 Playhead 必须有锚点");
+    assert_eq!(forced.project(0), Some(playhead));
+    assert_eq!(forced.project(9_040), Some(playhead + 9_040));
 }
 
 /// **不变量：锚点越过片段末尾就没有映射（退回直通），不许接着数。**
 ///
 /// 【为什么要紧】接着数会让读位置落到快照窗口之外，而 `layered` 在那里的行为是
 /// "回退宿主原声" —— 读数说 `processed`、听感是原声，这正是最难诊断的一类错位。
+/// 用强制 Playhead 保持对锚点几何的覆盖；Auto 的路径由内容确认的用例覆盖。
 #[test]
 fn an_anchor_never_runs_past_the_item_end() {
     const RATE: i64 = 48_000;
@@ -161,18 +214,18 @@ fn an_anchor_never_runs_past_the_item_end() {
     let owner = insert_owner();
     record_at(&owner, START, RATE as usize);
     let playhead = START + RATE / 2;
-    assert_eq!(
-        owner.project_position_for_tape(RATE / 2 - 1, playhead, playhead),
-        playhead + RATE / 2 - 1
-    );
-    assert_eq!(
-        owner.project_position_for_tape(RATE / 2, playhead, playhead),
-        super::NO_POSITION,
-        "片段末尾之后没有映射"
-    );
+    let anchor = owner
+        .capture()
+        .feed_anchor(
+            playhead,
+            hifishifter_capture::project_map::AnchorPolicy::Playhead,
+        )
+        .expect("强制 Playhead 必须有锚点");
+    assert_eq!(anchor.project(RATE / 2 - 1), Some(playhead + RATE / 2 - 1));
+    assert_eq!(anchor.project(RATE / 2), None, "片段末尾之后没有映射");
 }
 
-/// **不变量：锚点对整条喂入流恒定，中途的宿主读数不参与。**
+/// **不变量：内容确认后的锚点对整条喂入流恒定，中途的宿主读数不参与。**
 ///
 /// 【为什么必须恒定】钉住流里宿主已经把位置钉住，后面的块报的是同一个数；若每块都按
 /// 它重算，锚点会随读数抖动而抖动——那正是"每一块都跳一下"的来源。
@@ -180,14 +233,54 @@ fn an_anchor_never_runs_past_the_item_end() {
 fn the_anchor_is_chosen_once_per_feed() {
     const RATE: i64 = 48_000;
     const START: i64 = 15 * RATE;
+    const BLOCK: usize = 960;
     let owner = insert_owner();
     record_at(&owner, START, 4 * RATE as usize);
+    let left = anchor_noise(4 * RATE as usize, 23);
+    owner.capture().publish_tape_probe(Arc::new(AnchorTape {
+        origin: START,
+        left: left.clone(),
+    }));
     let playhead = 17 * RATE;
-    let first = owner.project_position_for_tape(0, playhead, playhead);
-    // 同一块之后宿主报了一个完全不同的位置：首块读数才是这条流的锚点。
-    let later = owner.project_position_for_tape(0, playhead, START);
-    assert_eq!(first, playhead);
-    assert_eq!(later, first, "同一条流中途改读数不许挪动锚点");
+    let first = ProbeBlock {
+        left: &left[0..BLOCK],
+        right: &[],
+        frames_before: 0,
+    };
+    assert_eq!(
+        owner.project_position_for_stream_probed(
+            ProcessStream::Realtime,
+            0,
+            playhead,
+            playhead,
+            Some(first),
+        ),
+        START,
+        "段起点边界证明在首块直接定稿"
+    );
+    let second = ProbeBlock {
+        left: &left[BLOCK..2 * BLOCK],
+        right: &[],
+        frames_before: BLOCK as i64,
+    };
+    assert_eq!(
+        owner.project_position_for_stream_probed(
+            ProcessStream::Realtime,
+            BLOCK as i64,
+            playhead,
+            playhead,
+            Some(second),
+        ),
+        START + BLOCK as i64,
+        "确认后按同一锚点逐帧推进"
+    );
+    // 同一条流的首块 raw 不变；后面的块即使把 hint 改成别的数，也读已定稿的锚。
+    assert_eq!(
+        owner
+            .project_position_for_stream_probed(ProcessStream::Realtime, 0, playhead, START, None,),
+        START,
+        "同一条流中途改读数不许挪动锚点"
+    );
 }
 
 /// **不变量：没有映射时读位置是「未知」，不是 0。**

@@ -7,12 +7,8 @@
 import { secToViewportPx, type TimelineAxis } from "../../../renderKernel/timelineAxis";
 import { snapToDevicePx, wholeDevicePxLength } from "../../../../../utils/devicePixelLine";
 import type { Rgba } from "../../../renderKernel/instanceTypes";
-import {
-    PARAM_BLOCK_TRANSITION_HANDLE_LINE_LENGTH_PX,
-    PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_X_PX,
-    paramBlockTransitionHandleY,
-} from "../../paramBlocks";
 import type { GridInstance } from "./gridInstances";
+import type { ParamBlockSeamGeometry } from "../../paramBlockSeam";
 
 /** 块标签请求（与参数编辑器字形层的 `TextRequest` 同形；此处避免运行时依赖）。 */
 export interface ParamBlockLabel {
@@ -37,17 +33,9 @@ export interface ParamBlockRectInput {
     readonly contiguousStart?: boolean;
     readonly contiguousEnd?: boolean;
     readonly selected: boolean;
-    /** 当前被指针悬停 / 正在拖动的块；只影响手柄显示强度。 */
+    /** 当前被指针悬停的块。 */
     readonly hovered?: boolean;
-    /** 悬停在同一相接边界上；只强化该处手柄，不改变可见性规则。 */
-    readonly transitionHovered?: boolean;
     readonly grouped: boolean;
-    readonly transitionHandle?: {
-        readonly sec: number;
-        readonly leftId: string;
-        readonly rightId: string;
-        readonly widthSec: number;
-    } | null;
     /** 块内平均参数文字；缺省不画。 */
     readonly label?: string;
     /** The visible interval starts/ends inside its source span. */
@@ -78,9 +66,9 @@ export interface ParamBlockInstanceArgs {
     readonly topHighlightRgba?: Rgba;
     /** 块间圆滑手柄色；缺省用 selectedRgba。 */
     readonly handleRgba?: Rgba;
-    /** 手柄的柔光底 / 握持线色；缺省由 handleRgba 派生。 */
-    readonly handleGlowRgba?: Rgba;
-    readonly handleGripRgba?: Rgba;
+    /** 当前接缝布局；用于 hover 时给两侧块加顶部亮边。 */
+    readonly seamLayouts?: readonly ParamBlockSeamGeometry[];
+    readonly hoveredSeamKey?: string | null;
     /** 顶部高光厚度（CSS px）；0 = 不画。 */
     readonly topHighlightPx?: number;
     /** 块的圆角半径（CSS px）。 */
@@ -89,12 +77,6 @@ export interface ParamBlockInstanceArgs {
     readonly borderWidthPx?: number;
     /** 边框物理像素数；缺省 1。与网格 hairline 同口径。 */
     readonly borderPhysicalPx?: number;
-    /** 块间过渡曲线颜色；缺省不画。 */
-    readonly transitionRgba?: Rgba;
-    /** 过渡曲线的端点圆点颜色；缺省复用 `transitionRgba`。 */
-    readonly transitionPointRgba?: Rgba;
-    /** 端点圆点半径（CSS px）；缺省 2.5。 */
-    readonly transitionPointRadiusPx?: number;
 }
 
 const DEFAULT_BORDER_PHYSICAL_PX = 1;
@@ -113,22 +95,9 @@ export interface ParamBlockScene {
     readonly fills: readonly ParamBlockFillInstance[];
     /** 顶部 1px 高光；排在填充之后、描边之前，做出音符的受光边。 */
     readonly highlights: readonly ParamBlockFillInstance[];
-    /** 相接块圆滑手柄；画在块和曲线之上，方便抓住。 */
+    /** Seam handle / rail / cap box instances (drawn after blocks). */
     readonly handles: readonly ParamBlockFillInstance[];
-    /** 块间过渡曲线：贝塞尔采样后的折线（视口坐标）。 */
-    readonly transitions: readonly (readonly ParamBlockPoint[])[];
 }
-
-export interface ParamBlockPoint {
-    readonly x: number;
-    readonly y: number;
-}
-
-/** 圆滑手柄：块右边界外侧上方的圆点 + 横线，左右拖动控制过渡宽度。 */
-const HANDLE_DIAMETER_PX = 7;
-const HANDLE_GLOW_DIAMETER_PX = 11;
-/** 过渡贝塞尔曲线的采样数；曲线很短时也足够平滑。 */
-const TRANSITION_CURVE_STEPS = 24;
 
 /**
  * 块填充实例：`FlatInstance` 的布局没有圆角，为了让块像音符，这里扩一个可选
@@ -241,12 +210,10 @@ export function buildParamBlockScene(args: ParamBlockInstanceArgs): ParamBlockSc
     const fills: ParamBlockFillInstance[] = [];
     const highlights: ParamBlockFillInstance[] = [];
     const handles: ParamBlockFillInstance[] = [];
-    const transitions: ParamBlockPoint[][] = [];
-    /*
-     * 过渡曲线需要一次算出左右块的代表高度。先按 id 建索引，避免在每个块
-     * 的循环里对全部块 `find`，长工程下会退化成平方复杂度。
-     */
-    const blockById = new Map(blocks.map((block) => [block.id, block]));
+    const hoveredSeam =
+        args.seamLayouts?.find((layout) => layout.seam.key === args.hoveredSeamKey) ?? null;
+    const hoveredSeamBlockIds =
+        hoveredSeam === null ? null : new Set([hoveredSeam.seam.leftId, hoveredSeam.seam.rightId]);
     for (const block of blocks) {
         const startSec = Math.min(block.startSec, block.endSec);
         const endSec = Math.max(block.startSec, block.endSec);
@@ -376,6 +343,16 @@ export function buildParamBlockScene(args: ParamBlockInstanceArgs): ParamBlockSc
                     radius: 0,
                 });
             }
+            if (hoveredSeamBlockIds?.has(block.id)) {
+                highlights.push({
+                    x: left,
+                    y: top,
+                    w: fillWidth,
+                    h: wholeDevicePxLength(1, dpr),
+                    rgba: args.handleRgba ?? args.selectedRgba,
+                    radius: 0,
+                });
+            }
         }
         if (!clipBottom) {
             items.push({
@@ -417,140 +394,86 @@ export function buildParamBlockScene(args: ParamBlockInstanceArgs): ParamBlockSc
                         : args.labelRgba,
             });
         }
-        if (block.transitionHandle !== undefined && block.transitionHandle !== null) {
-            const handleSecX = secToViewportPx(axis, block.transitionHandle.sec);
-            const rightBlock = blockById.get(block.transitionHandle.rightId);
-            /*
-             * 手柄不是“每个相接边界”的装饰：它只属于当前正在编辑的块。
-             * 块层收到完整的相接关系，但只有块自身被选中（或正在悬停该
-             * 边界）才画，避免选中一个块后整排边界都冒出控件。
-             */
-            const visible = block.selected || block.transitionHovered === true;
-            /*
-             * 手柄圆点中心与右边界对齐，只向上抬到块外。以前向右偏移 18px，
-             * 既容易被下一个块遮住，也会和块边缘缩放热区抢指针。
-             */
-            const handleX = handleSecX + PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_X_PX;
-            const handleY = paramBlockTransitionHandleY(top, rightBlock?.topPx);
-            if (
-                visible &&
-                handleX >= -HANDLE_GLOW_DIAMETER_PX &&
-                handleX <= axis.viewportWidthPx + HANDLE_GLOW_DIAMETER_PX
-            ) {
-                const handleRgba = args.handleRgba ?? args.selectedRgba;
-                const active = block.selected || block.transitionHovered === true;
-                // 横线：从圆点向左伸出，读起来像“水平拖动的滑块”。
-                const lineGripRgba = args.handleGripRgba ?? [
-                    handleRgba[0],
-                    handleRgba[1],
-                    handleRgba[2],
-                    0.72,
-                ];
-                handles.push({
-                    x: handleX - PARAM_BLOCK_TRANSITION_HANDLE_LINE_LENGTH_PX,
-                    y: handleY - 0.5,
-                    w: PARAM_BLOCK_TRANSITION_HANDLE_LINE_LENGTH_PX,
-                    h: 1,
-                    rgba: lineGripRgba,
-                    radius: 0.5,
-                });
-                // 柔光底：略大于圆点，让它在任何块底色上都可辨认。
-                handles.push({
-                    x: handleX - HANDLE_GLOW_DIAMETER_PX / 2,
-                    y: handleY - HANDLE_GLOW_DIAMETER_PX / 2,
-                    w: HANDLE_GLOW_DIAMETER_PX,
-                    h: HANDLE_GLOW_DIAMETER_PX,
-                    rgba: args.handleGlowRgba ?? [
-                        handleRgba[0],
-                        handleRgba[1],
-                        handleRgba[2],
-                        active ? 0.22 : 0.12,
-                    ],
-                    radius: HANDLE_GLOW_DIAMETER_PX / 2,
-                });
-                // 圆点：真正表达“这里是过渡边界”。
-                handles.push({
-                    x: handleX - HANDLE_DIAMETER_PX / 2,
-                    y: handleY - HANDLE_DIAMETER_PX / 2,
-                    w: HANDLE_DIAMETER_PX,
-                    h: HANDLE_DIAMETER_PX,
-                    rgba: handleRgba,
-                    radius: HANDLE_DIAMETER_PX / 2,
-                });
-            }
-            /*
-             * widthSec = 0 是“硬切换”，仍画一小段很短的曲线作为可视提示，
-             * 与 OpenUtau 的音高轨迹一致；真正增大平滑宽度时再向右展开。
-             */
-            const roomPx = Math.max(
-                0,
-                Math.min(
-                    ((block.endSec - block.startSec) * axis.pxPerSec) / 2,
-                    rightBlock
-                        ? ((rightBlock.endSec - rightBlock.startSec) * axis.pxPerSec) / 2
-                        : Infinity,
-                ),
-            );
-            const transitionWidthPx = Math.min(
-                roomPx,
-                Math.max(Math.min(8, roomPx), block.transitionHandle.widthSec * axis.pxPerSec),
-            );
-            if (transitionWidthPx < 0.5) continue;
-            /*
-             * 贝塞尔只作用在相接点**右侧**：左侧块自己的音高线保持不变。
-             * 起点圆点就是相接点，曲线向右展开；右侧块在原曲线基础上被拉向
-             * 目标值，而不是被一条独立线覆盖。
-             */
-            const leftY = top + h / 2;
-            const rightY =
-                rightBlock === undefined
-                    ? leftY
-                    : rightBlock.topPx + Math.max(1, rightBlock.heightPx) / 2;
-            if (
-                handleSecX < -transitionWidthPx ||
-                handleSecX > axis.viewportWidthPx + transitionWidthPx
-            ) {
-                continue;
-            }
-            const startX = handleSecX - transitionWidthPx;
-            const endX = handleSecX + transitionWidthPx;
-            if (args.transitionRgba !== undefined && endX >= 0 && startX <= axis.viewportWidthPx) {
-                const curve: ParamBlockPoint[] = [];
-                for (let index = 0; index <= TRANSITION_CURVE_STEPS; index += 1) {
-                    const t = index / TRANSITION_CURVE_STEPS;
-                    const oneMinusT = 1 - t;
-                    // 三次贝塞尔，控制点沿水平方向；高度由两端代表值决定。
-                    const cp1X = startX + (endX - startX) / 3;
-                    const cp2X = startX + ((endX - startX) * 2) / 3;
-                    const x =
-                        oneMinusT * oneMinusT * oneMinusT * startX +
-                        3 * oneMinusT * oneMinusT * t * cp1X +
-                        3 * oneMinusT * t * t * cp2X +
-                        t * t * t * endX;
-                    const y =
-                        oneMinusT * oneMinusT * oneMinusT * leftY +
-                        3 * oneMinusT * oneMinusT * t * ((leftY + rightY) / 2) +
-                        3 * oneMinusT * t * t * ((leftY + rightY) / 2) +
-                        t * t * t * rightY;
-                    curve.push({ x, y });
-                }
-                transitions.push(curve);
-                /*
-                 * 即使块被视口纵向裁掉，相接点圆点仍应可见；这里单独画
-                 * 起点圆点，不依赖 `handles` 的手柄选中态。
-                 */
-                const pointRgba = args.transitionPointRgba ?? args.transitionRgba;
-                const pointRadius = Math.max(0.5, args.transitionPointRadiusPx ?? 2.5);
-                handles.push({
-                    x: startX - pointRadius,
-                    y: leftY - pointRadius,
-                    w: pointRadius * 2,
-                    h: pointRadius * 2,
-                    rgba: pointRgba,
-                    radius: pointRadius,
-                });
+    }
+    return { items, labels, fills, highlights, handles };
+}
+
+export interface ParamBlockSeamSceneArgs {
+    readonly geometries: readonly ParamBlockSeamGeometry[];
+    readonly hoveredSeamKey: string | null;
+    readonly selectedBlockIds: ReadonlySet<string>;
+    readonly viewportWidthPx: number;
+    readonly viewportHeightPx: number;
+    readonly handleRgba: Rgba;
+    readonly railRgba: Rgba;
+    readonly surfaceRgba: Rgba;
+}
+
+export interface ParamBlockSeamScene {
+    readonly handles: readonly ParamBlockFillInstance[];
+}
+
+function fadeRgba(rgba: Rgba, factor: number): Rgba {
+    return [rgba[0], rgba[1], rgba[2], rgba[3] * factor];
+}
+
+/**
+ * Seam visuals: a 16x16 handle (24x24 hit box is geometry only), a symmetric
+ * 2px rail with 6x14 end caps, an 8x8 centre node, and a 1px seam line.
+ * The rail body is visual only; hit testing lives in paramBlockSeam.ts.
+ */
+export function buildParamBlockSeamScene(args: ParamBlockSeamSceneArgs): ParamBlockSeamScene {
+    const handles: ParamBlockFillInstance[] = [];
+    const { viewportWidthPx, viewportHeightPx, handleRgba, railRgba, surfaceRgba } = args;
+    const add = (x: number, y: number, w: number, h: number, rgba: Rgba, radius: number) => {
+        if (w <= 0 || h <= 0) return;
+        handles.push({ x, y, w, h, rgba, radius });
+    };
+    for (const geometry of args.geometries) {
+        const selected =
+            args.selectedBlockIds.has(geometry.seam.leftId) ||
+            args.selectedBlockIds.has(geometry.seam.rightId);
+        const hovered = args.hoveredSeamKey === geometry.seam.key;
+        const hasWidth = geometry.seam.halfWidthSec > 0;
+        if (!hovered && !selected && !hasWidth) continue;
+        if (geometry.bottomY <= 0 || geometry.topY >= viewportHeightPx) continue;
+
+        // Seam line: only while the seam is active, has width, or a side is selected.
+        add(
+            geometry.boundaryPX - 0.5,
+            geometry.topY,
+            1,
+            Math.max(0, geometry.bottomY - geometry.topY),
+            fadeRgba(handleRgba, 0.28),
+            0,
+        );
+
+        if (hasWidth && geometry.rail !== null) {
+            const rail = geometry.rail;
+            const alpha = hovered ? 1 : 0.55;
+            const railRgbaFaded = fadeRgba(railRgba, alpha);
+            const clippedStart = Math.max(0, rail.startX);
+            const clippedEnd = Math.min(viewportWidthPx, rail.endX);
+            add(clippedStart, rail.y - 1, clippedEnd - clippedStart, 2, railRgbaFaded, 1);
+            add(geometry.boundaryPX - 4, rail.y - 4, 8, 8, hovered ? handleRgba : railRgbaFaded, 4);
+            for (const cap of [rail.capLeft, rail.capRight]) {
+                if (cap.x + cap.w < 0 || cap.x > viewportWidthPx) continue;
+                add(cap.x, cap.y, cap.w, cap.h, railRgbaFaded, 2);
             }
         }
+
+        // 16x16 visual handle: 1.5px accent outline + surface fill + two opposed
+        // arrows drawn as geometry (no emoji, no glow).
+        const cx = geometry.anchorPX.x;
+        const cy = geometry.anchorPX.y;
+        if (cx >= -8 && cx <= viewportWidthPx + 8 && cy >= -8 && cy <= viewportHeightPx + 8) {
+            add(cx - 8, cy - 8, 16, 16, handleRgba, 4);
+            add(cx - 6.5, cy - 6.5, 13, 13, surfaceRgba, 2.75);
+            add(cx - 5.25, cy - 0.75, 4.25, 1.5, handleRgba, 0.75);
+            add(cx + 1, cy - 0.75, 4.25, 1.5, handleRgba, 0.75);
+            add(cx - 5.25, cy - 2.75, 1.5, 5.5, handleRgba, 0.75);
+            add(cx + 3.75, cy - 2.75, 1.5, 5.5, handleRgba, 0.75);
+        }
     }
-    return { items, labels, fills, highlights, handles, transitions };
+    return { handles };
 }

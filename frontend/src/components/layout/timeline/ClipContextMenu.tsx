@@ -54,9 +54,11 @@ import {
 } from "../../../utils/channelMode";
 import { webApi } from "../../../services/webviewApi";
 import { paramsApi } from "../../../services/api/params";
-import { clipHasMidiTake, resolveActiveMidiTake } from "../../../utils/takeContentKind";
+import { clipHasMidiTake, isMidiTake, resolveActiveMidiTake } from "../../../utils/takeContentKind";
 import { formatSecondsCursor } from "./timeFormat";
 import { fetchTimeline } from "../../../features/session/thunks/transportThunks";
+import { notifyPanel } from "../../../utils/appNoticeBus";
+import { resolveMidiClipPitchSourceTarget } from "../../../features/midiEditor/pitchSourceTarget";
 import {
     buildClipMenuModel,
     isMidiContentClip,
@@ -76,10 +78,12 @@ const MenuItem: React.FC<{
     shortcut?: string;
     disabled?: boolean;
     danger?: boolean;
+    checked?: boolean;
     onClick: () => void;
-}> = ({ label, shortcut, disabled, danger, onClick }) => (
+}> = ({ label, shortcut, disabled, danger, checked, onClick }) => (
     <button
-        role="menuitem"
+        role={checked === undefined ? "menuitem" : "menuitemcheckbox"}
+        aria-checked={checked === undefined ? undefined : checked ? "true" : "false"}
         // 与 `AppContextMenuItem` 同一条纪律：禁用项仍要能被指到（悬停带），
         // 只是点不动。原生 `disabled` 会连 mouseenter 一起吞掉。
         aria-disabled={disabled || undefined}
@@ -101,7 +105,14 @@ const MenuItem: React.FC<{
         <span className="flex min-w-0 flex-col items-start">
             <span className="hs-menu__label-text">{label}</span>
         </span>
-        <span className="hs-menu__trail">{shortcut ? <span>{shortcut}</span> : null}</span>
+        <span className="hs-menu__trail">
+            {checked ? (
+                <span className="hs-menu__check" aria-hidden>
+                    ✓
+                </span>
+            ) : null}
+            {shortcut ? <span>{shortcut}</span> : null}
+        </span>
     </button>
 );
 
@@ -285,6 +296,16 @@ export const ClipContextMenu: React.FC<{
     onCopyMidi?: (clipId: string, takeId: string | null) => void;
     /** 在宿主自己的 MIDI 编辑器里打开该 item（插件模式）。 */
     onOpenHostMidiEditor?: (clipId: string) => void;
+    /** 翻转当前 active Take 的音高参考开关（只翻 enabled；options 原样保留）。 */
+    onToggleMidiPitchReference?: (clipId: string, takeId: string | null, enabled: boolean) => void;
+    /** 打开「音高参考设置...」窗口（来源关闭时也可进入）。 */
+    onOpenMidiPitchReferenceSettings?: (clipId: string, takeId: string | null) => void;
+    /** 选中一个「取自 MIDI 片段」候选：先打开设置窗口，确认时才提交。 */
+    onAttachMidiPitchReference?: (
+        clipId: string,
+        sourceClipId: string,
+        sourceTakeId: string | null,
+    ) => void;
     onQuickExport: (ids: string[]) => void;
     onSplit: (clipIds: string[]) => void;
     /** 在指定时间点分割（落点 = 右键 / 长按位置）。 */
@@ -340,6 +361,9 @@ export const ClipContextMenu: React.FC<{
     onEditMidi,
     onCopyMidi,
     onOpenHostMidiEditor,
+    onToggleMidiPitchReference,
+    onOpenMidiPitchReferenceSettings,
+    onAttachMidiPitchReference,
     onQuickExport,
     onSplit,
     onSplitHere,
@@ -398,12 +422,25 @@ export const ClipContextMenu: React.FC<{
             .filter((candidate) => candidate.id !== clip.id)
             .filter((candidate) => clipHasMidiTake(candidate))
             .filter((candidate) => (groupId == null ? true : candidate.groupId === groupId))
-            .map((candidate) => ({
-                clipId: candidate.id,
-                // 名字 + 起点：两条同名片段（复制出来的）只能靠起点区分。
-                label: `${candidate.name || candidate.id}  ${formatSecondsCursor(candidate.startSec)}`,
-                trackName: trackNameById.get(candidate.trackId) ?? candidate.trackId,
-            }));
+            .map((candidate) => {
+                const takes = candidate.takes ?? [];
+                const active =
+                    takes.find((take) => take.id === candidate.activeTakeId) ?? takes[0] ?? null;
+                const midiTakes = takes.filter(isMidiTake);
+                // active 是 MIDI 就优先它；否则**明确**取第一条 MIDI Take（不再赌 active）。
+                const chosen = active && isMidiTake(active) ? active : (midiTakes[0] ?? null);
+                const takeName = chosen?.name?.trim() || chosen?.id || "";
+                return {
+                    clipId: candidate.id,
+                    takeId: chosen?.id ?? null,
+                    // 名字 + 起点：两条同名片段（复制出来的）只能靠起点区分。
+                    // 多条 Take 的片段还要把 Take 名写进标签 —— 候选不再隐含 active。
+                    label:
+                        `${candidate.name || candidate.id}  ${formatSecondsCursor(candidate.startSec)}` +
+                        (takes.length > 1 && takeName ? ` · ${takeName}` : ""),
+                    trackName: trackNameById.get(candidate.trackId) ?? candidate.trackId,
+                };
+            });
     }, [allClips, trackNames, clip.groupId, clip.id]);
     const audioOnlyIds = selectedClips
         .filter((c) => !isPitchClip(c) && !isMidiTakeClip(c))
@@ -625,30 +662,35 @@ export const ClipContextMenu: React.FC<{
                     resolveActiveMidiTake(clip)?.id ?? null,
                     clip.midiPreviewEnabled === false,
                 )
-                .then(() => void dispatch(fetchTimeline()));
+                .then((result) => {
+                    if (result && result.ok === false) {
+                        const code = String(result.error ?? "");
+                        notifyPanel(t("midi_preview_failed"), {
+                            tone: "danger",
+                            holdMs: 0,
+                            detail: code,
+                        });
+                        return;
+                    }
+                    void dispatch(fetchTimeline());
+                });
         },
         "midi-as-pitch-ref": () => {
-            void paramsApi
-                // 只打开开关：已选好的规则（通道 / 压平）必须原样保留。
-                .setMidiPitchSource(clip.id, resolveActiveMidiTake(clip)?.id ?? null, {
-                    enabled: true,
-                })
-                .then(() => void dispatch(fetchTimeline()));
+            const target = resolveMidiClipPitchSourceTarget(clip);
+            if (!target || target.legacyOnly) return;
+            // 固定标签的 checked 开关：点击翻转 enabled，规则原样保留。
+            onToggleMidiPitchReference?.(clip.id, target.takeId, !target.enabled);
         },
-        "pitch-reference-clear": () => {
-            // 只翻开关：规则与音符原样保留，重开时用户拿到的是同一份参考。
-            void paramsApi
-                .setMidiPitchSource(clip.id, resolveActiveMidiTake(clip)?.id ?? null, {
-                    enabled: false,
-                })
-                .then(() => void dispatch(fetchTimeline()));
+        "midi-pitch-source-settings": () => {
+            const target = resolveMidiClipPitchSourceTarget(clip);
+            if (!target || target.legacyOnly) return;
+            onOpenMidiPitchReferenceSettings?.(clip.id, target.takeId);
         },
         "midi-clear-pitch-ref": () => {
-            void paramsApi
-                .setMidiPitchSource(clip.id, resolveActiveMidiTake(clip)?.id ?? null, {
-                    enabled: false,
-                })
-                .then(() => void dispatch(fetchTimeline()));
+            // 旧 `pitch_reference` 只有镜像时的停用路径（新开关不并排出现）。
+            const target = resolveMidiClipPitchSourceTarget(clip);
+            if (!target || !target.legacyOnly) return;
+            onToggleMidiPitchReference?.(clip.id, target.takeId, false);
         },
         "quick-export": () => onQuickExport(anyPitch ? audioOnlyIds : ids),
         "export-midi": () => onExportMidi?.(ids),
@@ -661,15 +703,18 @@ export const ClipContextMenu: React.FC<{
     // 声道模式是一族同形项：按前缀解析出模式号，避免在模型里塞 5 个闭包。
     const runAction = (key: string) => {
         if (key.startsWith("pitch-reference-attach:")) {
-            const sourceClipId = key.slice("pitch-reference-attach:".length);
+            const candidate = pitchReferenceCandidates.find(
+                (entry) =>
+                    "pitch-reference-attach:" + entry.clipId + ":" + (entry.takeId ?? "") === key,
+            );
             /*
-             * 【为什么 take 传 null】内核签名里的 take 是**源**片段的 take；空 = 源片段
-             * 的 active take。目标片段的 take 由内核自己取 active —— 用户刚右键的那条
-             * 片段，它的 active take 就是屏幕上那一条，没有第二个答案。
+             * 选中候选**不立即 attach**：先打开「音高参考」设置窗口选通道，确认时
+             * 一次提交 `sourceTakeId + options`。候选明确带着源 Take id，不再赌
+             * 源片段的 active take。
              */
-            void paramsApi
-                .attachMidiPitchSource(clip.id, sourceClipId, null)
-                .then(() => void dispatch(fetchTimeline()));
+            if (candidate) {
+                onAttachMidiPitchReference?.(clip.id, candidate.clipId, candidate.takeId);
+            }
             close();
             return;
         }
@@ -819,6 +864,7 @@ export const ClipContextMenu: React.FC<{
                         shortcut={entry.shortcut}
                         disabled={entry.disabled}
                         danger={entry.danger}
+                        checked={entry.checked}
                         onClick={() => runAction(entry.key)}
                     />
                 );

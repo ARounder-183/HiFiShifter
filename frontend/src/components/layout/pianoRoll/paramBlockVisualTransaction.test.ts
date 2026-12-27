@@ -25,6 +25,7 @@ function spec(): PianoRollParamBlockSpec {
         valueMin: 0,
         valueMax: 127,
         blocks: [],
+        seams: [],
         borderRgba: [0, 0, 0, 1],
         selectedRgba: [1, 1, 1, 1],
         groupedRgba: [1, 0, 0, 1],

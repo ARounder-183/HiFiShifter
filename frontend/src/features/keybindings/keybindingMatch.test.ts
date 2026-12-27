@@ -7,7 +7,7 @@ import {
     physicalKeyFromEvent,
 } from "./keybindingMatch";
 import { DEFAULT_KEYBINDINGS } from "./defaultKeybindings";
-import type { Keybinding } from "./types";
+import type { ActionId, Keybinding } from "./types";
 
 /*
  * 这个文件钉的是“非 macOS 的 Ctrl 绑定”语义；若跟随宿主平台，
@@ -39,15 +39,12 @@ function keyEvent(
 }
 
 describe("keybindingMatch — 物理键位匹配（Shift 上档字符归位）", () => {
-    it("~ 默认切换参数块选择，并命中 Shift+Backquote", () => {
-        expect(DEFAULT_KEYBINDINGS["mode.toggleBlockSelection"]).toEqual([
-            { key: "`" },
-            { key: "`", shift: true },
-        ]);
+    it("Alt+3 默认切换参数块选择", () => {
+        expect(DEFAULT_KEYBINDINGS["mode.toggleBlockSelection"]).toEqual([{ key: "3", alt: true }]);
         expect(
-            matchesKeybinding(keyEvent("~", { code: "Backquote", shift: true }), {
-                key: "~",
-                shift: true,
+            matchesKeybinding(keyEvent("3", { code: "Digit3", alt: true }), {
+                key: "3",
+                alt: true,
             }),
         ).toBe(true);
     });
@@ -110,19 +107,29 @@ describe("keybindingMatch — 物理键位匹配（Shift 上档字符归位）",
     });
 });
 
-for (const key of ["Process", "Unidentified", "`", "~"]) {
-    for (const shift of [false, true]) {
-        it(`physical Backquote works with ${key}, shift=${shift}`, () => {
-            const event = keyEvent(key, { code: "Backquote", shift });
+const MODE_ALT_ACTIONS: Array<[ActionId, string, string]> = [
+    ["mode.toggle", "1", "Digit1"],
+    ["mode.selectTool", "2", "Digit2"],
+    ["mode.toggleBlockSelection", "3", "Digit3"],
+    ["mode.drawTool", "4", "Digit4"],
+    ["mode.lineTool", "5", "Digit5"],
+    ["mode.vibratoTool", "6", "Digit6"],
+];
+
+for (const [action, key, code] of MODE_ALT_ACTIONS) {
+    it(`${action} 默认 Alt+${key}（物理 ${code}）`, () => {
+        expect(DEFAULT_KEYBINDINGS[action]).toEqual([{ key, alt: true }]);
+    });
+    for (const eventKey of [key, "#", "£", "Process", "Unidentified"]) {
+        it(`${code} ${eventKey} under Option/Alt matches ${action}`, () => {
+            const event = keyEvent(eventKey, { code, alt: true });
             expect(
-                DEFAULT_KEYBINDINGS["mode.toggleBlockSelection"].some((binding) =>
-                    matchesKeybinding(event, binding),
-                ),
+                DEFAULT_KEYBINDINGS[action].some((binding) => matchesKeybinding(event, binding)),
             ).toBe(true);
             expect(
-                matchesKeybinding(keyEvent(key, { code: "Backquote", shift, ctrl: true }), {
-                    key: "`",
-                    shift,
+                matchesKeybinding(keyEvent(eventKey, { code, alt: true, ctrl: true }), {
+                    key,
+                    alt: true,
                 }),
             ).toBe(false);
         });

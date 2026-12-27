@@ -47,6 +47,7 @@ import { planQuantizePreview } from "../../../features/midiEditor/quantizePrevie
 import { fetchTimeline } from "../../../features/session/sessionSlice";
 import { paramsApi } from "../../../services/api/params";
 import type { MidiBakeRequestPayload } from "../../../features/midiEditor/pitchSourceBake";
+import { pitchSourceSignature } from "../../../features/midiEditor/pitchSource";
 import {
     claimMidiEscape,
     readActiveMidiEditorRoot,
@@ -313,7 +314,7 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         caps,
         showGhosts,
         showMidiLayer: timelineSnap.showMidiNotesInParamEditor,
-        pitchSource: snapshot?.pitchSource != null,
+        pitchSource: snapshot?.pitchSource.enabled === true,
         // 菜单勾选态只认"启用的规则"：关闭时规则仍在，但菜单要显示未勾选。
         pitchSourceOptions: snapshot?.pitchSource.enabled ? snapshot.pitchSource.options : null,
         // 循环（I307）：**片段自己的** `loopEnabled`，编辑器不持有第二份状态。
@@ -389,7 +390,7 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         context: {
             sourceName: clip?.name ?? "",
             derivedNotes: snapshot?.pitchSourceNotes.length ?? 0,
-            isPitchSource: snapshot?.pitchSource != null,
+            isPitchSource: snapshot?.pitchSource.enabled === true,
         },
         clipId: itemTarget.kind === "take" ? itemTarget.clipId : null,
         takeId: snapshot?.takeId ?? (takeId || null),
@@ -596,6 +597,32 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         () => snapshotRef.current?.contentHash ?? null,
         [snapshotRef],
     );
+    /**
+     * 屏幕这一份的派生状态签名（开关 + 规则 + 出处）。
+     *
+     * 快照的出处只有 id；显示名在 Clip 投影里。id 对上时把 store 的显示名补进来，
+     * 于是「改了通道掩码」「关闭参考」「换了一条取自」都会与 store 的签名不同。
+     */
+    const readSnapshotPitchSourceSignatureForRefresh = React.useCallback(() => {
+        const snapshot = snapshotRef.current;
+        if (!snapshot) return null;
+        const reference = snapshot.pitchReference ?? null;
+        const storeReference =
+            clip?.takes?.find((take) => take.id === snapshot.takeId)?.midiPitchReference ?? null;
+        const referenceWithName =
+            reference == null
+                ? null
+                : {
+                      ...reference,
+                      sourceName:
+                          storeReference != null &&
+                          storeReference.clipId === reference.clipId &&
+                          (storeReference.takeId ?? null) === (reference.takeId ?? null)
+                              ? storeReference.sourceName
+                              : null,
+                  };
+        return pitchSourceSignature(snapshot.pitchSource, referenceWithName);
+    }, [clip, snapshotRef]);
     useMidiTakeRefresh({
         historyRevision,
         takes: clip?.takes ?? [],
@@ -607,6 +634,7 @@ function useMidiEditorWiring(args: MidiEditorWiringArgs) {
         },
         // 自己写出去的那一份到达时不重读（见 useMidiTakeRefresh 的 I117）。
         readSnapshotHash: readSnapshotHashForRefresh,
+        readSnapshotPitchSourceSignature: readSnapshotPitchSourceSignatureForRefresh,
     });
 
     return {

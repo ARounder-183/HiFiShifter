@@ -128,6 +128,7 @@ export function parseTimelineClipTake(
         midiPreviewEnabled: take.midi_preview_enabled,
         midiPreviewGainDb: take.midi_monitor_gain_db,
         midiTakeContentHash: take.midi_take_content_hash,
+        midiSourcePath: take.midi_source_path,
         syllableSpansSec: take.syllable_spans_sec?.map(([startSec, endSec], index) => ({
             startSec,
             endSec,

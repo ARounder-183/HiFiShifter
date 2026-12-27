@@ -159,7 +159,7 @@ function Matrix({ initial }: { initial: { audible: number; visible: number; writ
     );
 }
 
-describe("对话框形态：三列网格", () => {
+describe("对话框形态：三列表格", () => {
     it("三列各 16 格 + 一个「全部」行；通道号在左列", async () => {
         await act(async () => {
             root.render(
@@ -170,8 +170,22 @@ describe("对话框形态：三列网格", () => {
                 </AppThemeProvider>,
             );
         });
+        const table = host.querySelector<HTMLTableElement>("[data-hs-midi-channel-matrix]");
+        expect(table, "矩阵必须是真 table").not.toBeNull();
+        expect(table!.tagName).toBe("TABLE");
+        expect(table!.getAttribute("aria-label")).toBe("channels");
+        expect(table!.querySelectorAll("th[scope=col]")).toHaveLength(4);
         const cells = [...host.querySelectorAll<HTMLElement>("[data-hs-midi-channel-button]")];
         expect(cells).toHaveLength(48);
+        for (const cell of cells) expect(cell.className).toContain("size-7");
+        expect(host.querySelectorAll('[role="radiogroup"]')).toHaveLength(1);
+        expect(host.querySelectorAll('[role="radiogroup"] [role="radio"]')).toHaveLength(16);
+        expect(host.querySelector('[data-hs-midi-channel-all="audible"]')?.textContent).toContain(
+            String(enUS.midi_channel_select_all),
+        );
+        expect(host.querySelector('[data-hs-midi-channel-none="audible"]')?.textContent).toContain(
+            String(enUS.midi_channel_select_none),
+        );
         for (const column of ["audible", "visible", "write"]) {
             expect(
                 host.querySelectorAll('[data-hs-midi-channel-column="' + column + '"]'),

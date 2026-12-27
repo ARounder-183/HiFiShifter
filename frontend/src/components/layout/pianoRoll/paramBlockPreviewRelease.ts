@@ -84,14 +84,9 @@ export function isParamBlockPreviewGeometrySettled(args: {
               );
     if (!geometry) return false;
     if (transaction.kind !== "transition") return true;
-    return transaction.spec.blocks.every((block) => {
-        const handle = block.transitionHandle;
-        if (handle === undefined || handle === null) return true;
-        const current = args.blocks.find((candidate) => candidate.id === block.id);
-        return (
-            current?.transitionSec !== undefined &&
-            Math.abs(current.transitionSec - handle.widthSec) <= 1e-6
-        );
+    return transaction.spec.seams.every((seam) => {
+        const current = args.blocks.find((candidate) => candidate.id === seam.leftId);
+        return Math.abs((current?.transitionSec ?? 0) - seam.halfWidthSec) <= 1e-6;
     });
 }
 

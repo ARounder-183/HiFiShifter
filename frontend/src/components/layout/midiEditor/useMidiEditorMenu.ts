@@ -49,6 +49,8 @@ export interface MidiNoteMenuState {
     readonly surface: "note" | "empty";
     readonly sec: number;
     readonly pitch: number;
+    /** 命中音符的通道（0..15）；空白菜单为 null。 */
+    readonly pointerNoteChannel: number | null;
 }
 
 /** 控制器行菜单的落点。 */
@@ -248,6 +250,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
                 surface: hit ? "note" : "empty",
                 sec: point.sec,
                 pitch: point.pitch,
+                pointerNoteChannel: hit ? (base[hit.index]?.channel ?? null) : null,
             });
         },
         [baseNotes, readViewport, scrollerRef, selectAgainst, selectionRef, visibleChannels],
@@ -323,6 +326,8 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
              * （见 `keysMenuEntries`）。`null` 让三条琴键命令在别的表面上**整项消失**。
              */
             pointerPitch: null,
+            // 音符菜单在构建条目时按打开那一刻的命中音符覆盖这一项；其余表面恒 null。
+            pointerNoteChannel: null,
             t,
             tVars,
         };
@@ -362,6 +367,7 @@ export function useMidiEditorMenu(args: MidiEditorMenuArgs): MidiEditorMenuApi {
         return buildMidiMenu({
             ...menuInput,
             surface: menu.surface,
+            pointerNoteChannel: menu.surface === "note" ? menu.pointerNoteChannel : null,
             pointer: { sec: menu.sec, pitch: menu.pitch },
             onCommand: (command, payload) => {
                 runCommand(command, payload);

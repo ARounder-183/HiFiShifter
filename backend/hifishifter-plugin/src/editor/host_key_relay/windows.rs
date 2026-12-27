@@ -433,43 +433,73 @@ fn modifier_key(key: VIRTUAL_KEY) -> VirtualKey {
 /// 看不出任何异常，只是插件忽然"不理人"了。
 struct FocusLoan {
     editor: HWND,
-    attached: Option<u32>,
+    /// 借出前**真正拥有焦点**的窗口（通常是 WebView2 的子 HWND），不是外围 editor。
+    saved: HWND,
+}
+
+/// 把焦点设到 target 并当场验证；跨线程时只在 SetFocus + 验证期间附挂输入队列。
+///
+/// 【为什么要验证后再解挂】GetFocus 返回的是“调用线程输入队列的焦点窗口”；解挂
+/// 之后再看会得到错值。把检查放在 AttachThreadInput 的作用域里，成功才是真的成功。
+unsafe fn set_focus_verified(target: HWND) -> bool {
+    let current = GetCurrentThreadId();
+    let target_thread = GetWindowThreadProcessId(target, None);
+    if target_thread == 0 {
+        return false;
+    }
+    let attached =
+        target_thread != current && AttachThreadInput(current, target_thread, true).as_bool();
+    let landed = {
+        let _ = SetFocus(Some(target));
+        let focused = GetFocus();
+        !focused.0.is_null() && (focused == target || IsChild(target, focused).as_bool())
+    };
+    if attached {
+        let _ = AttachThreadInput(current, target_thread, false);
+    }
+    landed
 }
 
 impl FocusLoan {
     fn take(editor: HWND, target: HWND) -> Option<Self> {
         // SAFETY: 全部是 Win32 的焦点/线程查询与设置，句柄来自本进程窗口树。
         unsafe {
-            let current = GetCurrentThreadId();
-            let target_thread = GetWindowThreadProcessId(target, None);
-            if target_thread == 0 {
+            let saved = GetFocus();
+            // 【只能借出真正属于本插件子树的焦点】saved 为空或属于别的窗口时，
+            // 没有可原样归还的焦点；此时拒绝注入，而不是退回外围 HWND。
+            let own_focus = !saved.0.is_null()
+                && IsWindow(Some(saved)).as_bool()
+                && (saved == editor || IsChild(editor, saved).as_bool());
+            if !own_focus {
                 return None;
             }
-            let attached = (target_thread != current
-                && AttachThreadInput(current, target_thread, true).as_bool())
-            .then_some(target_thread);
-            let _ = SetFocus(Some(target));
-            let focused = GetFocus();
-            let landed =
-                !focused.0.is_null() && (focused == target || IsChild(target, focused).as_bool());
-            if !landed {
-                if let Some(thread) = attached {
-                    let _ = AttachThreadInput(current, thread, false);
-                }
+            if !set_focus_verified(target) {
                 return None;
             }
-            Some(Self { editor, attached })
+            Some(Self { editor, saved })
         }
     }
 }
 
 impl Drop for FocusLoan {
     fn drop(&mut self) {
-        // SAFETY: 同 `take`；失败也不做任何补救 —— 用户点一下插件焦点就回来了。
+        // SAFETY: 同 `take`。先精确还到借出前的子 HWND（WebView2 因而保留自己的
+        // DOM 焦点历史）；只有它已经销毁/不可聚焦时才退回外围窗口，让 WM_SETFOCUS
+        // 走 `window.hfsFocus.restore()` 的中性锚点。绝不再用 SetFocus(editor) 冒充归还。
         unsafe {
-            let _ = SetFocus(Some(self.editor));
-            if let Some(thread) = self.attached.take() {
-                let _ = AttachThreadInput(GetCurrentThreadId(), thread, false);
+            if set_focus_verified(self.saved) {
+                return;
+            }
+            log::warn!(
+                "[relay] focus restore failed: saved_hwnd={:#x} editor={:#x}; falling back to editor",
+                self.saved.0 as usize,
+                self.editor.0 as usize
+            );
+            if !set_focus_verified(self.editor) {
+                log::warn!(
+                    "[relay] focus restore failed again: editor={:#x} could not take focus",
+                    self.editor.0 as usize
+                );
             }
         }
     }
@@ -611,6 +641,102 @@ mod tests {
         let editor = HWND(std::ptr::null_mut());
         let target = HWND(std::ptr::without_provenance_mut(2));
         assert!(FocusLoan::take(editor, target).is_none());
+    }
+
+    /// **不变量：焦点租约归还到借出前的那个子窗口，而不是外围 editor HWND。**
+    ///
+    /// 【为什么钉死】VEGAS 的 Sequence 是：FocusLoan::drop 做 SetFocus(editor)，
+    /// 触发 WM_SETFOCUS 的 MoveFocus(NEXT)，把 HTML activeElement 送到第一个
+    /// tabbable「文件」。把归还目标钉在保存的子 HWND 上，这条链从源头断开。
+    #[test]
+    fn a_focus_loan_returns_to_the_exact_previous_child_window() {
+        use windows::core::w;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, SetActiveWindow};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+
+        // SAFETY: 测试线程内创建/销毁的独立夹具窗口，不触碰任何宿主窗口。
+        let editor = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!("focus-loan-editor"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                320,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let child = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!("focus-loan-webview-child"),
+                WS_CHILD | WS_VISIBLE,
+                0,
+                0,
+                80,
+                40,
+                Some(editor),
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let host = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!("focus-loan-host"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                320,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let previous_active = unsafe { SetActiveWindow(editor) }.ok();
+        let can_activate = unsafe { GetActiveWindow() } == editor;
+        if !can_activate {
+            eprintln!("[focus_loan] 会话不允许激活窗口，跳过焦点归还断言");
+            unsafe {
+                let _ = DestroyWindow(host);
+                let _ = DestroyWindow(editor);
+            }
+            return;
+        }
+        unsafe {
+            let _ = SetFocus(Some(child));
+        }
+        assert_eq!(unsafe { GetFocus() }, child);
+        let loan = FocusLoan::take(editor, host).expect("焦点在插件子树内，租约应成立");
+        assert_eq!(unsafe { GetFocus() }, host, "借出期间焦点应在宿主目标");
+        drop(loan);
+        assert_eq!(
+            unsafe { GetFocus() },
+            child,
+            "归还必须回到借出前的子 HWND，而不是 editor 外围窗口"
+        );
+        unsafe {
+            let _ = DestroyWindow(host);
+            let _ = DestroyWindow(editor);
+            if let Some(previous) = previous_active {
+                let _ = SetActiveWindow(previous);
+            }
+        }
     }
 
     /// **不变量：lParam 的位域逐位正确。**

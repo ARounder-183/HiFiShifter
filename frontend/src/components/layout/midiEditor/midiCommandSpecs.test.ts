@@ -59,6 +59,7 @@ function readyInput(): MidiMenuInput {
         laneValue: null,
         laneBend: false,
         pointerPitch: null,
+        pointerNoteChannel: 0,
         pointer: { sec: 1, pitch: 60 },
         shortcuts: {},
         onCommand: () => undefined,

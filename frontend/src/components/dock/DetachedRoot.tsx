@@ -40,7 +40,9 @@ import { installFocusSurfaceTracking } from "../../features/uiFocus/focusSurface
 import { useKeybindings } from "../../features/keybindings/useKeybindings";
 import { useDetachedKeybindingAction } from "../../features/keybindings/useDetachedKeybindingAction";
 import { setActiveEditorWindow } from "../../features/session/interactionSlice";
+import { emitWindowEvent } from "../../features/dock/windowEventBridge";
 import { PlayheadTimeReadout } from "../layout/transport/PlayheadTimeReadout";
+import { CommandPaletteHost } from "../layout/commandPalette/CommandPaletteHost";
 import { PANEL_PARAM_EDITOR, PANEL_TIMELINE } from "./registerBuiltinPanels";
 import "./dock.css";
 
@@ -60,11 +62,24 @@ export function DetachedRoot() {
     }, [dispatch]);
     const formId = satelliteFormId();
     const [shortcutUnavailable, setShortcutUnavailable] = useState(false);
-    useKeybindings(
-        useDetachedKeybindingAction({
-            onUnavailable: () => setShortcutUnavailable(true),
-        }),
+    const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+    const runDetachedAction = useDetachedKeybindingAction({
+        onUnavailable: () => setShortcutUnavailable(true),
+    });
+    const handleDetachedKeybinding = useCallback(
+        (
+            actionId: Parameters<typeof runDetachedAction>[0],
+            stroke: Parameters<typeof runDetachedAction>[1],
+        ) => {
+            if (actionId === "commandPalette.open") {
+                setCommandPaletteOpen(true);
+                return;
+            }
+            runDetachedAction(actionId, stroke);
+        },
+        [runDetachedAction],
     );
+    useKeybindings(handleDetachedKeybinding);
     useEffect(() => {
         if (!shortcutUnavailable) return;
         const timer = window.setTimeout(() => setShortcutUnavailable(false), 2500);
@@ -190,6 +205,22 @@ export function DetachedRoot() {
                     </div>
                 )}
             </div>
+            <CommandPaletteHost
+                open={commandPaletteOpen}
+                onClose={() => setCommandPaletteOpen(false)}
+                runAction={(actionId) =>
+                    runDetachedAction(actionId, {
+                        code: "__command_palette__",
+                        ctrl: false,
+                        shift: false,
+                        alt: false,
+                        meta: false,
+                    })
+                }
+                openEditDialog={(dialog) =>
+                    emitWindowEvent("main", "hifi:openEditDialog", { dialog })
+                }
+            />
         </div>
     );
 }

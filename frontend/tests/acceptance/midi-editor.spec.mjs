@@ -2053,8 +2053,11 @@ try {
     await settle(page, 400);
     for (let channel = 0; channel < 16; channel += 1) {
         if (channel === 2) continue;
-        // 每次重新定位：矩阵在每次点击后重渲染，缓存的 DOM 节点会失效。
-        await page.locator(`[role="dialog"] [data-hs-midi-channel-button="${channel}"]`).click();
+        // 每次重新定位：选择器在每次点击后重渲染，缓存的 DOM 节点会失效。
+        // 规则窗口用的是 4×4 的 MidiChannelPicker（不是设置里那张三列表）。
+        await page
+            .locator(`[role="dialog"] [data-hs-midi-channel-picker-button="${channel}"]`)
+            .click();
     }
     check(await confirmDialog(page), "G-PITCH-SOURCE 规则对话框有「确定」");
     await settle(page, 1400);
@@ -2073,7 +2076,22 @@ try {
         JSON.stringify(maskedSource),
     );
 
-    await clickPitchSourceItem(zhCN("midi_pitch_source_all_channels"));
+    // 「全部通道」不再是菜单项：重新打开设置窗口 → 全选 → 确定。
+    const reopenRules = await page.evaluate(() => {
+        const button = document.querySelector("[data-hs-midi-reference-rules]");
+        if (!button) return false;
+        button.click();
+        return true;
+    });
+    check(reopenRules, "G-PITCH-SOURCE 能重新打开音高参考设置");
+    await settle(page, 400);
+    await page
+        .locator('[role="dialog"] button', { hasText: zhCN("midi_channel_select_all") })
+        .first()
+        .click();
+    check(await confirmDialog(page), "G-PITCH-SOURCE 全选后能确定");
+    await settle(page, 1400);
+    await applyMockTimeline(page);
     const restoredDerived = await derivedNotes();
     check(
         restoredDerived.some((note) => note.note === 72),
@@ -7602,16 +7620,16 @@ try {
             await page.keyboard.press("Control+k");
             await settle(page, 400);
             const opened = await page.evaluate(
-                () => document.querySelector("[data-hs-midi-command-palette]") !== null,
+                () => document.querySelector("[data-hs-command-palette]") !== null,
             );
             if (!opened) return { opened: false, row: null };
             await page.keyboard.type(query);
             await settle(page, 400);
             const row = await page.evaluate(() => {
-                const node = document.querySelector("[data-hs-midi-palette-row]");
+                const node = document.querySelector("[data-hs-command-palette-row]");
                 if (!node) return null;
                 return {
-                    command: node.getAttribute("data-hs-midi-palette-row"),
+                    command: node.getAttribute("data-hs-command-palette-row"),
                     disabled: node.getAttribute("data-disabled") === "true",
                     selected: node.getAttribute("aria-selected") === "true",
                     text: (node.textContent ?? "").trim(),
@@ -7812,15 +7830,15 @@ try {
             const palette = await openPalette("量化");
             check(palette.opened, "G-COMMAND-PALETTE Ctrl+K 打开命令带");
             check(
-                palette.row !== null && palette.row.command === "quantize",
+                palette.row !== null && palette.row.command === "midi.quantize",
                 "G-COMMAND-PALETTE 输入「量化」后第一行是 quantize",
                 JSON.stringify(palette.row),
             );
-            if (palette.opened && palette.row?.command === "quantize") {
+            if (palette.opened && palette.row?.command === "midi.quantize") {
                 await page.keyboard.press("Enter");
                 await settle(page, 700);
                 const after = await page.evaluate(() => ({
-                    palette: document.querySelector("[data-hs-midi-command-palette]") !== null,
+                    palette: document.querySelector("[data-hs-command-palette]") !== null,
                     dialogs: Array.from(document.querySelectorAll('[role="dialog"]')).map((node) =>
                         (node.textContent ?? "").slice(0, 60),
                     ),
@@ -7846,7 +7864,7 @@ try {
             const palette = await openPalette("剪切");
             check(palette.opened, "G-PALETTE-DISABLED 命令带打开");
             check(
-                palette.row !== null && palette.row.command === "cut" && palette.row.disabled,
+                palette.row !== null && palette.row.command === "midi.cut" && palette.row.disabled,
                 "G-PALETTE-DISABLED 空选区时「剪切」是禁用的",
                 JSON.stringify(palette.row),
             );
@@ -7855,7 +7873,7 @@ try {
                 await page.keyboard.press("Enter");
                 await settle(page, 500);
                 const after = await page.evaluate(() => ({
-                    palette: document.querySelector("[data-hs-midi-command-palette]") !== null,
+                    palette: document.querySelector("[data-hs-command-palette]") !== null,
                     dialogs: document.querySelectorAll('[role="dialog"]').length,
                 }));
                 const notesAfter = await midiNoteCount(page, first);
@@ -8530,11 +8548,11 @@ try {
             await page.keyboard.press("Control+k");
             await settle(page, 500);
             const palette = await page.evaluate(() => {
-                const node = document.querySelector("[data-hs-midi-command-palette]");
+                const node = document.querySelector("[data-hs-command-palette]");
                 if (!node) return null;
                 return {
                     xs: node.querySelectorAll(".hs-type-xs").length,
-                    rows: Array.from(node.querySelectorAll("[data-hs-midi-palette-row]")).map(
+                    rows: Array.from(node.querySelectorAll("[data-hs-command-palette-row]")).map(
                         (row) => Math.round(row.getBoundingClientRect().height),
                     ),
                 };
@@ -8566,7 +8584,7 @@ try {
              * 输入框），所以先把它收掉再问"有没有只剩关闭按钮的对话框"。
              */
             const infoRows = await page.evaluate(
-                () => document.querySelectorAll("[data-hs-midi-palette-row]").length,
+                () => document.querySelectorAll("[data-hs-command-palette-row]").length,
             );
             check(
                 openedInfo.opened && infoRows === 0,

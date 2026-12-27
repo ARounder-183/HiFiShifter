@@ -370,7 +370,7 @@ Besides audio, a clip can carry **MIDI**. A clip's content has one of three kind
 
 - **Audio**: an ordinary waveform clip;
 - **MIDI take**: MIDI notes owned by the clip, played and exported as musical content;
-- **Pitch reference**: the same MIDI data in another role, used only to override the clip's pitch curve.
+- **Pitch reference**: an optional state, not a third content kind. When on, this MIDI take's notes derive a pitch line through the channel mask / flatten mode / gap-fill rules, and affect only **the same root track group**. The switch and rules live in the clip context menu and the "Pitch reference" settings window.
 
 A MIDI clip has no audio file. An empty `source file` is normal — do not go looking for "audio that has not been assigned yet".
 
@@ -453,13 +453,13 @@ When no binding matches, the wheel is **not** intercepted — native scrolling k
 
 **Playhead**: the roll and the ruler draw the same line — same frame, same pixel mapping, same colour (`--qt-playhead`, theme-aware). Playback does not re-render the whole panel. Auto-scroll is still the global `Auto-scroll` (`F`); there is no second "follow playhead" here.
 
-**Content length**: how long this take is, and the cycle a looped clip wraps on. Two entry points — drag the line in the ruler (`left/right` steps, `Home` fits to content), or type into the numeric field on the inspector's Clip page. There is no dialog, and no third entry point in the toolbar.
+**Content length**: how long this take is, and the cycle a looped clip wraps on. Drag the content-length handle on the ruler (`left/right` steps, `Home` fits to content), or right-click that handle → `Length...` to type a value in the dialog.
 
 **Playback window band**: a 2px band along the bottom of the ruler marks which part of the take this clip plays, with the lap count at its right end (`×4.5`). In the roll, the background *outside* that window is washed slightly — notes keep full contrast: they are still yours, still editable, still exported; this clip simply does not play them.
 
 The most common clip (untrimmed, no loop, rate 1, clip length = content length) gets **nothing extra**: the band coincides with the content end and the wash is zero. Only when the clip and the content are not the same thing does the interface explain it.
 
-The band is **read-only**: to change the clip length drag the clip edge in the timeline; to change the content length drag the content-length handle or edit the toolbar field.
+The band is **read-only**: to change the clip length drag the clip edge in the timeline; to change the content length drag the content-length handle or right-click it → `Length...`.
 
 **Ruler unit**: `bar.beat` by default (changeable in the settings dialog). The roll's grid is musical time and the ruler shares its coordinate system, so there is no "bar of grid with second ticks" situation.
 
@@ -475,19 +475,17 @@ The band is **read-only**: to change the clip length drag the clip edge in the t
 
 **"Read-only" appears in exactly one situation**: the take's round-trip capability is limited (it contains sys_ex / meta events that would be lost on write-back). The lane tooltip then says why and the write commands grey out — when the take is writable there is no "read-only" text anywhere.
 
-**Command palette (`Ctrl + K`)**: the **executable** index of this editor. Typing filters (labels and command names both match, so `quantize` and `Quantize` find the same row), `up` / `down` select, `Enter` runs, `Esc` closes. Every row carries three things: its keybinding, its location (context menu / widget menu / keys only) and whether it can run **right now** — disabled rows are still listed, because "what this editor can do" and "what it can do now" are two different questions. The palette, the context menus, the toolbar and the keybindings are four projections of **one** command table: a command says the same thing in all four.
+**Command palette (`Ctrl + K`)**: the application-wide command entry for vocal editing, available from every editor. Typing filters immediately and supports Chinese, pinyin, romaji, Korean choseong and fuzzy matching (following the Search matching setting); `up` / `down` select, `Enter` runs, `Esc` closes. The default view lists only Recent and commands executable in the current context; commands from other editors are under All editors. Disabled commands stay visible with the reason they cannot run now.
 
-**Inspector rail (four tabs)**: the rail on the right of the roll is the **inspector** — not a floating layer, not a dialog. It is **visible by default**; the ⓘ button at the right of the panel header opens and closes it (there is no eleventh control on the toolbar). Collapsed, the canvas gets the full width; reopened, it gets the same width back. Each tab answers exactly one question:
+**Pitch reference**: this is an optional state, not a third content kind. When on, the notes of this MIDI take derive a pitch line through the channel mask / flatten mode / gap-fill rules, and only affect **the same root track group**. The switch and rules live in the clip context menu and the "Pitch reference" settings window. The clip context menu's `Use as pitch reference` is a fixed-label check item: clicking it flips `enabled`. Turning it off flips only the switch; the channel and flatten rules stay, and turning it back on restores the same rules. `Pitch reference settings...` next to it opens the rules window. In the MIDI editor, right-clicking empty space also offers `Use as pitch reference` / `Pitch reference settings...` / `Bake into a Separate Clip`; the reference banner at the top (shown only while enabled) offers `Pitch reference settings...` and `Turn off pitch reference`. Enabling a reference does not turn on monitoring, and a successful toggle shows no status-bar notice.
 
-- **Notes** tab: the seven editable fields of the selected note (pitch / start / end / velocity / release velocity / channel / muted). With a multi-selection the per-note fields are disabled and marked `—`;
-- **Clip** tab: **content length** (**the only editable field on this page**) plus the clip and take **facts** (length / playback window / laps / rate / reversed / loop / source BPM / ticks per beat / notes / density / controller events);
-- **Source** tab: the **“Use as pitch source” switch** at the top (clickable even when off); once on, the rules appear — channel mask (16 cells), flatten mode, fill gaps, derived-row statistics. Every change applies **immediately**, one click per undo step;
-- **List** tab: the **event list**.
+The `Pitch reference settings...` window is the only place to edit the rules: a 4×4 channel picker (each cell shows that channel's real note count), `When channels overlap` highest / lowest, and `Fill gaps between notes`. The summary is calculated live from the current draft — `n / total notes feeding` — and the primary button is disabled when no notes participate. Only `OK` submits (one submit = one undo step); `Cancel` writes nothing. The window also shows `Scope: root track "..."` at the top: a take's own source only feeds pitch assembly for the same root track group and does not affect vocals on another root track.
 
-- **Notes** tab: the seven editable fields of the selected note (pitch / start / end / velocity / release velocity / channel / muted). With a multi-selection the per-note fields are disabled and marked `—`;
-- **Clip** tab: the clip and take **facts** (length / content length / playback window / laps / rate / reversed / loop / source BPM / ticks per beat / notes / density / controller events), and below them the **event list**.
+**Note right-click reference actions**: `Use channel N as reference` uses the channel of the note under the pointer directly (no need to select the whole channel, and it does not change mute). `Use only selected notes (mute the rest)` mutes the other notes — the side effect is in the action's name. For multiple channels or a different overlap strategy, use right-click empty space → Pitch reference → `Pitch reference settings...`.
 
-The event list is the only precise entry point for notes you cannot click: a 3 ms note is 0.3 pixels wide. Clicking a row selects that note and scrolls the viewport to it — something only a **non-modal** rail can offer, since a dialog would cover the canvas you need to look at.
+**Take from MIDI clip (reference for an audio clip)**: right-click the target audio clip → `Take from MIDI clip` → choose a source Clip / Take. Choosing a candidate first opens the same "Pitch reference" window, showing the source name and the target take to write, prefilling that take's current rules, and explaining `Reference notes are copied into this clip; later edits to the source MIDI will not sync.` Only after picking channels and pressing `OK` does one call copy the notes, write the rules and enable the reference; the candidate's source take is explicit and the active take is never guessed. Use this flow for cross-root-track references to audio; for a MIDI take in the same root track group use `Use as pitch reference` (derived live as its notes change).
+
+**Split MIDI by track...**: in the standalone app, this clip context-menu item appears only when the active take has a MIDI source file path (for example MIDI imported from a file); clips imported from the clipboard without a source path do not show it. In plugin mode it follows the host capability bits and is also hidden without a source path. Failures appear as a visible error in the bottom status bar.
 
 **Channel matrix (16 × 3)**: right-click the toolbar's channel button. The three columns are three questions about one channel — **audible** (which channels sound during playback and audition), **visible** (which are drawn and selectable) and **write** (which channel new notes land on). The first two are switches, the third is a single choice. They share one table so that "I cannot see it, therefore it cannot be heard" is refuted at a glance: they are three independent columns.
 
@@ -495,7 +493,7 @@ The event list is the only precise entry point for notes you cannot click: a 3 m
 
 **Context menus**: notes / empty space / ruler each have their own, and none of them explain why an item is unavailable — structurally impossible commands simply do not appear, temporarily impossible ones are greyed out.
 
-**Note menu**: Cut / Copy / Paste / Duplicate / Delete, then `More ▸` with the Transform / Velocity / Select / View submenus plus Split / Join / Mute / Note properties. File commands (Copy as MIDI / Paste SMF / Import / Export / Open in host editor / Clip info) are **not** in the note menu — they live in the inspector's Clip tab, the source menu and the command palette; menus never go deeper than two levels.
+**Note menu**: Cut / Copy / Paste / Duplicate / Delete, then `More ▸` with the Transform / Velocity / Select / View submenus plus Split / Join / Mute / Note properties. The two note-level pitch reference actions (`Use channel N as reference`, `Use only selected notes (mute the rest)`) are here too. File commands (Copy as MIDI / Paste SMF / Import / Export / Open in host editor / Clip info) are **not** in the note menu — they live in the source menu and the command palette; menus never go deeper than two levels.
 
 | Action                         | How                                                                                        |
 | ------------------------------ | ------------------------------------------------------------------------------------------ |
@@ -513,7 +511,7 @@ The event list is the only precise entry point for notes you cannot click: a 3 m
 | Nudge                          | arrow keys nudge the selection; with **no** selection they scroll the view                 |
 | Zoom                           | `=` / `-`, or `Shift + Z`                                                                  |
 | Undo / redo                    | global `Ctrl + Z` / `Ctrl + Shift + Z` (the canvas snaps back immediately)                 |
-| Command palette                | `Ctrl + K` (searchable, executable command index)                                          |
+| Command palette                | `Ctrl + K` (application-wide searchable command entry)                                          |
 
 **Plugin-mode boundaries**: track FX covers this track and its folder descendants and can read / create / write host MIDI items; take FX covers only the bound take (host semantics) and **can still edit MIDI** but cannot create items; a project with only MIDI and no audio plays as **silence** — that is expected, not an error; edits made in REAPER's MIDI editor show up in the plugin within about a second.
 
@@ -618,7 +616,7 @@ Hold the Multi-Range Select modifier (default `Ctrl`, `Command` on macOS; config
 
 ### 3. Draw Tool
 
-The Draw tool lets you draw parameter curves by hand. Default shortcut: `F8`.
+The Draw tool lets you draw parameter curves by hand. Default shortcut: `Alt+4`.
 
 Left-drag to draw freely or horizontally, depending on the `Drag Direction` setting. While left-dragging, press the right button (or the `D` key) to quickly toggle drag direction.
 
@@ -628,11 +626,11 @@ Right-drag resets the current curve.
 
 **Right-click** the draw-type tool button in the parameter editor toolbar to switch between the three drawing tools: Draw, Line and Vibrato (the menu also lists each one's shortcut). The button itself shows the tool you are currently on, and left-clicking it activates that tool directly.
 
-The parameter editor has **two tool families**: Selection (`F7` goes straight to Range Selection) and Drawing (`F8` Draw / `F9` Line / `F10` Vibrato). `~` switches between Range and Block Selection inside the selection family (pressing it from the drawing family enters Block Selection directly); `F6` switches families and restores each family's last submode. **Both the current family and the selection submode are remembered** and restored the next time you start the program.
+The parameter editor has **two tool families**: Selection (`Alt+2` goes straight to Range Selection) and Drawing (`Alt+4` Draw / `Alt+5` Line / `Alt+6` Vibrato). `Alt+3` switches between Range and Block Selection inside the selection family (pressing it from the drawing family enters Block Selection directly); `Alt+1` switches families and restores each family's last submode. **Both the current family and the selection submode are remembered** and restored the next time you start the program.
 
 ### 4. Line Tool
 
-The Line tool draws a straight line from the start point to the end point. Default shortcut: `F9`.
+The Line tool draws a straight line from the start point to the end point. Default shortcut: `Alt+5`.
 
 It _is_ the Vibrato tool plus the Straight preset — so every gesture described in the next section (the wheel for depth and rate, `,` / `.` and the mouse side buttons for presets, the two-key resets, the readout bubble) works on the Line tool too. The only difference is which preset a stroke starts from: the Line tool always starts from `Straight`, the Vibrato tool from the preset you selected.
 
@@ -644,7 +642,7 @@ Right-drag resets the current curve.
 
 ### 5. Vibrato Tool
 
-The Vibrato tool superimposes a vibrato between the start and end points. Default shortcut: `F10`.
+The Vibrato tool superimposes a vibrato between the start and end points. Default shortcut: `Alt+6`.
 
 Left-drag to draw vibrato freely or horizontally, depending on the `Drag Direction` setting. While left-dragging, press the right button (or the `D` key) to quickly toggle drag direction.
 
@@ -746,6 +744,8 @@ This quickly creates harmonies by degree transposition. Similarly, switch to a c
 
 A Pitch Reference Clip on a track is a special type of audio clip that stores a pitch curve on the timeline.
 
+Pitch reference on a MIDI take is a different mechanism (not the Pitch Reference Clip described here): `Use as pitch reference` is an optional content state derived live from that take's notes and affects only the same root track group. For a cross-root-track reference to audio, use the clip context menu's `Take from MIDI clip` (it copies notes; it is not a live link). See "MIDI Clips and the MIDI Note Editor".
+
 Pitch Reference Clips can be created through the following methods:
 
 - Import MIDI via the `File` menu, by dragging a MIDI file onto the track view, or by dropping a MIDI file directly onto the Parameter Editor while editing the pitch parameter (the drop hint reads `Drop to import MIDI into the pitch parameter`). This opens the MIDI Import dialog.
@@ -805,7 +805,7 @@ For a quick flatten, you can also hold the right button inside a selection and d
 
 ### 11. Parameter Block Editing
 
-Parameter blocks divide a parameter line into editable segments anchored to Clip / Take source ranges. To enter block editing, click the selection family button in the toolbar and choose **Block Selection**, or press `~`; the selection button's context menu offers the same switch. Press `~` again to return to Range Selection, or `F6` to return to the drawing family.
+Parameter blocks divide a parameter line into editable segments anchored to Clip / Take source ranges. To enter block editing, click the selection family button in the toolbar and choose **Block Selection**, or press `Alt+3`; the selection button's context menu offers the same switch. Press `Alt+3` again to return to Range Selection, or `Alt+1` to return to the drawing family.
 
 - **Create**: hold **Alt + left button** on empty space and drag horizontally for a normal create that shifts the original curve; hold **Ctrl+Alt + left button** to create and flatten the current parameter line (pitch keeps its 0 unvoiced sentinel; other parameters are filled completely). Plain Alt no longer flattens implicitly. While creating, press or release Ctrl at any time to switch between normal and flat immediately. You can also use “Create Parameter Block from Selection” in the context menu. Timeline snap settings apply; the “toggle snap while dragging” modifier (default Shift) temporarily inverts the snap switch. Dragging to any viewport edge keeps auto-scrolling.
 - **Select / multi-select**: Block Selection uses the **same selection semantics as Range Selection**. Left-drag on empty space replaces the selection; right-drag adds to it; holding the multi-select modifier (default Ctrl / ⌘) while dragging adds. **Ctrl / ⌘ + click a block** toggles that logical block; **Shift + click a block** range-selects whole blocks from the anchor; Ctrl + Shift falls back to a plain single select. **Alt + click a block** splits at the click position; Ctrl+Alt on a block falls back to Ctrl selection. A two-dimensional 3 px dead zone separates clicks from drags: Shift-click and Shift-drag both select the whole block range from the anchor to the target, and a drag uses that range as its drag set; Ctrl-clicking a block to remove it never starts a drag. The range selection is the single source of truth for block highlighting (a block is highlighted only when all of its visible runs are fully covered), and switching between Range and Block Selection does not clear it.
@@ -815,12 +815,12 @@ Parameter blocks divide a parameter line into editable segments anchored to Clip
 - **Resize**: drag the left or right edge. Horizontal snapping follows the timeline snap engine, including grid, Swing, Tempo Map, clip edges, playhead, and selection markers. Shrinking stops exactly at the target frame even across member boundaries; reversed and looped blocks resize correctly too.
 - **Split**: put the playhead where you want the cut, then press S or choose “Split at Playhead” from the context menu. You can also hold **Alt + left button** and click inside a block to split at the clicked frame; dragging past the 3 px dead zone cancels the split and becomes a normal block drag. The playhead or click position decides which block is cut, independent of the current selection; **if the playhead is inside a block the split always succeeds** (a group recurses into its children), and pressing S while it is outside every block does nothing at all. The cut point is nudged by the timeline snap settings but is never pulled outside the target block. Splitting at a member boundary groups the members instead of leaving a one-frame sliver; when the cut is less than one frame from the block edge the menu is disabled and S shows “Split point is too close to the block edge” in the status bar. After a split only the right-hand result is selected; previously selected blocks on the left are deselected, while previously selected blocks on the right stay selected.
 - **Group / Ungroup**: select two or more blocks and press G to group, U to ungroup; gaps between blocks are allowed and are not filled by the group. A group is an **editable container**: its children are the only geometry, so split and resize recurse into them, and a side that ends up with a single child degrades back to a plain block. Ungrouping restores the **current** children (including the cuts you just made) instead of rolling back to the snapshot taken at group time.
-- **Delete / Restore**: Delete or Backspace removes selected blocks; “Restore Deleted Parameter Blocks” restores the most recent batch. Deleting a block derived from an analysis base leaves a blank gap (it replaced that part of the base); deleting a hand-drawn block lets the base underneath reappear.
+- **Delete / Restore**: Delete removes selected blocks; “Restore Deleted Parameter Blocks” restores the most recent batch. Deleting a block derived from an analysis base leaves a blank gap (it replaced that part of the base); deleting a hand-drawn block lets the base underneath reappear.
 - **Base underlay**: drawing a small block in the middle of an analysis base keeps the base remainders on both sides instead of hiding the whole base; deleting the hand-drawn block restores the full base. Group resize/delete recursively preserves the base ownership carried by child blocks; dropped base-derived children leave tombstones, so the base cannot reappear underneath the group. Group resize keeps the group id, and a root group projects one run per child instead of filling the gaps between them.
 - **Restore Parameter Blocks**: the context-menu “Restore Parameter Blocks” item restores the selection to the initial GAME / analysis segmentation.
 - **Transitions**: drag the handle above a shared block boundary. Every parameter persists the transition layout; only Pitch additionally blends the curve.
 - **Playhead**: with “Allow the parameter editor to move the playhead” enabled, in Block Selection mode clicking empty space, clicking a block, and **left- or right-dragging on empty space** all move the playhead with the pointer; dragging a block body, edge, or transition handle does not.
-- **Context menu**: right-clicking a block or empty space opens it. The top is a **Parameter Blocks ▸** submenu (split, create from selection, group / ungroup, restore, restore deleted, normalize pitch, delete); everything below is the standard parameter command set (copy / cut / paste, select all / deselect, initialize, transpose, set pitch, average, smooth, add vibrato, quantize, save as pitch reference, export MIDI, …). The standard commands come from the same descriptor table as Range Selection, so their shortcut text and keyboard behavior always match.
+- **Context menu**: right-clicking a block or empty space opens it. Block commands and standard parameter commands are laid out flat in a single level: block commands first (split, create from selection, group / ungroup, restore, restore deleted, normalize pitch, delete), followed by a **Parameter Block Actions** group heading, then the standard parameter command set (copy / cut / paste, select all / deselect, initialize, transpose, set pitch, average, smooth, add vibrato, quantize, save as pitch reference, export MIDI, …). The standard commands come from the same descriptor table as Range Selection, so their shortcut text and keyboard behavior always match.
 - **While a Clip is being dragged**: the block layer stays where the gesture started and snaps into place in one step once the edit is committed. The parameter line itself also only refreshes after the commit, so the two always stay aligned — blocks no longer slide off the line they annotate.
 
 When a block action's preconditions are not met the menu item is greyed out (same as splitting / grouping audio clips). The one exception is “playhead inside the block but too close to its edge”, which now shows a status-bar hint instead of failing silently. Edits that the backend actually rejects appear in the bottom-left status bar; hover to read the backend detail.

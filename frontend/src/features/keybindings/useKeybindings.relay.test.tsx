@@ -109,13 +109,20 @@ test("编辑 op 的路由分支也带按键描述", async () => {
     expect(fired[0].stroke.ctrl).toBe(true);
 });
 
-test("IME Backquote triggers once, repeats and editable targets keep normal behavior", async () => {
+test("IME Option+Digit3 triggers once, repeats and editable targets keep normal behavior", async () => {
     await mount();
-    press({ key: "Process", code: "Backquote", isComposing: true, keyCode: 229 });
-    press({ key: "Process", code: "Backquote", isComposing: true, keyCode: 229, repeat: true });
+    press({ key: "Process", code: "Digit3", altKey: true, isComposing: true, keyCode: 229 });
+    press({
+        key: "Process",
+        code: "Digit3",
+        altKey: true,
+        isComposing: true,
+        keyCode: 229,
+        repeat: true,
+    });
     expect(fired.map((item) => item.action)).toEqual(["mode.toggleBlockSelection"]);
-    press({ key: "Process", code: "Backquote", isComposing: true, shiftKey: true });
-    expect(fired).toHaveLength(2);
+    press({ key: "Process", code: "Digit3", altKey: true, shiftKey: true });
+    expect(fired).toHaveLength(1);
     for (const tag of ["input", "textarea", "div"]) {
         const input = document.createElement(tag);
         if (tag === "div") input.setAttribute("contenteditable", "true");
@@ -123,7 +130,8 @@ test("IME Backquote triggers once, repeats and editable targets keep normal beha
         input.dispatchEvent(
             new KeyboardEvent("keydown", {
                 key: "Process",
-                code: "Backquote",
+                code: "Digit3",
+                altKey: true,
                 isComposing: true,
                 keyCode: 229,
                 bubbles: true,
@@ -132,5 +140,5 @@ test("IME Backquote triggers once, repeats and editable targets keep normal beha
         );
         input.remove();
     }
-    expect(fired).toHaveLength(2);
+    expect(fired).toHaveLength(1);
 });

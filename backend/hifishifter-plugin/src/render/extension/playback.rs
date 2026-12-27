@@ -3,6 +3,15 @@ use super::host_clock::{ClockDomain, ClockInput};
 use super::timebase::TimebaseKind;
 use super::transport_session::{FeedKind, SessionInput, SessionPhase, TransportSession};
 use super::*;
+
+use hifishifter_capture::alignment_tracker::AlignmentTracker;
+
+#[derive(Clone, Copy, Debug)]
+enum ResolvedAnchor {
+    Origin(hifishifter_capture::project_map::AnchorOrigin),
+    Positional(hifishifter_capture::project_map::FeedAnchor),
+}
+
 impl ExtensionOwner {
     /// 取走"该重新合成一次"的意图（非音频线程调用；见 [`Self::render_wanted`]）。
     pub(crate) fn take_render_wanted(&self) -> bool {
@@ -137,7 +146,7 @@ impl ExtensionOwner {
 
     /// 与 [`Self::note_stream_block_at`] 相同，但把**这一块的样本**一起交出去。
     ///
-    /// 【为什么单独一个入口】`probe` 是内容定位的输入，而它只有一条生产路径
+    /// 【为什么单独一个入口】`probe` 是内容索引的输入，而它只有一条生产路径
     /// （`capture_observe_block`）能提供 —— 测试与离线 pass 都没有。把它做成必填参数会
     /// 让五个测试调用点各自写一个 `None`，而那个 `None` 在将来某一次改签名时会被静默
     /// 抄成生产路径的值。
@@ -150,7 +159,7 @@ impl ExtensionOwner {
         playing_rising: bool,
         recording_rising: bool,
         effective_position: Option<i64>,
-        probe: Option<hifishifter_capture::anchor_probe::ProbeBlock<'_>>,
+        probe: Option<hifishifter_capture::tape_index::ProbeBlock<'_>>,
     ) -> StreamBlock {
         let context = context.into();
         let rate = if context.sample_rate.is_finite() && context.sample_rate > 0.0 {
@@ -285,7 +294,7 @@ impl ExtensionOwner {
     ///
     /// 【为什么只在测试构建里存在】生产路径只有 `capture_observe_block` 一条，而它永远
     /// 带着样本。留一个非测试的 `None` 版本等于给下一个人一个「忘传样本也能编译」的
-    /// 入口 —— 那个入口在产物上的表现是「内容判定永远不跑」，与「跑过但没找到」同形。
+    /// 入口 —— 那个入口在产物上的表现是「内容索引永远不跑」，与「跑过但没找到」同形。
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn note_stream_geometry(
@@ -375,7 +384,7 @@ impl ExtensionOwner {
         playing_rising: bool,
         recording_rising: bool,
         playing: bool,
-        probe: Option<hifishifter_capture::anchor_probe::ProbeBlock<'_>>,
+        probe: Option<hifishifter_capture::tape_index::ProbeBlock<'_>>,
     ) -> StreamBlock {
         let geometry = &self.streams[stream.index()];
         geometry.blocks.fetch_add(1, Ordering::Relaxed);
@@ -901,7 +910,7 @@ impl ExtensionOwner {
             // 【`frames_before` 就是这一块的喂入域起点】`capture_observe_block` 交上来
             // 的 `ProbeBlock` 只知道样本，不知道它在喂入域的哪里；那个数只有这里知道
             // （它是 `TapeCursor` 在**本块之前**的计数）。
-            let probe = probe.map(|probe| hifishifter_capture::anchor_probe::ProbeBlock {
+            let probe = probe.map(|probe| hifishifter_capture::tape_index::ProbeBlock {
                 frames_before: tape_position,
                 ..probe
             });
@@ -1061,20 +1070,15 @@ impl ExtensionOwner {
                     // —— 于是"这一块到底被当成工程哪一段"只能靠读者自己算。
                     log::info!(
                         "[capture] feed begin kind=pinned raw={} tape={} frames={} project={} \
-                         mapping={} anchor={} probe={} first_raw={}",
+                         mapping={} anchor={} first_raw={} alignment_ready={}",
                         raw_start,
                         decision.tape_frames_before,
                         frames,
                         format_project_position(project_position),
                         format_project_mapping(project_position),
                         format_anchor_source(geometry.anchor_source.load(Ordering::Acquire)),
-                        format_probe(
-                            geometry.anchor_score.load(Ordering::Acquire),
-                            geometry.anchor_second.load(Ordering::Acquire),
-                            geometry.anchor_probe_offset.load(Ordering::Acquire),
-                            geometry.anchor_source.load(Ordering::Acquire),
-                        ),
                         session.tape.first_raw,
+                        geometry.alignment_index_ready.load(Ordering::Acquire),
                     );
                 } else {
                     log::info!(
@@ -1083,19 +1087,8 @@ impl ExtensionOwner {
                         raw_start,
                         geometry.pass.load(Ordering::Acquire),
                     );
-                    // 【喂入流结束，锚点跟着作废】留着它，下一条流在"首块还没到"的那一块
-                    // 就会读到一个属于上一条流的零点 —— 而那条流的内容早就播完了。
-                    geometry.anchor_source.store(0, Ordering::Release);
-                    geometry.anchor_feed_end.store(0, Ordering::Release);
-                    geometry
-                        .anchor_first_raw
-                        .store(NO_POSITION, Ordering::Release);
-                    // 【探测读数跟着作废】它们描述的是**上一条**喂入流。留着会让下一条流
-                    // 的 `feed begin` 报出一份属于别人的分数。
-                    geometry.anchor_score.store(0, Ordering::Release);
-                    geometry.anchor_second.store(0, Ordering::Release);
-                    geometry.anchor_probe_offset.store(0, Ordering::Release);
-                    geometry.anchor_probe_logged.store(0, Ordering::Release);
+                    // 【喂入流结束，锚点与对齐诊断一起作废】
+                    clear_alignment_feed_state(geometry);
                 }
             } else if decision.feed == FeedKind::Pinned {
                 geometry.feed_blocks.fetch_add(1, Ordering::Relaxed);
@@ -1103,6 +1096,13 @@ impl ExtensionOwner {
                     .feed_frames
                     .fetch_add(frames as u64, Ordering::Relaxed);
             }
+        }
+
+        // 【不在喂入域里的块不属于这条候选】候选只属于产生它的那条喂入流。
+        // 候选阶段（`decision.candidate`）结束不一定有 `feed end`（`decision.feed`
+        // 仍是 Transport）—— 只靠那条转换会把候选留到下一次起播。
+        if !feed_local && geometry.alignment_candidate_count.load(Ordering::Acquire) > 0 {
+            clear_alignment_tracker(geometry);
         }
 
         // ── UI 播放头修正量（`playhead_offset`）───────────────────────
@@ -1347,14 +1347,8 @@ impl ExtensionOwner {
                 .feed_first_raw
                 .store(NO_POSITION, Ordering::Release);
             geometry.feed_promoted.store(false, Ordering::Release);
-            // 【锚点属于这一条喂入流】会话边界之后它没有任何意义：留着它，下一次起播
-            // 的第一块会按上一条流的零点去读快照。
-            geometry.anchor_source.store(0, Ordering::Release);
-            geometry.anchor_feed_end.store(0, Ordering::Release);
-            geometry.anchor_revision.store(0, Ordering::Release);
-            geometry
-                .anchor_first_raw
-                .store(NO_POSITION, Ordering::Release);
+            // 【锚点与对齐状态属于这一条喂入流】会话边界之后一起作废。
+            clear_alignment_feed_state(geometry);
             geometry
                 .timebase_kind
                 .store(TimebaseKind::Unknown.code(), Ordering::Release);
@@ -1418,14 +1412,14 @@ impl ExtensionOwner {
         self.project_position_for_stream_probed(stream, tape_frame, first_raw, hint, None)
     }
 
-    /// 与 [`Self::project_position_for_stream`] 相同，但把**这一块的样本**交给内容探测。
+    /// 与 [`Self::project_position_for_stream`] 相同，但把**这一块的样本**交给内容索引。
     pub(super) fn project_position_for_stream_probed(
         &self,
         stream: ProcessStream,
         tape_frame: i64,
         first_raw: i64,
         hint: i64,
-        probe: Option<hifishifter_capture::anchor_probe::ProbeBlock<'_>>,
+        probe: Option<hifishifter_capture::tape_index::ProbeBlock<'_>>,
     ) -> i64 {
         use hifishifter_capture::transport::{capture_map_mode, CaptureMapMode};
         let geometry = &self.streams[stream.index()];
@@ -1434,7 +1428,13 @@ impl ExtensionOwner {
         let (position, absence) = match capture_map_mode() {
             CaptureMapMode::Clip => {
                 let (anchor, absence) = self.feed_anchor(stream, first_raw, hint, probe);
-                match anchor.and_then(|anchor| anchor.project(tape_frame)) {
+                let position = anchor.and_then(|anchor| match anchor {
+                    ResolvedAnchor::Origin(origin) => {
+                        self.capture().project_frame_for_origin(&origin, tape_frame)
+                    }
+                    ResolvedAnchor::Positional(anchor) => anchor.project(tape_frame),
+                });
+                match position {
                     Some(position) => (position, AnchorAbsence::None),
                     // 有锚点但喂入帧已越过这一片的末尾：片尾之后的预取块。
                     None if absence == AnchorAbsence::None => (NO_POSITION, AnchorAbsence::PastEnd),
@@ -1456,149 +1456,364 @@ impl ExtensionOwner {
         position
     }
 
-    /// 本喂入流的锚点：**首块选一次**，之后每块只读原子量。
+    /// 本喂入流的锚点：由磁带内容索引的候选集合唯一性建立，之后每块逐块验证。
     ///
-    /// 【为什么"选一次"是硬要求】锚点必须对整条喂入流恒定：中途按当前块重算，位置就会
-    /// 跟着宿主读数的抖动而抖动（那正是"每一块都跳一下"的来源）。首块的 `hint` 是这条
-    /// 流上唯一一次可信的读数 —— 之后的块里宿主已经把位置钉住，它不再说明任何事。
-    ///
-    /// 【什么时候重选】① 换了一条喂入流（`first_raw` 变了）；② 映射表重新发布过
-    /// （投影重建，片段可能已经不在了）。两件事都由原子量比对，不取任何锁。
+    /// 【为什么只选一次】锚点必须对整条喂入流恒定；候选集合只在恰好一个零点时锁定。
+    /// 锁定后仍检查预测覆盖内的样本，出现直接矛盾就撤销并回到搜索。
     fn feed_anchor(
         &self,
         stream: ProcessStream,
         first_raw: i64,
         hint: i64,
-        probe: Option<hifishifter_capture::anchor_probe::ProbeBlock<'_>>,
-    ) -> (
-        Option<hifishifter_capture::project_map::FeedAnchor>,
-        AnchorAbsence,
-    ) {
-        use hifishifter_capture::anchor_probe::{ProbeOutcome, ProbeReason};
-        use hifishifter_capture::project_map::{AnchorSource, FeedAnchor};
+        probe: Option<hifishifter_capture::tape_index::ProbeBlock<'_>>,
+    ) -> (Option<ResolvedAnchor>, AnchorAbsence) {
+        use hifishifter_capture::alignment_tracker::{
+            AlignmentAction, AlignmentContinuation, ALIGNMENT_MIN_NCC, MAX_ALIGNMENT_CANDIDATES,
+        };
+        use hifishifter_capture::project_map::{AnchorOrigin, AnchorSource, FeedAnchor};
         let capture = self.capture();
         let revision = capture.project_map_revision();
         let geometry = &self.streams[stream.index()];
-        let cached = AnchorSource::from_code(geometry.anchor_source.load(Ordering::Acquire));
-        if let Some(source) = cached {
+        let cached_source = AnchorSource::from_code(geometry.anchor_source.load(Ordering::Acquire));
+        if let Some(source) = cached_source {
             if geometry.anchor_revision.load(Ordering::Acquire) == revision
                 && geometry.anchor_first_raw.load(Ordering::Acquire) == first_raw
             {
-                // 【定稿之后永不重锚】中途改锚点等于在产物中间切一刀。
-                return (
-                    Some(FeedAnchor {
+                if source == AnchorSource::Content {
+                    let zero = geometry.anchor_project_zero.load(Ordering::Acquire);
+                    if let Some(block) = probe {
+                        if let Some(ncc) = capture.alignment_continuation(&block, zero) {
+                            if ncc < ALIGNMENT_MIN_NCC {
+                                geometry
+                                    .alignment_contradictions
+                                    .fetch_add(1, Ordering::Relaxed);
+                                log::info!(
+                                    "[capture] tape alignment contradiction: stream={} zero={} frames_before={} ncc={:.3}",
+                                    stream.as_str(),
+                                    zero,
+                                    block.frames_before,
+                                    ncc,
+                                );
+                                geometry.anchor_source.store(0, Ordering::Release);
+                                geometry.anchor_feed_end.store(0, Ordering::Release);
+                                geometry.anchor_revision.store(0, Ordering::Release);
+                                geometry
+                                    .anchor_first_raw
+                                    .store(NO_POSITION, Ordering::Release);
+                                geometry
+                                    .alignment_locked_zero
+                                    .store(NO_POSITION, Ordering::Release);
+                            } else {
+                                let origin = AnchorOrigin {
+                                    project_zero: zero,
+                                    take: geometry.anchor_take.load(Ordering::Acquire),
+                                    source,
+                                };
+                                return (Some(ResolvedAnchor::Origin(origin)), AnchorAbsence::None);
+                            }
+                        } else {
+                            let origin = AnchorOrigin {
+                                project_zero: zero,
+                                take: geometry.anchor_take.load(Ordering::Acquire),
+                                source,
+                            };
+                            return (Some(ResolvedAnchor::Origin(origin)), AnchorAbsence::None);
+                        }
+                    } else {
+                        let origin = AnchorOrigin {
+                            project_zero: zero,
+                            take: geometry.anchor_take.load(Ordering::Acquire),
+                            source,
+                        };
+                        return (Some(ResolvedAnchor::Origin(origin)), AnchorAbsence::None);
+                    }
+                } else {
+                    let positional = FeedAnchor {
                         project_zero: geometry.anchor_project_zero.load(Ordering::Acquire),
                         feed_end: geometry.anchor_feed_end.load(Ordering::Acquire),
                         take: geometry.anchor_take.load(Ordering::Acquire),
                         source,
-                    }),
-                    AnchorAbsence::None,
-                );
-            }
-        }
-        let outcome = capture.feed_anchor_probed(
-            hint,
-            hifishifter_capture::transport::capture_anchor_mode(),
-            probe,
-        );
-        if let Some(verdict) = outcome.probe {
-            self.note_anchor_probe(stream, verdict, hint);
-            // 【静音 / 太短不消耗这次机会】见 `ProbeReason::Silent`：静音块在任何锚点下
-            // 输出都是静音，它不是「这次机会用掉了」的证据。所以既不建锚、也不定稿，
-            // 等下一个有信号的块再跑。输出这一块退回直通（本来就是静音）。
-            if let ProbeOutcome::Undecided(reason) = verdict.outcome {
-                if matches!(reason, ProbeReason::Silent | ProbeReason::Short) {
-                    return (None, AnchorAbsence::from_reason(reason));
+                    };
+                    return (
+                        Some(ResolvedAnchor::Positional(positional)),
+                        AnchorAbsence::None,
+                    );
                 }
             }
         }
-        let Some(anchor) = outcome.anchor else {
-            // 【表为空 / 正在写】这一轮没有答案，下一块再试（**不定稿**）。
-            // 【为什么要把原因带出去】见 [`AnchorAbsence`]：静音块与「表还没到」在
-            // 输出上是同一件事（直通），但在日志上是两件完全不同的事。
-            return (
-                None,
-                match outcome.probe.map(|verdict| verdict.outcome) {
-                    Some(ProbeOutcome::Undecided(reason)) => AnchorAbsence::from_reason(reason),
-                    // 内容判出了位置、但表里没有那一片 —— 表与素材不同代。
-                    Some(ProbeOutcome::Content) => AnchorAbsence::Unmapped,
-                    None => AnchorAbsence::Mapping,
-                },
-            );
+
+        let mut tracker = load_alignment_tracker(geometry);
+        let _ = tracker.expire(revision, first_raw);
+        let mut zeros = [0i64; MAX_ALIGNMENT_CANDIDATES];
+        let mut zero_count = 0usize;
+        for candidate in tracker.candidates().iter().flatten() {
+            zeros[zero_count] = candidate.zero;
+            zero_count += 1;
+        }
+        let outcome = capture.feed_anchor_alignment_probe(
+            hint,
+            hifishifter_capture::transport::capture_anchor_mode(),
+            probe,
+            hifishifter_capture::project_map::AnchorPositionDomain::Pinned,
+            &zeros[..zero_count],
+        );
+        if outcome.position_anchor_suppressed {
+            geometry
+                .anchor_position_suppressed
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        geometry
+            .alignment_index_ready
+            .store(outcome.index_ready, Ordering::Release);
+        if let Some(block) = probe {
+            geometry
+                .alignment_lookup_blocks
+                .fetch_add(1, Ordering::Relaxed);
+            let set = outcome.block_candidates;
+            geometry
+                .alignment_window_hits
+                .fetch_add(set.window_hits(), Ordering::Relaxed);
+            let observed = if set.overflowed() {
+                MAX_ALIGNMENT_CANDIDATES as u64 + 1
+            } else {
+                set.candidate_count() as u64
+            };
+            geometry
+                .alignment_max_candidates
+                .fetch_max(observed, Ordering::Relaxed);
+            if !set.is_empty() || set.overflowed() {
+                geometry
+                    .alignment_candidate_blocks
+                    .fetch_add(1, Ordering::Relaxed);
+                geometry
+                    .alignment_evidence_frames
+                    .fetch_add(block.frames() as u64, Ordering::Relaxed);
+            }
+            if set.is_ambiguous() {
+                let before = geometry
+                    .alignment_ambiguous_blocks
+                    .fetch_add(1, Ordering::Relaxed);
+                if before == 0 {
+                    log::info!(
+                        "[capture] tape alignment: stream={} state=ambiguous candidates={} frames_before={}",
+                        stream.as_str(),
+                        set.candidate_count(),
+                        block.frames_before,
+                    );
+                }
+            }
+        }
+        let mut continuations =
+            [AlignmentContinuation { zero: 0, ncc: None }; MAX_ALIGNMENT_CANDIDATES];
+        for index in 0..zero_count {
+            continuations[index] = AlignmentContinuation {
+                zero: zeros[index],
+                ncc: outcome.continuations[index],
+            };
+        }
+        let previous_state = tracker.state();
+        let action = match probe {
+            Some(block) => tracker.observe(
+                &outcome.block_candidates,
+                &continuations[..zero_count],
+                block.frames_before,
+                block.frames() as u32,
+                revision,
+                first_raw,
+            ),
+            None => AlignmentAction::None,
         };
-        geometry
-            .anchor_project_zero
-            .store(anchor.project_zero, Ordering::Release);
-        geometry
-            .anchor_feed_end
-            .store(anchor.feed_end, Ordering::Release);
-        geometry.anchor_take.store(anchor.take, Ordering::Release);
-        geometry.anchor_revision.store(revision, Ordering::Release);
-        geometry
-            .anchor_first_raw
-            .store(first_raw, Ordering::Release);
-        geometry
-            .anchor_source
-            .store(anchor.source.code(), Ordering::Release);
-        (Some(anchor), AnchorAbsence::None)
+        match action {
+            AlignmentAction::CandidateDropped { candidate, ncc } => {
+                geometry
+                    .alignment_contradictions
+                    .fetch_add(1, Ordering::Relaxed);
+                log::info!(
+                    "[capture] tape alignment contradiction: stream={} zero={} frames_before={} ncc={:.3}",
+                    stream.as_str(),
+                    candidate.zero,
+                    probe.map_or(0, |block| block.frames_before),
+                    ncc,
+                );
+            }
+            AlignmentAction::Contradiction { candidate, ncc } => {
+                geometry
+                    .alignment_contradictions
+                    .fetch_add(1, Ordering::Relaxed);
+                log::info!(
+                    "[capture] tape alignment contradiction: stream={} zero={} frames_before={} ncc={:.3}",
+                    stream.as_str(),
+                    candidate.zero,
+                    probe.map_or(0, |block| block.frames_before),
+                    ncc,
+                );
+            }
+            _ => {}
+        }
+        store_alignment_tracker(geometry, &tracker);
+        if let AlignmentAction::Locked {
+            candidate,
+            latency_frames,
+        } = action
+        {
+            geometry
+                .alignment_locked_zero
+                .store(candidate.zero, Ordering::Release);
+            geometry
+                .alignment_lock_latency_frames
+                .store(latency_frames, Ordering::Release);
+            self.log_alignment_state(
+                stream,
+                &tracker,
+                "locked",
+                probe.map_or(0, |block| block.frames_before),
+                candidate.support_frames,
+            );
+            let ncc = probe
+                .and_then(|block| capture.alignment_continuation(&block, candidate.zero))
+                .unwrap_or(1.0);
+            log::info!(
+                "[capture] anchor confirm: stream={} offset={} evidence=tape-index support_blocks={} support_frames={} frames_before={} frames={} ncc={:.3} first_evidence_before={} confirm_before={} reason=content",
+                stream.as_str(),
+                candidate.zero,
+                candidate.support_blocks,
+                candidate.support_frames,
+                probe.map_or(0, |block| block.frames_before),
+                probe.map_or(0, |block| block.frames()),
+                ncc,
+                candidate.first_before,
+                probe.map_or(0, |block| block.frames_before),
+            );
+            let origin = AnchorOrigin {
+                project_zero: candidate.zero,
+                take: candidate.take,
+                source: AnchorSource::Content,
+            };
+            return self.commit_feed_anchor(
+                stream,
+                ResolvedAnchor::Origin(origin),
+                revision,
+                first_raw,
+            );
+        }
+        let state = tracker.state();
+        if state != previous_state {
+            self.log_alignment_state(
+                stream,
+                &tracker,
+                state.as_str(),
+                probe.map_or(0, |block| block.frames_before),
+                tracker
+                    .candidates()
+                    .iter()
+                    .flatten()
+                    .map(|candidate| candidate.support_frames)
+                    .max()
+                    .unwrap_or(0),
+            );
+        }
+        if tracker.candidate_count() > 0 || tracker.overflowed() {
+            return (None, AnchorAbsence::Unconfirmed);
+        }
+        if let Some(anchor) = outcome.anchor {
+            return self.commit_feed_anchor(
+                stream,
+                ResolvedAnchor::Positional(anchor),
+                revision,
+                first_raw,
+            );
+        }
+        let absence = match probe {
+            None => AnchorAbsence::Mapping,
+            Some(block) => {
+                if block.frames() < hifishifter_capture::tape_index::TAPE_WINDOW {
+                    AnchorAbsence::Short
+                } else if block.rms() < hifishifter_capture::tape_index::WINDOW_MIN_RMS {
+                    AnchorAbsence::Silent
+                } else {
+                    AnchorAbsence::Unconfirmed
+                }
+            }
+        };
+        (None, absence)
     }
 
-    /// 记一次内容探测的读数，并把**每一条喂入流只该出现一次**的那行日志写出去。
-    ///
-    /// 【为什么按结论分桶】一次探测可能连着给出 `silent` 好几次才定稿（渲染范围从片段
-    /// 之前开始时就是这样），而每条喂入流只该留一行 `silent` 与一行最终结论。位图既不会
-    /// 把重复的刷屏，也不会把「为什么这次没按内容判」吞掉。
-    fn note_anchor_probe(
+    fn log_alignment_state(
         &self,
         stream: ProcessStream,
-        verdict: hifishifter_capture::anchor_probe::ProbeVerdict,
-        hint: i64,
+        tracker: &AlignmentTracker,
+        state: &str,
+        frames_before: i64,
+        support_frames: u32,
     ) {
-        use hifishifter_capture::anchor_probe::{ProbeOutcome, ProbeReason};
-        let geometry = &self.streams[stream.index()];
-        geometry
-            .anchor_score
-            .store(verdict.score.to_bits(), Ordering::Release);
-        geometry
-            .anchor_second
-            .store(verdict.second.to_bits(), Ordering::Release);
-        geometry
-            .anchor_probe_offset
-            .store(verdict.offset, Ordering::Release);
-        let bit = match verdict.outcome {
-            ProbeOutcome::Content => 1_u32 << 5,
-            ProbeOutcome::Undecided(reason) => match reason {
-                ProbeReason::Silent => 1,
-                ProbeReason::Short => 1 << 1,
-                ProbeReason::NoMaterial => 1 << 2,
-                ProbeReason::Ambiguous => 1 << 3,
-                ProbeReason::Busy => 1 << 4,
-            },
-        };
-        if geometry.anchor_probe_logged.fetch_or(bit, Ordering::AcqRel) & bit != 0 {
-            return;
+        let mut zeros = String::new();
+        for candidate in tracker.candidates().iter().flatten() {
+            if !zeros.is_empty() {
+                zeros.push(',');
+            }
+            zeros.push_str(&candidate.zero.to_string());
         }
-        let policy = hifishifter_capture::transport::capture_anchor_mode();
-        let reason = match verdict.outcome {
-            ProbeOutcome::Content => "content".to_owned(),
-            ProbeOutcome::Undecided(reason) => format!("undecided reason={}", reason.as_str()),
-        };
-        // 【这一行必须无条件写】它是「为什么这次没按内容判」的唯一答案。没有它，现场
-        // 只有 `anchor=playhead` 一个词，而那既可能是「内容说就是这里」，也可能是
-        // 「探测一次都没跑」—— 两种完全不同的故障。
+        if zeros.is_empty() {
+            if let Some(locked) = tracker.locked() {
+                zeros.push_str(&locked.zero.to_string());
+            } else {
+                zeros.push('-');
+            }
+        }
         log::info!(
-            "[capture] anchor probe: stream={} frames={} verdict={} offset={} score={:.3} \
-             second={:.3}@{} hint={} policy={}",
+            "[capture] tape alignment: stream={} state={} candidates={} zeros={} support_frames={} frames_before={}",
             stream.as_str(),
-            verdict.frames,
-            reason,
-            verdict.offset,
-            verdict.score,
-            verdict.second,
-            verdict.second_offset,
-            hint,
-            policy.as_str(),
+            state,
+            tracker.candidate_count().max(usize::from(tracker.locked().is_some())),
+            zeros,
+            support_frames,
+            frames_before,
         );
+    }
+
+    /// 写一条**已定稿**的锚点。
+    fn commit_feed_anchor(
+        &self,
+        stream: ProcessStream,
+        anchor: ResolvedAnchor,
+        revision: u64,
+        first_raw: i64,
+    ) -> (Option<ResolvedAnchor>, AnchorAbsence) {
+        let geometry = &self.streams[stream.index()];
+        match anchor {
+            ResolvedAnchor::Origin(origin) => {
+                geometry
+                    .anchor_project_zero
+                    .store(origin.project_zero, Ordering::Release);
+                geometry.anchor_feed_end.store(0, Ordering::Release);
+                geometry.anchor_take.store(origin.take, Ordering::Release);
+                geometry.anchor_revision.store(revision, Ordering::Release);
+                geometry
+                    .anchor_first_raw
+                    .store(first_raw, Ordering::Release);
+                geometry
+                    .anchor_source
+                    .store(origin.source.code(), Ordering::Release);
+            }
+            ResolvedAnchor::Positional(anchor) => {
+                geometry
+                    .anchor_project_zero
+                    .store(anchor.project_zero, Ordering::Release);
+                geometry
+                    .anchor_feed_end
+                    .store(anchor.feed_end, Ordering::Release);
+                geometry.anchor_take.store(anchor.take, Ordering::Release);
+                geometry.anchor_revision.store(revision, Ordering::Release);
+                geometry
+                    .anchor_first_raw
+                    .store(first_raw, Ordering::Release);
+                geometry
+                    .anchor_source
+                    .store(anchor.source.code(), Ordering::Release);
+            }
+        }
+        clear_alignment_tracker(geometry);
+        (Some(anchor), AnchorAbsence::None)
     }
 
     /// 宿主此刻**确实在推进工程位置**（无锁、无分配，可从音频线程调用）。
@@ -1888,12 +2103,12 @@ impl ExtensionOwner {
             self.note_processing_block(stream, context, block.frames, processing)
         } else {
             self.capture().set_preview_active(false);
-            // 【这一块的样本交给内容定位】只有钉住喂入流才值得比（见
-            // `CaptureStore::feed_anchor_probed`），而「值不值得」由 `playback` 侧的
+            // 【这一块的样本交给内容索引】只有钉住喂入流才值得比（见
+            // `CaptureStore::feed_anchor_alignment_probe`），而「值不值得」由 `playback` 侧的
             // `feed_local` 判 —— 这里只负责把样本原样递过去。
             // 【空平面就是静音】宿主在 pre-roll 期间给空输入平面是正常形状；`&[]` 会让
             // 探测回答「太短 / 没信号」，两者都是「这一轮不定稿」。
-            let probe = hifishifter_capture::anchor_probe::ProbeBlock {
+            let probe = hifishifter_capture::tape_index::ProbeBlock {
                 left: block.planes[0].unwrap_or(&[]),
                 right: block.planes[1].unwrap_or(&[]),
                 frames_before: 0,
@@ -2697,29 +2912,153 @@ pub(super) fn live_monitor_allowed(
     host_is_live && (pass_kind == CapturePassKind::Realtime || !pass_kind_enabled())
 }
 
+/// 清掉一条流的对齐候选状态（候选数组、溢出位、代次与首块 raw）。
+fn clear_alignment_tracker(geometry: &StreamGeometry) {
+    geometry
+        .alignment_candidate_count
+        .store(0, Ordering::Release);
+    geometry
+        .alignment_candidate_overflow
+        .store(false, Ordering::Release);
+    geometry
+        .alignment_candidate_revision
+        .store(0, Ordering::Release);
+    geometry
+        .alignment_candidate_first_raw
+        .store(NO_POSITION, Ordering::Release);
+    for index in 0..hifishifter_capture::alignment_tracker::MAX_ALIGNMENT_CANDIDATES {
+        geometry.alignment_candidate_zero[index].store(0, Ordering::Release);
+        geometry.alignment_candidate_take[index].store(0, Ordering::Release);
+        geometry.alignment_candidate_support_blocks[index].store(0, Ordering::Release);
+        geometry.alignment_candidate_support_frames[index].store(0, Ordering::Release);
+        geometry.alignment_candidate_first_before[index].store(0, Ordering::Release);
+        geometry.alignment_candidate_last_end[index].store(0, Ordering::Release);
+    }
+}
+
+/// 清掉一条流的对齐诊断读数（feed end 与 reset 都必须调用）。
+fn clear_alignment_diagnostics(geometry: &StreamGeometry) {
+    geometry
+        .alignment_index_ready
+        .store(false, Ordering::Release);
+    geometry.alignment_lookup_blocks.store(0, Ordering::Release);
+    geometry.alignment_window_hits.store(0, Ordering::Release);
+    geometry
+        .alignment_candidate_blocks
+        .store(0, Ordering::Release);
+    geometry
+        .alignment_ambiguous_blocks
+        .store(0, Ordering::Release);
+    geometry
+        .alignment_max_candidates
+        .store(0, Ordering::Release);
+    geometry
+        .alignment_evidence_frames
+        .store(0, Ordering::Release);
+    geometry
+        .alignment_locked_zero
+        .store(NO_POSITION, Ordering::Release);
+    geometry
+        .alignment_lock_latency_frames
+        .store(0, Ordering::Release);
+    geometry
+        .alignment_contradictions
+        .store(0, Ordering::Release);
+    geometry
+        .anchor_position_suppressed
+        .store(0, Ordering::Release);
+}
+
+/// 一条喂入流结束：锚点、候选、诊断一起作废。
+fn clear_alignment_feed_state(geometry: &StreamGeometry) {
+    geometry.anchor_source.store(0, Ordering::Release);
+    geometry.anchor_feed_end.store(0, Ordering::Release);
+    geometry.anchor_revision.store(0, Ordering::Release);
+    geometry
+        .anchor_first_raw
+        .store(NO_POSITION, Ordering::Release);
+    geometry.anchor_project_zero.store(0, Ordering::Release);
+    geometry.anchor_take.store(0, Ordering::Release);
+    clear_alignment_tracker(geometry);
+    clear_alignment_diagnostics(geometry);
+}
+
+/// 从每条流的原子量读出一份对齐跟踪器快照。
+fn load_alignment_tracker(
+    geometry: &StreamGeometry,
+) -> hifishifter_capture::alignment_tracker::AlignmentTracker {
+    use hifishifter_capture::alignment_tracker::{
+        AlignmentCandidate, AlignmentTracker, MAX_ALIGNMENT_CANDIDATES,
+    };
+    let count = (geometry.alignment_candidate_count.load(Ordering::Acquire) as usize)
+        .min(MAX_ALIGNMENT_CANDIDATES);
+    let mut candidates = [AlignmentCandidate::default(); MAX_ALIGNMENT_CANDIDATES];
+    for (index, candidate) in candidates.iter_mut().take(count).enumerate() {
+        *candidate = AlignmentCandidate {
+            zero: geometry.alignment_candidate_zero[index].load(Ordering::Acquire),
+            take: geometry.alignment_candidate_take[index].load(Ordering::Acquire),
+            support_blocks: geometry.alignment_candidate_support_blocks[index]
+                .load(Ordering::Acquire),
+            support_frames: geometry.alignment_candidate_support_frames[index]
+                .load(Ordering::Acquire),
+            first_before: geometry.alignment_candidate_first_before[index].load(Ordering::Acquire),
+            last_end: geometry.alignment_candidate_last_end[index].load(Ordering::Acquire),
+        };
+    }
+    AlignmentTracker::from_snapshot(
+        &candidates[..count],
+        geometry
+            .alignment_candidate_overflow
+            .load(Ordering::Acquire),
+        geometry
+            .alignment_candidate_revision
+            .load(Ordering::Acquire),
+        geometry
+            .alignment_candidate_first_raw
+            .load(Ordering::Acquire),
+    )
+}
+
+/// 把对齐跟踪器快照写回每条流的原子量。
+fn store_alignment_tracker(
+    geometry: &StreamGeometry,
+    tracker: &hifishifter_capture::alignment_tracker::AlignmentTracker,
+) {
+    let mut count = 0usize;
+    for candidate in tracker.candidates().iter().flatten() {
+        if count >= hifishifter_capture::alignment_tracker::MAX_ALIGNMENT_CANDIDATES {
+            break;
+        }
+        geometry.alignment_candidate_zero[count].store(candidate.zero, Ordering::Release);
+        geometry.alignment_candidate_take[count].store(candidate.take, Ordering::Release);
+        geometry.alignment_candidate_support_blocks[count]
+            .store(candidate.support_blocks, Ordering::Release);
+        geometry.alignment_candidate_support_frames[count]
+            .store(candidate.support_frames, Ordering::Release);
+        geometry.alignment_candidate_first_before[count]
+            .store(candidate.first_before, Ordering::Release);
+        geometry.alignment_candidate_last_end[count].store(candidate.last_end, Ordering::Release);
+        count += 1;
+    }
+    geometry
+        .alignment_candidate_count
+        .store(count as u8, Ordering::Release);
+    geometry
+        .alignment_candidate_overflow
+        .store(tracker.overflowed(), Ordering::Release);
+    geometry
+        .alignment_candidate_revision
+        .store(tracker.revision(), Ordering::Release);
+    geometry
+        .alignment_candidate_first_raw
+        .store(tracker.first_raw(), Ordering::Release);
+}
+
 /// 本块用的锚点来源（`none` = 这一块没有工程位置）。
 fn format_anchor_source(code: u8) -> &'static str {
     hifishifter_capture::project_map::AnchorSource::from_code(code)
         .map(|source| source.as_str())
         .unwrap_or("none")
-}
-
-/// `feed begin` 的 `probe=` 字段：`主相关/次优相关@实测 offset`。
-///
-/// 【为什么只在 `anchor=content` 时有值】另外两种来源是**位置规则**的结论，它们没有
-/// 分数可言。给它们印一个 0 只会让读者以为「探测跑了但没找到」。
-fn format_probe(score_bits: u32, second_bits: u32, offset: i64, source: u8) -> String {
-    if hifishifter_capture::project_map::AnchorSource::from_code(source)
-        != Some(hifishifter_capture::project_map::AnchorSource::Content)
-    {
-        return "n/a".to_owned();
-    }
-    format!(
-        "{:.3}/{:.3}@{}",
-        f32::from_bits(score_bits),
-        f32::from_bits(second_bits),
-        offset
-    )
 }
 
 /// 工程位置的诊断写法（`n/a` = 映射还没发布）。

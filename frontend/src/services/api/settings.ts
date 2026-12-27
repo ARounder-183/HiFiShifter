@@ -160,8 +160,6 @@ export interface UiSettings {
     pitchSnapUnit: string;
     pitchSnapScale?: string;
     pitchSnapToleranceCents?: number;
-    /** 新建块后是否把该段音高按曲线形状归一化到音阶。 */
-    paramBlockFollowPitch?: boolean;
     /** 参数块图层是否始终显示（功能设置，默认关）。 */
     alwaysShowParamBlocks?: boolean;
     scaleHighlightMode?: string;
@@ -228,6 +226,8 @@ export interface UiSettings {
     };
     /** 搜索匹配设置（转写 / 宽严 / 各语言子开关）。缺省由前端归一化补默认值。 */
     search?: SearchSettings;
+    /** 应用级命令带的最近使用 command id。 */
+    commandPaletteRecent?: string[];
     /** 文件浏览器视图选项。缺省由前端归一化补默认值。 */
     fileBrowser?: FileBrowserViewOptions;
     /** 文件浏览器的常用位置（用户固定的目录，按固定顺序）。 */

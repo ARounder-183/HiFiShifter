@@ -108,7 +108,6 @@ const VibratoDialog = lazy(() =>
 import { ChannelImportDialog } from "./ChannelImportDialog";
 import { PenInputDialog } from "./PenInputDialog";
 import { SearchSettingsDialog } from "./SearchSettingsDialog";
-import { ParamBlockSettingsDialog } from "./ParamBlockSettingsDialog";
 import { RecordingSettingsDialog } from "./RecordingSettingsDialog";
 const BenchmarkDialog = lazy(() =>
     import("./BenchmarkDialog").then((module) => ({ default: module.BenchmarkDialog })),
@@ -144,6 +143,7 @@ import {
 } from "../../ui";
 import { copyTextToClipboard } from "../../utils/copyText";
 import { logFolderNotice } from "./logFolderNotice";
+import { installMenuKeyboardModeGuards } from "../../ui/menuKeyboardMode";
 // import type { VibratoParams } from "../editDialogs/EditDialogs"; // 已移除无效导入
 
 interface MenuBarProps {
@@ -155,6 +155,8 @@ interface MenuBarProps {
     onImportMidiFromMenu: () => void;
     /** 从 MIDI 导入**速度映射**（工程级，不建片段）。 */
     onImportMidiTempoMapFromMenu: () => void;
+    /** 打开应用级命令带（菜单是键盘之外的发现入口）。 */
+    onOpenCommandPalette: () => void;
     onImportProject: () => void;
     autoBackupSettings: AutoBackupSettings;
     onAutoBackupSettingsSaved: (settings: AutoBackupSettings) => void;
@@ -223,6 +225,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
     onExit,
     onImportMidiFromMenu,
     onImportMidiTempoMapFromMenu,
+    onOpenCommandPalette,
     onImportProject,
     autoBackupSettings,
     onAutoBackupSettingsSaved,
@@ -244,7 +247,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
     const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
     const [timeDisplaySettingsOpen, setTimeDisplaySettingsOpen] = useState(false);
     const [snapSettingsOpen, setSnapSettingsOpen] = useState(false);
-    const [paramBlockSettingsOpen, setParamBlockSettingsOpen] = useState(false);
     const [splitTransitionSettingsOpen, setSplitTransitionSettingsOpen] = useState(false);
     const [exportDialogOpen, setExportDialogOpen] = useState(false);
     const [autoBackupDialogOpen, setAutoBackupDialogOpen] = useState(false);
@@ -425,6 +427,10 @@ export const MenuBar: React.FC<MenuBarProps> = ({
 
     /** 当前展开的菜单栏下拉。同一时刻只有一个 —— 见 `ui/AppMenuBarItem` 的说明。 */
     const [openMenu, setOpenMenu] = useState<string | null>(null);
+
+    // Alt 点按进入菜单键盘模式；焦点离开菜单或指针落下时自动退出。监听只在
+    // 一个 MenuBar 实例上安装（App 的菜单栏节点在桌面/移动间复用同一实例）。
+    useEffect(() => installMenuKeyboardModeGuards(), []);
 
     /** 「视图」里的两个停靠二级菜单（停靠状态的订阅收在 DockLayoutMenu 模块内部）。 */
     const dockLayoutItems = useDockLayoutMenuItems({ withCheck });
@@ -1021,6 +1027,13 @@ export const MenuBar: React.FC<MenuBarProps> = ({
 
     /* ── 视图 ── */
     const viewMenuItems: AppMenuItemSpec[] = [
+        {
+            key: "view-command-palette",
+            label: t("command_palette_title"),
+            shortcut: shortcutLabel("commandPalette.open"),
+            onSelect: onOpenCommandPalette,
+            separatorBefore: true,
+        },
         // 窗口 / 布局：原顶层「布局」选项卡并入视图。窗体显隐收进「窗口」，其余布局级
         // 操作收进「布局」二级菜单 —— 两个子菜单的停靠订阅都在 DockLayoutMenu 模块内部。
         ...dockLayoutItems,
@@ -1480,11 +1493,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             separatorBefore: true,
             onSelect: () => setSnapSettingsOpen(true),
         },
-        {
-            key: "param-block-settings",
-            label: tf("param_block_settings_title"),
-            onSelect: () => setParamBlockSettingsOpen(true),
-        },
         // 分割过渡设置：与工具栏按钮的右键同一个对话框。放在「参数块设置」旁边是因为
         // 二者都是「编辑行为」类设置 —— 用户在找「分割之后发生什么」时不会先去工具栏右键猜。
         {
@@ -1645,6 +1653,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         <Flex
             role="navigation"
             aria-label={t("a11y_app_menu")}
+            data-hs-menu-bar=""
             align="center"
             /* 【为什么也换行】菜单栏此前是 flex-nowrap + overflow-x-auto，与主工具栏
                同一形态：窄窗口下出现横向滚动条，而 ui/Toolbar 已经把「滚动条吃高度、
@@ -1754,10 +1763,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             <SplitTransitionSettingsDialog
                 open={splitTransitionSettingsOpen}
                 onOpenChange={setSplitTransitionSettingsOpen}
-            />
-            <ParamBlockSettingsDialog
-                open={paramBlockSettingsOpen}
-                onOpenChange={setParamBlockSettingsOpen}
             />
 
             {exportDialogOpen ? (

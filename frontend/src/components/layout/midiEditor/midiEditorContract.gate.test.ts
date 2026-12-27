@@ -540,6 +540,7 @@ function readyMenuInput(): MidiMenuInput {
          * 否则 G-KEYS-SURFACE / G-COMMAND-DISPATCHED 会把"按设计消失"当成"没家"。
          */
         pointerPitch: 60,
+        pointerNoteChannel: 0,
         pointer: { sec: 1, pitch: 60 },
         shortcuts: {},
         onCommand: () => undefined,
@@ -603,14 +604,11 @@ describe("门禁：弹出面（I120 / I122）", () => {
             midiCode(name).includes("createPortal"),
         );
         /*
-         * 两处，都是**弹出面**：右键菜单（MidiContextMenu）与命令带
-         * （MidiCommandPalette）。判据是"渲染到 `menuPortalContainer()`，不留在
-         * 布局盒里" —— 一个全屏居中的命令带留在面板盒里会被 `overflow:hidden` 裁掉。
+         * MIDI 面板只留自己的右键菜单一个 portal。应用级命令带挂在窗口壳，
+         * 已不归 MIDI 面板所有 —— 把它留在 MIDI 目录反而会让 6 个 MIDI 面板
+         * 各挂一份命令带。
          */
-        expect(portals, "面板里只允许右键菜单与命令带两处 portal").toEqual([
-            "MidiCommandPalette.tsx",
-            "MidiContextMenu.tsx",
-        ]);
+        expect(portals, "面板里只允许右键菜单这一处 portal").toEqual(["MidiContextMenu.tsx"]);
     });
 });
 
@@ -1071,8 +1069,10 @@ describe("门禁：三层表面（画布 / 命令面 / 对话框）", () => {
         // 「规则...」与「关闭参考」都必须真的发命令，而不是占位按钮。
         expect(code).toContain('runMenuCommand("pitchSourceRules")');
         expect(code).toContain('runMenuCommand("pitchSourceEnabled")');
-        // 「取自「X」」那一段读的是片段级出处（不是快照）。
-        expect(code).toContain("midiPitchReference");
+        // 「取自「X」」那一段从**绑定的 Take** 读出处，不再读 Clip 的 active 扁平投影。
+        expect(code).toContain("resolveMidiClipPitchReferenceSourceName");
+        const target = strip(read(join("src", "features", "midiEditor", "pitchSourceTarget.ts")));
+        expect(target).toContain("?.midiPitchReference?.sourceName");
     });
 });
 

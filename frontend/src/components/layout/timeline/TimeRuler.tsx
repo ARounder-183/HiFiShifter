@@ -496,6 +496,14 @@ const TimeRulerInner: React.FC<{
     onMouseDown: (e: React.MouseEvent<HTMLDivElement>) => void;
     onMouseDownAtSec?: (sec: number, e: React.MouseEvent<HTMLDivElement>) => void;
     contentRef?: React.Ref<HTMLDivElement>;
+    /**
+     * 捕获区间带的可选容器 ref。
+     *
+     * 容器由标尺自己渲染在裁剪根内、刻度文字和播放头之下；参数编辑器只需把内核的
+     * 池化容器 ref 交进来，不再在标尺外另起一个绝对定位兄弟层。没有捕获带需求时
+     * 不传这个 prop，标尺不会多造任何 DOM。
+     */
+    captureBandsRef?: React.Ref<HTMLDivElement>;
     timeContext: TimeFormatContext;
     primaryUnit: TimeUnit;
     secondaryUnit: TimeUnitChoice;
@@ -541,6 +549,7 @@ const TimeRulerInner: React.FC<{
     onMouseDown,
     onMouseDownAtSec,
     contentRef,
+    captureBandsRef,
     timeContext,
     primaryUnit,
     secondaryUnit,
@@ -785,7 +794,7 @@ const TimeRulerInner: React.FC<{
         <Box
             ref={attachRulerRoot}
             data-hs-time-ruler
-            className="bg-qt-window border-b border-qt-border relative overflow-hidden shrink-0 select-none"
+            className="bg-qt-window border-b border-qt-border relative isolate overflow-hidden shrink-0 select-none"
             style={{ height: rulerHeight }}
             onMouseDown={(e) => {
                 // 编辑对话框等门户内容上的点击不影响标尺（播放头定位）。
@@ -828,12 +837,26 @@ const TimeRulerInner: React.FC<{
             onMouseMove={handleMouseMove}
             onMouseLeave={() => setHover(null)}
         >
+            {/* 捕获带：标尺最底部的装饰层。裁剪由标尺根负责，层序固定在刻度文字/
+                播放头之下；整个层不接受指针事件，标尺的 seek/右键仍落在外层根上。 */}
+            {captureBandsRef ? (
+                <div
+                    ref={captureBandsRef}
+                    data-time-ruler-capture-bands
+                    data-capture-bands
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 overflow-hidden"
+                    style={{ zIndex: 1 }}
+                />
+            ) : null}
             <div
                 ref={contentRef}
+                data-time-ruler-content
                 className="absolute inset-0 will-change-transform"
-                style={
-                    useManualTransform ? undefined : { transform: `translateX(${-scrollLeft}px)` }
-                }
+                style={{
+                    zIndex: 2,
+                    ...(useManualTransform ? {} : { transform: `translateX(${-scrollLeft}px)` }),
+                }}
             >
                 <div className="absolute inset-x-0 top-0" style={{ height: RULER_BASE_HEIGHT_PX }}>
                     <TimeRulerMarks

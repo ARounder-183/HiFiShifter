@@ -165,8 +165,6 @@ export interface SessionState {
     pitchSnapToleranceCents: number;
     /** 基准音阶键名，如 "C" "Db" 等 */
     pitchSnapScale: import("../../../utils/musicalScales").ScaleKey;
-    /** 新建块后把音高按原曲线形状归一化到音阶。 */
-    paramBlockFollowPitch: boolean;
     /**
      * 参数块图层是否**始终**显示（功能设置，随 UiSettings 落盘，默认关）。
      *
@@ -284,6 +282,8 @@ export interface SessionState {
     silenceDetectOptions: SilenceDetectSettings;
     /** 搜索匹配设置（转写 / 宽严 / 各语言子开关，持久化到 UiSettings.search） */
     searchSettings: SearchSettings;
+    /** 应用级命令带的最近使用 command id (跨工程, 属于偏好而非工程)。 */
+    commandPaletteRecent: string[];
     /**
      * 文件浏览器视图选项（排序 / 密度 / 隐藏文件 / 详情列 …，持久化到
      * UiSettings.fileBrowser）。

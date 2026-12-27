@@ -21,7 +21,7 @@ export interface CaptureRecording {
     spares: number;
 }
 
-/** 一段已经录到的工程区间（帧）。 */
+/** 一段已经录到的工程内容区间（帧，与最终 Clip 同域；不是 UI 光标帧）。 */
 export interface CaptureRun {
     startFrame: number;
     endFrame: number;
@@ -29,11 +29,22 @@ export interface CaptureRun {
 
 /** 录制中正在长出来的工程区间（时间轴据此画实时录制带）。 */
 export interface CaptureCapture {
-    /** 已覆盖区间的**并集**（首段起点 .. 末段终点）。 */
+    /** 已覆盖区间的**并集**（工程内容帧；首段起点 .. 末段终点）。 */
     startFrame: number;
     endFrame: number;
+    /** **内容写头**（content write head）：已经写进素材的最右端（工程帧）。 */
     positionFrame: number;
-    /** 最近一块的帧数（后端给；用于自适应捕获带右缘）。 */
+    /**
+     * **呈现前沿**：宿主 UI 光标在工程帧域的位置（与 `positionFrame` 同一份快照）。
+     *
+     * 定义是 `max(0, positionFrame − ui_playhead_offset)`：VEGAS 的渲染缓存让内容写头
+     * 领先它自己的光标（现场 0.43–0.67 s）。捕获带的右缘只认这个数（与 `positionFrame`
+     * 一起封顶），绝不拿写头冒充光标。
+     *
+     * 【为什么可选】旧载荷没有这个字段：前端退回 `positionFrame`（= 旧行为）并告警一次。
+     */
+    uiPlayheadFrame?: number;
+    /** 最近一块的帧数（诊断；捕获带几何不再依赖它）。 */
     blockFrames?: number;
     sampleRate: number;
     /**

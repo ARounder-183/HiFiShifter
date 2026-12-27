@@ -10,8 +10,6 @@ import { describe, expect, it } from "vitest";
 import {
     DEFAULT_MIDI_EDITOR_SETTINGS,
     MIDI_ITEM_LENGTH,
-    MIDI_PALETTE_RECENT_MAX,
-    pushPaletteRecent,
     clampMidiItemLength,
     midiSettingsDefaultsForReset,
     normalizeMidiEditorSettings,
@@ -224,34 +222,12 @@ describe("设置字段收敛（25 → 23）", () => {
         );
     });
 
-    it("字段表恰好 24 个（多一个少一个都要改文档与后端）", () => {
+    it("字段表恰好 23 个（多一个少一个都要改文档与后端）", () => {
         /*
-         * 23 → 24：新增 `paletteRecent`（命令带的 MRU）—— 它不是"又加了一个开关"，
-         * 而是把一个**此前无处表达的偏好**落成数据：MRU 只能记在内存里，重启就没了。
-         *
-         * 24 → 25 → 24：`maximizeOnOpen` 加进来又删掉了。它存在的那一天，打开编辑器
-         * 会在面板矮于 420px 时把整棵布局树换成编辑器自己 —— 时间轴被关掉。一个
-         * "要不要打断用户"的开关本来就不该存在（见 `openMidiEditor`）。
+         * 命令带的最近使用已搬到应用级 UiSettings.commandPaletteRecent；MIDI 设置片
+         * 不再拥有应用偏好。`maximizeOnOpen` 也曾在加入后删除 —— 它会替用户关掉
+         * 时间轴。设置片只留 MIDI 编辑器自己的语义。
          */
-        expect(Object.keys(DEFAULT_MIDI_EDITOR_SETTINGS)).toHaveLength(24);
-    });
-
-    it("paletteRecent 归一化：去重、截断、丢掉非字符串", () => {
-        const next = normalizeMidiEditorSettings(DEFAULT_MIDI_EDITOR_SETTINGS, {
-            paletteRecent: ["quantize", "quantize", 3 as never, "", "transpose"],
-        });
-        expect(next.paletteRecent).toEqual(["quantize", "transpose"]);
-        const long = normalizeMidiEditorSettings(DEFAULT_MIDI_EDITOR_SETTINGS, {
-            paletteRecent: Array.from({ length: 20 }, (_value, index) => "cmd-" + String(index)),
-        });
-        expect(long.paletteRecent).toHaveLength(MIDI_PALETTE_RECENT_MAX);
-    });
-
-    it("pushPaletteRecent 把命令提到最前，且不重复", () => {
-        expect(pushPaletteRecent(["a", "b", "c"], "b")).toEqual(["b", "a", "c"]);
-        expect(pushPaletteRecent(["a"], "b")).toEqual(["b", "a"]);
-        const full = Array.from({ length: MIDI_PALETTE_RECENT_MAX }, (_v, i) => "c" + String(i));
-        expect(pushPaletteRecent(full, "new")).toHaveLength(MIDI_PALETTE_RECENT_MAX);
-        expect(pushPaletteRecent(full, "new")[0]).toBe("new");
+        expect(Object.keys(DEFAULT_MIDI_EDITOR_SETTINGS)).toHaveLength(23);
     });
 });

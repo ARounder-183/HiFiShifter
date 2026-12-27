@@ -188,7 +188,13 @@ import type { FlatInstance, Rgba } from "../../../renderKernel/instanceTypes";
 import { createScrollKernel, type TimelineViewportState } from "../../../renderKernel/scrollKernel";
 // 竖向键盘翻页与参数编辑器内核**共用**同一份解析（见 onKeyDown 说明）。
 import { resolveKeyboardScrollTarget } from "../../../renderKernel/keyboardScroll";
-import { snapToDevicePx } from "../../../../../utils/devicePixelLine";
+import { snapToDevicePx, verticalHairlineGeometry } from "../../../../../utils/devicePixelLine";
+import { syncCaptureBandElements } from "../../../../../features/capture/captureBandDom";
+import {
+    createCaptureBandFrontierGate,
+    gateCaptureBands,
+    type CaptureBands,
+} from "../../../../../features/capture/captureRange";
 import { isStylusLike } from "../../../../../utils/penInput";
 
 /** `buildTimelineTicks` 的入参类型（用于让数据镜像的字段类型自动对齐）。 */
@@ -399,6 +405,18 @@ export interface TimelineKernelDomSync {
      * 数据上。整层平移把这个矛盾解掉：层内不重排，滚动只写一次 transform。
      */
     readonly captureRangeContent?: () => HTMLElement | null;
+    /** 捕获带的**前沿线**元素（`data-capture-range-head`）：内核逐帧写左缘 / 宽 / 高。 */
+    readonly captureRangeHead?: () => HTMLElement | null;
+    /**
+     * 本帧的捕获带（已按呈现前沿裁过；`null` = 当前没有捕获）。
+     *
+     * 【为什么走 getter】它与播放头一样每帧变（录制推进时 60 Hz），不能放进 React
+     * state —— 那会让整个时间轴每帧重渲染。派生见 `captureBandsAt`：5 Hz 快照 +
+     * 视觉播放头，与光标线同源。
+     */
+    readonly captureBands?: () => CaptureBands | null;
+    /** 捕获带层的内容宽（CSS px）：内容坐标的裁剪视口 = 时间轴的内容宽。 */
+    readonly captureContentWidth?: () => number;
     /**
      * copy 拖拽 ghost 的内容层：整层写 `translate(-scrollLeft, -scrollTop)`。
      *
@@ -432,6 +450,8 @@ function resolveDomSync(sync: TimelineKernelDomSync): {
     rulerPlayheadHead: HTMLElement | null;
     snapHighlightContent: HTMLElement | null;
     captureRangeContent: HTMLElement | null;
+    captureRangeHead: HTMLElement | null;
+    captureBands: CaptureBands | null;
     ghostContent: HTMLElement | null;
     dropPreviewContent: HTMLElement | null;
     newTrackDropContent: HTMLElement | null;
@@ -444,6 +464,8 @@ function resolveDomSync(sync: TimelineKernelDomSync): {
         rulerPlayheadHead: sync.rulerPlayheadHead?.() ?? null,
         snapHighlightContent: sync.snapHighlightContent?.() ?? null,
         captureRangeContent: sync.captureRangeContent?.() ?? null,
+        captureRangeHead: sync.captureRangeHead?.() ?? null,
+        captureBands: sync.captureBands?.() ?? null,
         ghostContent: sync.ghostContent?.() ?? null,
         dropPreviewContent: sync.dropPreviewContent?.() ?? null,
         newTrackDropContent: sync.newTrackDropContent?.() ?? null,
@@ -2518,6 +2540,77 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         return resolvePlayheadSec(live !== undefined ? live() : undefined, data().playheadSec);
     }
 
+    /** 时间轴捕获带的逐帧单调闸（每个内核宿主一份）。 */
+    const captureBandGate = createCaptureBandFrontierGate();
+
+    /** 捕获带前沿线的物理像素宽（与旧 CaptureRangeLayer 的 HEAD_PHYSICAL_PX 相同）。 */
+    const CAPTURE_HEAD_PHYSICAL_PX = 2;
+
+    /**
+     * 时间轴捕获带层：逐段带 + 呈现前沿线，与播放头线**同一次帧提交**。
+     *
+     * 【为什么由内核写】这条层此前是 React 组件 + 自己的 rAF：5 Hz 轮询的 React 重渲染
+     * 每 200 ms 把 inline `left` 写回旧快照，与 rAF 写者抢同一个 style；rAF 的 effect
+     * 依赖里还有 `lastEndSec` → 每 200 ms 拆建一次循环。现在几何只在 `syncDom` 里写
+     * （与播放头线同一份视口、同一个 `visualPlayheadSec`），React 不再碰 left / width。
+     *
+     * 【坐标】层是**内容坐标**（外层容器整层 translate 跟随滚动）：几何的
+     * `scrollLeftPx` 传 0、视口宽取内容宽。与旧 CaptureRangeLayer 的约定一致。
+     */
+    function syncCaptureRangeLayer(
+        container: HTMLElement,
+        head: HTMLElement | null,
+        capture: CaptureBands | null,
+        view: TimelineViewportState,
+    ): void {
+        const d = data();
+        const rowHeight = Math.max(1, d.rowHeight);
+        const rowIndex = d.tracks.findIndex(
+            (track) => track.id === "capture-track" || track.id.endsWith("-capture-track"),
+        );
+        const top = Math.max(0, rowIndex) * rowHeight + CLIP_BODY_PADDING_Y;
+        const height = Math.max(2, rowHeight - CLIP_BODY_PADDING_Y * 2);
+        const gated = gateCaptureBands(captureBandGate, capture);
+        syncCaptureBandElements(
+            container,
+            gated?.bands ?? null,
+            {
+                pxPerSec: view.pxPerSec,
+                scrollLeftPx: 0,
+                viewportWidthPx: sync?.captureContentWidth?.() ?? 0,
+                dpr: readDpr(),
+            },
+            {
+                attribute: "data-capture-range-band",
+                baseStyle:
+                    "position:absolute;left:0;background:var(--qt-danger-border);opacity:0.45;pointer-events:none;will-change:transform;",
+                top,
+                height,
+            },
+        );
+        if (head === null) return;
+        if (gated === null) {
+            // 没有捕获时整层不可见（旧实现在 capture === null 时整层 return null）。
+            if (head.style.display !== "none") head.style.display = "none";
+            return;
+        }
+        if (head.style.display === "none") head.style.display = "";
+        // 前沿线 = 呈现前沿（不是内容写头）。与带子右缘同源：两者都来自 frontierSec。
+        const hairline = verticalHairlineGeometry(
+            gated.frontierSec * view.pxPerSec,
+            CAPTURE_HEAD_PHYSICAL_PX,
+            readDpr(),
+        );
+        const left = `${hairline.left}px`;
+        if (head.style.left !== left) head.style.left = left;
+        const width = `${hairline.width}px`;
+        if (head.style.width !== width) head.style.width = width;
+        const topPx = `${top}px`;
+        if (head.style.top !== topPx) head.style.top = topPx;
+        const heightPx = `${height}px`;
+        if (head.style.height !== heightPx) head.style.height = heightPx;
+    }
+
     /**
      * 把内核视口同步到外部 DOM。
      *
@@ -2597,6 +2690,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                     target.style.transform = value;
                 },
             );
+            // 带子与呈现前沿线：与播放头线**同一次帧提交**（见 syncCaptureRangeLayer）。
+            syncCaptureRangeLayer(captureRange, dom.captureRangeHead, dom.captureBands, view);
         }
 
         // copy ghost 内容层：与吸附高亮同一机制（内容坐标 + 整层平移）。

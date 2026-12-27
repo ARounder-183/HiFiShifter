@@ -64,9 +64,11 @@ import { buildPolylineVertices } from "../../../renderKernel/gl/polylineGeometry
 import { buildSelectionBandInstances } from "../scene/selectionBandInstances";
 import {
     buildParamBlockScene,
+    buildParamBlockSeamScene,
     snapParamBlockRect,
     type ParamBlockRectInput,
 } from "../scene/blockInstances";
+import { layoutParamBlockSeam, type ParamBlockSeamGeometry } from "../../paramBlockSeam";
 import {
     blockRowHeightPx,
     projectParamBlockCenterY,
@@ -111,7 +113,12 @@ import {
 import { createPlayheadElementWriter } from "../../../renderKernel/playheadElements";
 import type { FlatInstance } from "../../../renderKernel/instanceTypes";
 import { wholeDevicePxLength } from "../../../../../utils/devicePixelLine";
-import { captureBandGeometry } from "../scene/captureBandGeometry";
+import { syncCaptureBandElements } from "../../../../../features/capture/captureBandDom";
+import {
+    createCaptureBandFrontierGate,
+    gateCaptureBands,
+    type CaptureBands,
+} from "../../../../../features/capture/captureRange";
 import {
     buildPitchGridInstances,
     buildValueGridInstances,
@@ -400,19 +407,19 @@ export interface PianoRollKernelHost {
         readonly heightPx: number;
         /** 与像素同源的代表值（live 曲线主簇中心）。 */
         readonly averageValue: number;
-        /** 块是否被完整选中 / 悬停；过渡手柄只在可见时参与命中。 */
+        /** 块是否被完整选中 / 悬停。 */
         readonly selected?: boolean;
         readonly hovered?: boolean;
         /** 与像素同源的块中心 y（CSS px，视口坐标）。 */
         readonly centerYPx: number;
-        /** 相接块边界的圆滑手柄；null = 该块右侧没有相接邻居。 */
-        readonly transitionHandle?: {
-            readonly sec: number;
-            readonly leftId: string;
-            readonly rightId: string;
-            readonly widthSec: number;
-        } | null;
     }>;
+    /**
+     * Read this frame's seam geometry. Built from the same block rects + axis as
+     * the scene, so hover, hit tests and drawing cannot drift apart.
+     */
+    getParamBlockSeamLayouts(): readonly ParamBlockSeamGeometry[];
+    /** Hover seam key for a lightweight redraw (no React spec rebuild required). */
+    setHoveredSeamKey(key: string | null): void;
     /**
      * 按当前外部边界重新钳制两轴位置。
      *
@@ -801,6 +808,9 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
         averageValue: number;
         centerYPx: number;
     }> = [];
+    /** Seam geometry for the current frame; same source as the drawn scene. */
+    let blockSeamLayouts: ParamBlockSeamGeometry[] = [];
+    let hoveredSeamKey: string | null = null;
     /** 块层文字四边形；块边框与文字共用同一个 GL 画布。 */
     let glBlockTextQuads: GlyphQuad[] = [];
 
@@ -1289,10 +1299,12 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
         glBlockUploadedCount = 0;
         glBlockTextQuads = [];
         blockHitRects = [];
+        blockSeamLayouts = [];
         if (data().paramBlocksVisible === false) return;
         if (glSelectionProgram === null || glHandle === null) return;
         const renderFrame = data().paramEditorFrame;
         const spec = renderFrame ? renderFrame.blocks : data().paramBlocks;
+        const activeHoveredSeamKey = spec?.hoveredSeamKey ?? hoveredSeamKey;
         const target = glHandle.resize(viewportWidthPx, viewportHeightPx, readDevicePixelRatio());
         if (spec === null || spec === undefined) return;
         if (spec.blocks.length === 0) return;
@@ -1309,12 +1321,6 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
             selected?: boolean;
             hovered?: boolean;
             centerYPx: number;
-            transitionHandle?: {
-                readonly sec: number;
-                readonly leftId: string;
-                readonly rightId: string;
-                readonly widthSec: number;
-            } | null;
         }> = [];
         /*
          * 拖动期间，参与拖动的块已经由面板冻结成**各自的矩形**（见
@@ -1446,7 +1452,6 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
                 selected: block.selected === true,
                 hovered: (block as { hovered?: boolean }).hovered === true,
                 centerYPx,
-                transitionHandle: block.transitionHandle ?? null,
             });
             liveBlocks.push({
                 ...block,
@@ -1464,6 +1469,25 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
             });
         }
         blockHitRects = hitRects;
+        const hitRectById = new Map(hitRects.map((rect) => [rect.id, rect]));
+        blockSeamLayouts = [];
+        for (const seam of spec.seams ?? []) {
+            const left = hitRectById.get(seam.leftId);
+            const right = hitRectById.get(seam.rightId);
+            if (left === undefined || right === undefined) continue;
+            blockSeamLayouts.push(
+                layoutParamBlockSeam({
+                    seam,
+                    left,
+                    right,
+                    axis: blockAxis,
+                    viewportHeightPx,
+                }),
+            );
+        }
+        const selectedBlockIds = new Set(
+            hitRects.filter((rect) => rect.selected === true).map((rect) => rect.id),
+        );
         /*
          * 块与曲线的纵向位置都取**本帧实时值域**。宿主重算之后再做一次视口拼接：
          * 完全离开上下视口的块直接丢掉，绝不把 top 夹到边缘画成假条。
@@ -1480,7 +1504,7 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
         liveBlocks.length = keptCount;
         const drawableBlocks = liveBlocks;
         const scene = buildParamBlockScene({
-            axis: currentAxis(),
+            axis: blockAxis,
             viewportHeightPx,
             blocks: drawableBlocks,
             borderRgba: spec.borderRgba,
@@ -1493,17 +1517,27 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
             groupedFillRgba: spec.groupedFillRgba,
             topHighlightRgba: spec.topHighlightRgba,
             handleRgba: spec.selectedRgba,
-            transitionRgba: spec.transitionRgba,
-            transitionPointRgba: spec.transitionPointRgba,
-            transitionPointRadiusPx: spec.transitionPointRadiusPx,
+            seamLayouts: blockSeamLayouts,
+            hoveredSeamKey: activeHoveredSeamKey,
             topHighlightPx: spec.topHighlightPx,
             cornerRadiusPx: spec.cornerRadiusPx,
         });
+        const seamScene = buildParamBlockSeamScene({
+            geometries: blockSeamLayouts,
+            hoveredSeamKey: activeHoveredSeamKey,
+            selectedBlockIds,
+            viewportWidthPx: blockAxis.viewportWidthPx,
+            viewportHeightPx,
+            handleRgba: spec.selectedRgba,
+            railRgba: spec.transitionRgba ?? spec.selectedRgba,
+            surfaceRgba: spec.fillRgba ?? spec.selectedFillRgba ?? spec.borderRgba,
+        });
+        const handles = scene.handles.concat(seamScene.handles);
         const items = scene.items;
         glBlockTextQuads = mainGlyphSurface?.build(scene.labels) ?? [];
         if (items.length === 0 && scene.fills.length === 0) return;
         const needed =
-            (items.length + scene.fills.length + scene.highlights.length + scene.handles.length) *
+            (items.length + scene.fills.length + scene.highlights.length + handles.length) *
             CLIP_INSTANCE_FLOATS;
         if (glBlockInstances.length < needed) glBlockInstances = new Float32Array(needed);
         // 先填充、再边框：音符块的底必须是圆角柔色，边框最后压在上面。
@@ -1520,41 +1554,12 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
             writeFlatInstance(glBlockInstances, writeIndex, item);
             writeIndex += 1;
         }
-        for (const handle of scene.handles) {
+        for (const handle of handles) {
             writeBoxFillInstance(glBlockInstances, writeIndex, handle);
             writeIndex += 1;
         }
         glBlockUploadedCount = writeIndex;
         glSelectionProgram.render(glBlockInstances, glBlockUploadedCount, target, 0, 0);
-        /*
-         * 过渡曲线与常规曲线共用 polyline program：一次上传、一次 draw call，
-         * 且与块在同一帧里投影。端点点已在上面作为圆角实例画出。
-         */
-        if (glCurveProgram !== null) {
-            const color = spec.transitionRgba;
-            if (color !== undefined) {
-                for (const points of scene.transitions) {
-                    if (points.length < 2) continue;
-                    const vertices = buildPolylineVertices({
-                        points,
-                        lineWidth: 1.5,
-                        miterLimit: 10,
-                    });
-                    if (vertices.length === 0) continue;
-                    glCurveProgram.draw({
-                        vertices,
-                        vertexCount: vertices.length / 4,
-                        target,
-                        viewOriginX: 0,
-                        viewOriginY: 0,
-                        halfWidthPx: 0.75,
-                        color,
-                        aaWidthPx: 1 / readDevicePixelRatio(),
-                        dash: null,
-                    });
-                }
-            }
-        }
         if (mainGlyphSurface !== null && glBlockTextQuads.length > 0) {
             mainGlyphSurface.render(glBlockTextQuads, target, 0, 0, glHandle.gl);
         }
@@ -2136,55 +2141,40 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
      * @param view 当前视口真值（原生坐标）。
      */
     /**
-     * 把捕获带写进容器：**逐段**一个 div，池化复用。
+     * 捕获带逐帧写者的**单调闸**（每个内核宿主各持一份）。
      *
-     * 【为什么要池化而不是每帧重建】这条路径在**每一帧提交**里都会跑（录制推进时带子
-     * 必须跟着走）。每帧 `innerHTML = ""` + 重建会让 DOM 抖动、也让浏览器反复分配。
-     * 池子只在段数变化时增删，稳定时只写 transform / width。
+     * 【为什么在宿主里】它是跨帧状态：视觉时钟纠偏时右缘会回退几毫秒，带子不该抖。
+     * 代次规则见 `gateCaptureBands`。
+     */
+    const captureBandGate = createCaptureBandFrontierGate();
+
+    /**
+     * 把捕获带写进容器：逐段一个 div，池化复用（实现在共享模块里，与时间轴同一份）。
      *
-     * 【为什么只写 transform】宽度与位移分开写（transform + width）与播放头线同一约定：
-     * 位移走合成层，不触发重排。
+     * 【为什么不再自己算】几何是「同一份视口 + 同一份派生」的函数；这份逻辑此前在两个
+     * 面板各写一遍，于是同一个量走成两种节奏。现在统一走 `syncCaptureBandElements`。
      */
     function syncCaptureBands(
         container: HTMLElement,
-        bands: readonly { readonly startSec: number; readonly endSec: number }[] | null,
+        bands: CaptureBands | null,
         view: TimelineViewportState,
         drawingScrollLeft: number,
     ): void {
-        const rects =
-            bands === null || viewportWidthPx <= 0
-                ? []
-                : bands
-                      .map((band) =>
-                          captureBandGeometry({
-                              startSec: band.startSec,
-                              endSec: band.endSec,
-                              pxPerSec: view.pxPerSec,
-                              scrollLeftPx: drawingScrollLeft,
-                              viewportWidthPx,
-                              dpr: readDevicePixelRatio(),
-                          }),
-                      )
-                      .filter((rect) => rect.visible);
-        const children = container.children;
-        while (children.length < rects.length) {
-            const band = document.createElement("div");
-            band.setAttribute("data-capture-band", "");
-            band.style.cssText =
-                "position:absolute;left:0;bottom:0;height:4px;background:var(--qt-danger-border);opacity:0.55;pointer-events:none;will-change:transform;";
-            container.appendChild(band);
-        }
-        while (children.length > rects.length) {
-            children[children.length - 1].remove();
-        }
-        for (let index = 0; index < rects.length; index += 1) {
-            const element = children[index] as HTMLElement;
-            const rect = rects[index];
-            const transform = "translateX(" + rect.left + "px)";
-            if (element.style.transform !== transform) element.style.transform = transform;
-            const width = rect.width + "px";
-            if (element.style.width !== width) element.style.width = width;
-        }
+        syncCaptureBandElements(
+            container,
+            gateCaptureBands(captureBandGate, bands)?.bands ?? null,
+            {
+                pxPerSec: view.pxPerSec,
+                scrollLeftPx: drawingScrollLeft,
+                viewportWidthPx,
+                dpr: readDevicePixelRatio(),
+            },
+            {
+                attribute: "data-capture-band",
+                baseStyle:
+                    "position:absolute;left:0;bottom:0;height:4px;background:var(--qt-danger-border);opacity:0.55;pointer-events:none;will-change:transform;",
+            },
+        );
     }
 
     function syncDom(view: TimelineViewportState): void {
@@ -2746,6 +2736,16 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
 
         getParamBlockHitRects() {
             return blockHitRects;
+        },
+
+        getParamBlockSeamLayouts() {
+            return blockSeamLayouts;
+        },
+
+        setHoveredSeamKey(key) {
+            if (hoveredSeamKey === key) return;
+            hoveredSeamKey = key;
+            invalidateFull();
         },
 
         reclamp() {

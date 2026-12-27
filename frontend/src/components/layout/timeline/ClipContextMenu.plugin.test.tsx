@@ -13,7 +13,7 @@ import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Provider } from "react-redux";
 import { combineReducers, configureStore } from "@reduxjs/toolkit";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import sessionReducer from "../../../features/session/sessionSlice";
 import dockReducer from "../../../features/dock/dockSlice";
@@ -253,15 +253,25 @@ test("pitch reference and quick export are no longer gated by plugin mode", asyn
  */
 test("MIDI take role and preview stay usable without any host MIDI capability", async () => {
     setBootstrap(pluginCaps({ midiRead: false, midiWrite: false, midiCreate: false }));
+    const base = clipWithTakes();
     const clip = {
-        ...clipWithTakes(),
+        ...base,
+        // 音高参考目标只认 active Take：这条 Take 必须是 MIDI（不能只改 Clip 投影）。
+        takes: base.takes!.map((take, index) =>
+            index === 0
+                ? { ...take, midiContentKind: "midi_take" as const, midiTakeNoteCount: 2 }
+                : take,
+        ),
         midiContentKind: "midi_take",
         midiTakeNoteCount: 2,
         midiPreviewEnabled: true,
     } as ClipInfo;
     await mountMenu({ clip, selectedClips: [clip] });
     expect(entryByLabel(enUS.ctx_midi_monitor_off)?.disabled).toBe(false);
-    expect(entryByLabel(enUS.ctx_midi_as_pitch_ref)?.disabled).toBe(false);
+    // 音高参考开关现在是固定标签的 checked 项（开/关同一项）。
+    const pitchReference = entryByLabel(enUS.midi_pitch_source_enabled);
+    expect(pitchReference?.disabled).toBe(false);
+    expect(pitchReference?.getAttribute("aria-checked")).toBe("false");
 });
 
 test("the REAPER pitch bridge only appears on REAPER with the envelope API", async () => {
@@ -348,4 +358,59 @@ test("standalone keeps the full tree: delete/mute/channel mode/loop/split/group/
     ]) {
         expect(openLabels, label).toContain(label);
     }
+});
+
+/* ───────────────────── 音高参考：checked 开关 / 设置 / attach 入口 ───────────────────── */
+
+function midiClipForPitchReference(enabled: boolean) {
+    const base = clipWithTakes();
+    return {
+        ...base,
+        takes: base.takes!.map((take, index) =>
+            index === 0
+                ? {
+                      ...take,
+                      midiContentKind: "midi_take" as const,
+                      midiTakeNoteCount: 2,
+                      midiPitchSource: {
+                          enabled,
+                          options: { channels: 1 << 2, flatten: "lowest" as const, fillGaps: true },
+                      },
+                  }
+                : take,
+        ),
+        midiContentKind: "midi_take" as const,
+        midiTakeNoteCount: 2,
+    } as ClipInfo;
+}
+
+test("checked 的音高参考开关点击后请求关闭（只翻 enabled）", async () => {
+    setBootstrap(pluginCaps());
+    const clip = midiClipForPitchReference(true);
+    const onToggle = vi.fn();
+    await mountMenu({ clip, selectedClips: [clip], onToggleMidiPitchReference: onToggle });
+    const toggle = entryByLabel(enUS.midi_pitch_source_enabled);
+    expect(toggle?.getAttribute("aria-checked")).toBe("true");
+    act(() => toggle!.click());
+    expect(onToggle).toHaveBeenCalledWith("clip-1", "t1", false);
+});
+
+test("未勾选的音高参考开关点击后请求开启", async () => {
+    setBootstrap(pluginCaps());
+    const clip = midiClipForPitchReference(false);
+    const onToggle = vi.fn();
+    await mountMenu({ clip, selectedClips: [clip], onToggleMidiPitchReference: onToggle });
+    const toggle = entryByLabel(enUS.midi_pitch_source_enabled);
+    expect(toggle?.getAttribute("aria-checked")).toBe("false");
+    act(() => toggle!.click());
+    expect(onToggle).toHaveBeenCalledWith("clip-1", "t1", true);
+});
+
+test("「音高参考设置...」打开窗口时带上 active Take id（来源关闭也可用）", async () => {
+    setBootstrap(pluginCaps());
+    const clip = midiClipForPitchReference(false);
+    const onOpen = vi.fn();
+    await mountMenu({ clip, selectedClips: [clip], onOpenMidiPitchReferenceSettings: onOpen });
+    act(() => entryByLabel(enUS.midi_pitch_source_rules)!.click());
+    expect(onOpen).toHaveBeenCalledWith("clip-1", "t1");
 });

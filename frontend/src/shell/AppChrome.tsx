@@ -232,8 +232,14 @@ export function AppChrome({
              * 实际挂在下面那一层，这里只提供定位上下文给面板内的浮层。
              */}
             <main
+                // 【程序化焦点锚点】不是 tab stop：只在原生 WM_SETFOCUS 时由
+                // window.hfsFocus.restore() 用来接收键盘，避免“第一个 tabbable”
+                // （文件菜单）被自动聚焦。tabIndex=-1 是这里的全部意图。
+                id="hs-app-focus-anchor"
+                data-hs-focus-anchor=""
+                tabIndex={-1}
                 aria-label={t("a11y_main_workspace")}
-                className="relative flex min-h-0 flex-1 flex-col"
+                className="relative flex min-h-0 flex-1 flex-col outline-hidden"
             >
                 <h1 className="sr-only">
                     {mobileTitle}

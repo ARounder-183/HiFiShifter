@@ -475,9 +475,12 @@ function toSpecs(
                 node.variantId != null
                     ? spec.variants?.find((entry) => entry.id === node.variantId)
                     : undefined;
+            const labelKey = node.labelKey ?? midiCommandLabelKey(node.command, surface);
+            const labelVars = variant ? undefined : spec.labelVars?.(input);
+            const payload = node.payload ?? variant?.payload ?? spec.payloadFor?.(input);
             out.push({
                 key: node.variantId != null ? node.command + ":" + node.variantId : node.command,
-                label: input.t(node.labelKey ?? midiCommandLabelKey(node.command, surface)),
+                label: labelVars ? input.tVars(labelKey, labelVars) : input.t(labelKey),
                 shortcut:
                     variant != null
                         ? undefined
@@ -506,7 +509,7 @@ function toSpecs(
                       ? spec.checked(input)
                       : undefined,
                 separatorBefore: node.separatorBefore,
-                onSelect: () => input.onCommand(node.command, node.payload),
+                onSelect: () => input.onCommand(node.command, payload),
             });
             continue;
         }

@@ -280,6 +280,7 @@ pub fn initialize_process_state() {
 /// `models unavailable`。登记是幂等的，早调没有副作用。
 pub fn initialize_resources() {
     crate::editor::resources::initialize_models();
+    crate::editor::resources::log_frontend_directory_once();
 }
 
 /// 写一行诊断信息。

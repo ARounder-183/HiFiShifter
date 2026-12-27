@@ -698,50 +698,55 @@ export const KeybindingsDialog: React.FC<KeybindingsDialogProps> = ({ open, onOp
                     />
 
                     {/*
-                     * 右栏：唯一的滚动区。用 `min-h-0 flex-1` 参与外层 flex 布局，
-                     * 而不是写 `max-h-[Npx]` —— 后者会在滚动瓶颈里叠出第二条滚动条
+                     * 右栏：列表滚动区 + 可选的结果计数。计数放在右栏内部而不是
+                     * 整个 DialogSplit 底下，否则窄档上下堆叠时它会横跨整窗、
+                     * 与左栏分类导航重叠。
+                     *
+                     * 列表用 `min-h-0 flex-1` 参与外层 flex 布局，而不是写
+                     * `max-h-[Npx]` —— 后者会在滚动瓶颈里叠出第二条滚动条
                      * （见 `designSystemGates.test.ts` 的"有界滚动盒"门禁）。
                      */}
-                    <div
-                        ref={resultListRef}
-                        className="hs-scroll-gutter min-h-0 min-w-0 flex-1 overflow-y-auto custom-scrollbar"
-                    >
-                        {hasQuery ? (
-                            visibleEntries.length > 0 ? (
-                                <Flex direction="column" gap="1">
-                                    {visibleEntries.map((entry) =>
-                                        renderRow(entry.id, resolveGroupNavLabel(entry.group, tf)),
-                                    )}
-                                </Flex>
+                    <Flex direction="column" className="min-h-0 min-w-0 flex-1 gap-1">
+                        <div
+                            ref={resultListRef}
+                            className="hs-scroll-gutter min-h-0 min-w-0 flex-1 overflow-y-auto custom-scrollbar"
+                        >
+                            {hasQuery ? (
+                                visibleEntries.length > 0 ? (
+                                    <Flex direction="column" gap="1">
+                                        {visibleEntries.map((entry) =>
+                                            renderRow(entry.id, resolveGroupNavLabel(entry.group, tf)),
+                                        )}
+                                    </Flex>
+                                ) : (
+                                    <span className="hs-type-muted block px-2 py-4 text-center">
+                                        {tf("kb_no_results")}
+                                    </span>
+                                )
                             ) : (
-                                <span className="hs-type-muted block px-2 py-4 text-center">
-                                    {tf("kb_no_results")}
-                                </span>
-                            )
-                        ) : (
-                            <Flex direction="column" gap="3">
-                                {groupsToRender?.map(({ group, actions }) => (
-                                    <section key={group} className="flex flex-col gap-1">
-                                        {/*
-                                         * 粘性组标题：需要一个不透明背景，否则滚动时行
-                                         * 文字会从标题下面透出来。
-                                         */}
-                                        <h3 className="hs-type-section sticky top-0 z-10 m-0 bg-qt-panel py-1">
-                                            {tf(GROUP_LABEL_KEYS[group])}
-                                        </h3>
-                                        {actions.map((actionId) => renderRow(actionId))}
-                                    </section>
-                                ))}
-                            </Flex>
+                                <Flex direction="column" gap="3">
+                                    {groupsToRender?.map(({ group, actions }) => (
+                                        <section key={group} className="flex flex-col gap-1">
+                                            {/*
+                                             * 粘性组标题：需要一个不透明背景，否则滚动时行
+                                             * 文字会从标题下面透出来。
+                                             */}
+                                            <h3 className="hs-type-section sticky top-0 z-10 m-0 bg-qt-panel py-1">
+                                                {tf(GROUP_LABEL_KEYS[group])}
+                                            </h3>
+                                            {actions.map((actionId) => renderRow(actionId))}
+                                        </section>
+                                    ))}
+                                </Flex>
+                            )}
+                        </div>
+                        {hasQuery && (
+                            <span className="hs-type-caption shrink-0">
+                                {plural("kb_result_count", visibleEntries.length)}
+                            </span>
                         )}
-                    </div>
+                    </Flex>
                 </DialogSplit>
-
-                {hasQuery && (
-                    <span className="hs-type-caption shrink-0">
-                        {plural("kb_result_count", visibleEntries.length)}
-                    </span>
-                )}
             </Flex>
 
             {/* 冲突提示：按所属场景分组展示冲突项 */}

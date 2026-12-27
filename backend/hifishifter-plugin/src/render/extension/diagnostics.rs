@@ -251,6 +251,10 @@ impl ExtensionOwner {
             })
         });
         let stream = |index: usize| {
+            let locked_zero = self.streams[index]
+                .alignment_locked_zero
+                .load(Ordering::Acquire);
+            let locked_zero = (locked_zero != NO_POSITION).then_some(locked_zero);
             serde_json::json!({
                 "blocks": self.stream_blocks[index].load(Ordering::Acquire),
                 "playing": self.stream_playing_blocks[index].load(Ordering::Acquire),
@@ -272,6 +276,40 @@ impl ExtensionOwner {
                 "last_jump": self.streams[index].last_jump.load(Ordering::Acquire),
                 "rewinds": self.streams[index].clock_rewinds.load(Ordering::Acquire),
                 "passes": self.streams[index].pass.load(Ordering::Acquire),
+                // 磁带索引对齐：索引是否可用、查询覆盖、候选与歧义、锁定延迟。
+                "alignment_index_ready": self.streams[index]
+                    .alignment_index_ready
+                    .load(Ordering::Acquire),
+                "alignment_lookup_blocks": self.streams[index]
+                    .alignment_lookup_blocks
+                    .load(Ordering::Acquire),
+                "alignment_window_hits": self.streams[index]
+                    .alignment_window_hits
+                    .load(Ordering::Acquire),
+                "alignment_candidate_blocks": self.streams[index]
+                    .alignment_candidate_blocks
+                    .load(Ordering::Acquire),
+                "alignment_ambiguous_blocks": self.streams[index]
+                    .alignment_ambiguous_blocks
+                    .load(Ordering::Acquire),
+                "alignment_max_candidates": self.streams[index]
+                    .alignment_max_candidates
+                    .load(Ordering::Acquire),
+                "alignment_evidence_frames": self.streams[index]
+                    .alignment_evidence_frames
+                    .load(Ordering::Acquire),
+                "alignment_locked_zero": locked_zero,
+                "alignment_lock_latency_frames": self.streams[index]
+                    .alignment_lock_latency_frames
+                    .load(Ordering::Acquire),
+                "alignment_contradictions": self.streams[index]
+                    .alignment_contradictions
+                    .load(Ordering::Acquire),
+                // 被域规则压掉的 hint 位置锚：> 0 说明这条流曾经「按旧规则会锚在
+                // hint 上」，但钉住域的 Auto 现在拒绝它。
+                "anchor_position_suppressed": self.streams[index]
+                    .anchor_position_suppressed
+                    .load(Ordering::Acquire),
             })
         };
         // 【位置记账的汇总读数】三条流加起来：位置由计数器推进的块数、宿主纠正的次数、

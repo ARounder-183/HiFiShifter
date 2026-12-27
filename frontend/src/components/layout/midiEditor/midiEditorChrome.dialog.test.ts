@@ -807,16 +807,25 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 四", () => {
     it("G-PITCH-SOURCE-ENTRY：冷启动不是一片灰，掩码与准入同源", () => {
         const specs = stripSourceComments(commandRegistrySource());
         /*
-         * 取最高音 / 取最低音**没有** disabled：来源关着时点它 = 以这条规则打开来源。
+         * 开关 / 设置**没有** disabled：来源关着时也要能打开设置并重新开启。
          * 断言看的是条目自身的文本块 —— 整份注册表里其它条目当然有 disabled。
          */
-        for (const command of ["pitchSourceHighest", "pitchSourceLowest"]) {
+        for (const command of ["pitchSourceEnabled", "pitchSourceRules"]) {
             const start = specs.indexOf("    " + command + ": {");
             expect(start, command + " 不在注册表里").toBeGreaterThan(-1);
             const end = specs.indexOf("\n    },", start);
             const body = specs.slice(start, end);
             expect(body, command + " 仍然被 !pitchSource 挡住").not.toContain("disabled");
+            expect(body, command + " 没有看能力位").toContain("state.caps.canChangePitchSource");
         }
+        // 以命中音符的通道为参考：看的是指针命中的通道，不要求选区，也不改静音。
+        const noteChannel = specs.indexOf("    pitchSourceFromNoteChannel: {");
+        expect(noteChannel, "pitchSourceFromNoteChannel 不在注册表里").toBeGreaterThan(-1);
+        const noteChannelBody = specs.slice(noteChannel, specs.indexOf("\n    },", noteChannel));
+        expect(noteChannelBody).toContain("state.pointerNoteChannel != null");
+        expect(noteChannelBody, "按通道取参考不能要求 canMuteOthers").not.toContain(
+            "canMuteOthers",
+        );
         // "仅以选中音符为来源"会改音符 ⇒ 插件里整项消失（能力不可用 ⇒ 整项消失）。
         expect(specs).toContain("state.caps.canMuteOthers");
         // 命令层不再自己扫下标：掩码只来自注入的那个数组。
@@ -863,8 +872,12 @@ describe("MIDI 编辑器与参数编辑器的 chrome 同源 · 四", () => {
          * 之后，「来源」页没有了；规则仍然只有**一个**编辑表面 —— `MidiPitchSourceDialog`
          * 里的 `MidiPitchSourceForm`。开关与"谁驱动谁"在画布顶部的参考横幅上。
          */
-        expect(stripSourceComments(midiSource("MidiPitchSourceDialog.tsx"))).toContain(
+        // 共享窗口是唯一编辑表面：编辑器与时间轴都经它渲染同一个表单。
+        expect(stripSourceComments(midiSource("MidiPitchReferenceDialog.tsx"))).toContain(
             "<MidiPitchSourceForm",
+        );
+        expect(stripSourceComments(midiSource("MidiPitchSourceDialog.tsx"))).toContain(
+            "<MidiPitchReferenceDialog",
         );
         expect(existsSync(join(MIDI_DIR, "MidiPitchSourcePanel.tsx"))).toBe(false);
         // 表单本身仍然不写命令名：它只摆控件、把改动交给调用方。

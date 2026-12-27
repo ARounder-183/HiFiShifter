@@ -111,7 +111,7 @@ export function MidiVelocityDialog({
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
             ]}
         >
-            <AppForm>
+            <AppForm labelWidth="md" booleanRow="aligned">
                 <AppField label={t("midi_velocity_mode")}>
                     <AppSegmentedControl
                         className="w-full"

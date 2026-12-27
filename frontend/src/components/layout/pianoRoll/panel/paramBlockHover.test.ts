@@ -4,6 +4,7 @@ import { createTimelineAxis } from "../../renderKernel/timelineAxis.js";
 import type { PianoRollKernelHost } from "../kernel/host/pianoRollKernelHost";
 import type { ParamBlock } from "../paramBlocks";
 import { handleParamBlockHover, type ParamBlockHoverDeps } from "./paramBlockHover";
+import { layoutParamBlockSeam, type ParamBlockSeamGeometry } from "../paramBlockSeam";
 
 type HitRect = ReturnType<PianoRollKernelHost["getParamBlockHitRects"]>[number];
 
@@ -17,8 +18,7 @@ const HIT_RECTS: readonly HitRect[] = [
         heightPx: 20,
         averageValue: 60,
         centerYPx: 10,
-        selected: true,
-        transitionHandle: { sec: 1, leftId: "a", rightId: "b", widthSec: 0.01 },
+        selected: false,
     },
     {
         id: "b",
@@ -29,9 +29,17 @@ const HIT_RECTS: readonly HitRect[] = [
         averageValue: 62,
         centerYPx: 10,
         selected: false,
-        transitionHandle: null,
     },
 ];
+
+const seam = { key: "a@200", leftId: "a", rightId: "b", boundarySec: 1, halfWidthSec: 0 };
+const SEAM_GEOMETRY: ParamBlockSeamGeometry = layoutParamBlockSeam({
+    seam,
+    left: HIT_RECTS[0]!,
+    right: HIT_RECTS[1]!,
+    axis: createTimelineAxis({ pxPerSec: 100, scrollLeftPx: 0 }),
+    viewportHeightPx: 200,
+});
 
 function block(id: string, startSec: number, endSec: number): ParamBlock {
     return {
@@ -61,12 +69,13 @@ function pointerEvent(args: {
 
 function makeDeps(overrides: Partial<ParamBlockHoverDeps> = {}) {
     const hoveredParamBlockIdRef = { current: null as string | null };
-    const hoveredTransitionLeftIdRef = { current: null as string | null };
+    const hoveredSeamKeyRef = { current: null as string | null };
     const setCanvasCursor = vi.fn();
     const invalidate = vi.fn();
     const host = {
         getAxis: () => createTimelineAxis({ pxPerSec: 100, scrollLeftPx: 0 }),
         getParamBlockHitRects: () => HIT_RECTS,
+        getParamBlockSeamLayouts: () => [SEAM_GEOMETRY],
     } as unknown as PianoRollKernelHost;
     const deps: ParamBlockHoverDeps = {
         paramBlockToolActive: true,
@@ -74,7 +83,7 @@ function makeDeps(overrides: Partial<ParamBlockHoverDeps> = {}) {
         paramBlocksWithValues: [block("a", 0, 1), block("b", 1, 2)],
         hostRef: { current: host },
         hoveredParamBlockIdRef,
-        hoveredTransitionLeftIdRef,
+        hoveredSeamKeyRef,
         isCreateGesture: () => false,
         getDefaultCanvasCursor: () => "crosshair",
         setCanvasCursor,
@@ -84,7 +93,7 @@ function makeDeps(overrides: Partial<ParamBlockHoverDeps> = {}) {
     return {
         deps,
         hoveredParamBlockIdRef,
-        hoveredTransitionLeftIdRef,
+        hoveredSeamKeyRef,
         setCanvasCursor,
         invalidate,
     };
@@ -120,14 +129,13 @@ describe("handleParamBlockHover", () => {
         expect(setCanvasCursor).toHaveBeenLastCalledWith("ew-resize");
     });
 
-    it("claims the transition handle and keys it by the left block id", () => {
-        const { deps, hoveredParamBlockIdRef, hoveredTransitionLeftIdRef, setCanvasCursor } =
-            makeDeps();
-        /* 手柄圆点在块右边界正上方 6px（outsetY），命中区 ±7px。 */
-        expect(handleParamBlockHover(deps, pointerEvent({ clientX: 100, clientY: -6 }))).toBe(true);
+    it("claims the seam anchor without needing a selected block and keys it by seam key", () => {
+        const { deps, hoveredParamBlockIdRef, hoveredSeamKeyRef, setCanvasCursor } = makeDeps();
+        /* Width 0: the 24x24 anchor sits below the block top with a clear gap. */
+        expect(handleParamBlockHover(deps, pointerEvent({ clientX: 100, clientY: 40 }))).toBe(true);
         expect(setCanvasCursor).toHaveBeenLastCalledWith("ew-resize");
-        expect(hoveredTransitionLeftIdRef.current).toBe("a");
-        expect(hoveredParamBlockIdRef.current).toBe("a");
+        expect(hoveredSeamKeyRef.current).toBe(seam.key);
+        expect(hoveredParamBlockIdRef.current).toBeNull();
     });
 
     it("keeps the drag cursor while a gesture is running", () => {

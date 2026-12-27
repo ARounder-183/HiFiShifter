@@ -19,6 +19,10 @@ import {
 import { sharedFadeShape, sortAndFilterFadedClips } from "./clipFadeContext";
 import { resolveClipContentKind } from "../../../utils/clipContentKind";
 import { clipHasMidiTake, listMidiTakes } from "../../../utils/takeContentKind";
+import {
+    resolveMidiClipPitchSourceTarget,
+    resolveMidiClipSourcePath,
+} from "../../../features/midiEditor/pitchSourceTarget";
 
 // ── 条目类型 ────────────────────────────────────────────────────────────────
 
@@ -30,6 +34,8 @@ export interface ClipMenuItem {
     shortcut?: string;
     disabled?: boolean;
     danger?: boolean;
+    /** 可勾选开关（`role=menuitemcheckbox`）；缺省 = 普通菜单项。 */
+    checked?: boolean;
 }
 
 /** 一层子菜单。children 已经过分隔线收敛，渲染端不必再管。 */
@@ -102,6 +108,8 @@ export type ClipMenuEntry =
  */
 export interface ClipMenuPitchReferenceCandidate {
     readonly clipId: string;
+    /** 候选的源 Take（active 为 MIDI 优先，否则第一条 MIDI Take）。 */
+    readonly takeId: string | null;
     /** 已经拼好的显示名（片段名 + 起点）。 */
     readonly label: string;
     /** 所在轨道名（多于一条轨道时用作分组标题）。 */
@@ -340,7 +348,7 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
     const item = (
         key: string,
         label: string,
-        extra: Partial<Pick<ClipMenuItem, "shortcut" | "disabled" | "danger">> = {},
+        extra: Partial<Pick<ClipMenuItem, "shortcut" | "disabled" | "danger" | "checked">> = {},
     ): ClipMenuItem => ({ kind: "item", key, label, ...extra });
 
     if (isMulti) {
@@ -492,14 +500,6 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
                         isMulti ? t("ctx_replace_midi_all") : t("ctx_replace_midi"),
                     ),
                 );
-            }
-            /*
-             * 「按轨道拆分」是**事后动作**：导入时不再问"要不要分轨"，用户看到内容
-             * 之后才决定。它要建新片段，因此与"替换 MIDI"共用 `caps.midiAsClip`
-             * —— 插件里片段归宿主，拆不出来（该能力位在插件里恒为 false）。
-             */
-            if (anyMidiContent && available.splitMidi && caps.midiSplitTracks === true) {
-                takeChildren.push(item("split-midi-tracks", t("ctx_split_midi_tracks")));
             }
         }
     }
@@ -686,11 +686,42 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
                         : t("ctx_midi_monitor_off"),
                     { disabled: available.midiPreview === false },
                 ),
-                item("midi-as-pitch-ref", t("ctx_midi_as_pitch_ref")),
             );
         }
-        if (!isMulti && isPitchClip(clip) && available.midiTake) {
-            out.push(item("midi-clear-pitch-ref", t("ctx_midi_clear_pitch_ref")));
+        /*
+         * 音高参考：**状态与目标只认一个解析器**（`resolveMidiClipPitchSourceTarget`）。
+         *
+         * 旧实现无条件渲染「作为音高参考」、只在旧 `pitch_reference` 种类上渲染取消项 ——
+         * 新 MIDI Take 打开后关不掉。现在是一条固定标签的 checked 开关（开/关同一项）
+         * 加一条设置入口；旧 `pitch_reference` 只有镜像、没有可写状态时只留它自己的
+         * 一条旧停用路径，绝不与新开关并排出现。
+         */
+        const pitchSourceTarget = !isMulti ? resolveMidiClipPitchSourceTarget(clip) : null;
+        if (pitchSourceTarget && available.midiTake) {
+            if (pitchSourceTarget.legacyOnly) {
+                out.push(item("midi-clear-pitch-ref", t("midi_reference_close")));
+            } else {
+                out.push(
+                    item("midi-as-pitch-ref", t("midi_pitch_source_enabled"), {
+                        checked: pitchSourceTarget.enabled,
+                    }),
+                    item("midi-pitch-source-settings", t("midi_pitch_source_rules")),
+                );
+            }
+        }
+        /*
+         * 「按轨道拆分 MIDI」：独立版用 `caps.midiAsClip`（能建 / 能改 MIDI 片段），
+         * 插件形态才看宿主能力位。**只在 active take 有源文件路径时出现** ——
+         * 后端重读的就是那条路径，缺了它入口只会点了必失败。
+         */
+        if (
+            !isMulti &&
+            anyMidiContent &&
+            available.splitMidi &&
+            resolveMidiClipSourcePath(clip) != null &&
+            (pluginMode ? caps.midiSplitTracks === true : caps.midiAsClip)
+        ) {
+            out.push(item("split-midi-tracks", t("ctx_split_midi_tracks")));
         }
         return out;
     });
@@ -741,16 +772,18 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
                     if (candidate.trackName !== trackName) continue;
                     children.push(
                         item(
-                            "pitch-reference-attach:" + candidate.clipId,
-                            (current?.clipId === candidate.clipId ? "\u2713 " : "\u2003 ") +
-                                candidate.label,
+                            "pitch-reference-attach:" +
+                                candidate.clipId +
+                                ":" +
+                                (candidate.takeId ?? ""),
+                            (current?.clipId === candidate.clipId &&
+                            (candidate.takeId == null || current.takeId === candidate.takeId)
+                                ? "\u2713 "
+                                : "\u2003 ") + candidate.label,
                         ),
                     );
                 }
             }
-        }
-        if (current != null) {
-            children.push(item("pitch-reference-clear", t("midi_reference_attach_clear")));
         }
         return [
             {

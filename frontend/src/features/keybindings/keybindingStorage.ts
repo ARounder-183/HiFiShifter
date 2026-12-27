@@ -150,13 +150,31 @@ export function migrateStretchSplit(raw: Record<string, unknown>): {
 }
 
 /**
+ * 命令带从 MIDI 局部动作升级为应用级动作。用户改过的旧键位必须跟随;
+ * 新 id 已有显式覆盖时以新的为准, 随后删除旧 key 防止下次加载又复活。
+ */
+const LEGACY_COMMAND_PALETTE_ACTION = "midiEditor.commandPalette";
+const COMMAND_PALETTE_OPEN_ACTION = "commandPalette.open";
+
+function migrateCommandPaletteOpen(overrides: StoredKeybindingOverrides): boolean {
+    const legacy = overrides[LEGACY_COMMAND_PALETTE_ACTION];
+    if (legacy == null) return false;
+    if (overrides[COMMAND_PALETTE_OPEN_ACTION] == null) {
+        overrides[COMMAND_PALETTE_OPEN_ACTION] = legacy;
+    }
+    delete overrides[LEGACY_COMMAND_PALETTE_ACTION];
+    return true;
+}
+
+/**
  * 从 localStorage 加载用户自定义的快捷键覆盖项（含一次性迁移 + 形状归一）。
  */
 export function loadKeybindingOverrides(): KeybindingOverrides {
     const raw = readRaw();
     if (raw === null) return {};
     const { overrides, migrated } = migrateStretchSplit(raw);
-    if (migrated) {
+    const paletteMigrated = migrateCommandPaletteOpen(overrides);
+    if (migrated || paletteMigrated) {
         // 立即回写（带标记位），避免每次启动重复迁移。
         saveKeybindingOverrides(normalizeStoredBindingShape(overrides), {
             flags: { [MIGRATION_FLAG]: true },

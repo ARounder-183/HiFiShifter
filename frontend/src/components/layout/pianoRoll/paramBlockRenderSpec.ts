@@ -3,11 +3,12 @@
  *
  * 所有预览（canonical / drag / resize / create / transition）都必须从完整的
  * 块列表经过这里生成 `PianoRollParamBlockSpec`。调用方只能覆盖几何字段，
- * 不能手写 blocks 数组；否则 transitionHandle、contiguous 标记与标签会在预览
- * 分支里悄悄丢失，表现为拖拽时连接线整层消失、松手后又跳回来。
+ * 不能手写 blocks 数组；否则 seams、contiguous 标记与标签会在预览分支里悄悄丢失，
+ * 表现为拖拽时接缝合把手整层消失、松手后又跳回来。
  */
 import type { PianoRollParamBlockSpec } from "./kernel/host/pianoRollKernelData";
-import { formatParamBlockLabel, paramBlockTransitionHandles } from "./paramBlocks";
+import { formatParamBlockLabel } from "./paramBlocks";
+import { listParamBlockSeams } from "./paramBlockSeam";
 
 export interface ParamBlockRenderBlock {
     readonly id: string;
@@ -48,8 +49,6 @@ export interface ParamBlockSpecColors {
     readonly groupedFillRgba?: readonly [number, number, number, number];
     readonly topHighlightRgba?: readonly [number, number, number, number];
     readonly transitionRgba?: readonly [number, number, number, number];
-    readonly transitionPointRgba?: readonly [number, number, number, number];
-    readonly transitionPointRadiusPx?: number;
     readonly topHighlightPx?: number;
     readonly cornerRadiusPx?: number;
 }
@@ -67,7 +66,7 @@ function sortParamBlockRenderBlocks<
  * 从完整块列表构建块规格。
  *
  * - contiguous 只由最终几何决定；
- * - transitionHandle 只挂在相接关系左侧的 run 上，宽度取左块 transitionSec；
+ * - seams 由同一份排序块列表一次派生（接缝是一等对象，不挂在某一块上）；
  * - 同一逻辑块（userBlockId ?? id）的全部 run 共享一个标签序号。
  */
 export function buildParamBlockRenderSpec(args: {
@@ -80,12 +79,11 @@ export function buildParamBlockRenderSpec(args: {
     readonly curveOwned?: boolean;
 }): PianoRollParamBlockSpec {
     const sorted = sortParamBlockRenderBlocks(args.blocks);
-    const handles = paramBlockTransitionHandles(sorted);
+    const seams = listParamBlockSeams(sorted);
     // Only known, equal source identities can be contiguous. Two unknown
     // sources must never be treated as the same Clip/Take/cycle.
     const sameSource = (a: ParamBlockRenderBlock | undefined, b: ParamBlockRenderBlock) =>
         a?.sourceKey !== undefined && a.sourceKey === b.sourceKey;
-    const handleByLeftId = new Map(handles.map((handle) => [handle.leftId, handle]));
     return {
         curveOwned: args.curveOwned ?? true,
         param: args.param,
@@ -93,7 +91,6 @@ export function buildParamBlockRenderSpec(args: {
         valueMax: args.valueMax,
         valueToY: args.valueToY,
         blocks: sorted.map((block, index) => {
-            const handle = handleByLeftId.get(block.id);
             const previous = sorted[index - 1];
             const next = sorted[index + 1];
             return {
@@ -105,19 +102,11 @@ export function buildParamBlockRenderSpec(args: {
                     Math.abs(previous!.endSec - block.startSec) < 1e-6,
                 contiguousEnd:
                     sameSource(next, block) && Math.abs(next!.startSec - block.endSec) < 1e-6,
-                transitionHandle:
-                    handle === undefined
-                        ? null
-                        : {
-                              sec: handle.sec,
-                              leftId: handle.leftId,
-                              rightId: handle.rightId,
-                              widthSec: handle.transitionSec,
-                          },
                 label: block.label ?? formatParamBlockLabel(block.averageValue, args.param),
                 centerPolicy: block.centerPolicy ?? "live",
             };
         }),
+        seams,
         ...args.colors,
     };
 }

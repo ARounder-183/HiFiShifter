@@ -31,16 +31,22 @@ function build(blocks: readonly ParamBlockRenderBlock[]) {
 }
 
 describe("buildParamBlockRenderSpec", () => {
-    it("computes contiguous flags and transition handles from final geometry", () => {
+    it("computes contiguous flags and top-level seams from final geometry", () => {
         const spec = build([
             block({ id: "a", startSec: 0, endSec: 1, transitionSec: 0.2, sourceKey: "s|t|0" }),
             block({ id: "b", startSec: 1, endSec: 2, sourceKey: "s|t|0" }),
         ]);
-        expect(spec.blocks[0]).toMatchObject({
-            contiguousEnd: true,
-            transitionHandle: { sec: 1, leftId: "a", rightId: "b", widthSec: 0.2 },
-        });
-        expect(spec.blocks[1]).toMatchObject({ contiguousStart: true, transitionHandle: null });
+        expect(spec.blocks[0]).toMatchObject({ contiguousEnd: true });
+        expect(spec.blocks[1]).toMatchObject({ contiguousStart: true });
+        expect(spec.seams).toEqual([
+            {
+                key: "a@200",
+                leftId: "a",
+                rightId: "b",
+                boundarySec: 1,
+                halfWidthSec: 0.2,
+            },
+        ]);
     });
 
     it("does not connect non-adjacent blocks", () => {
@@ -48,7 +54,7 @@ describe("buildParamBlockRenderSpec", () => {
             block({ id: "a", startSec: 0, endSec: 1 }),
             block({ id: "b", startSec: 2, endSec: 3 }),
         ]);
-        expect(spec.blocks.every((item) => item.transitionHandle === null)).toBe(true);
+        expect(spec.seams).toEqual([]);
         expect(spec.blocks.every((item) => !item.contiguousStart && !item.contiguousEnd)).toBe(
             true,
         );
@@ -77,8 +83,9 @@ describe("buildParamBlockRenderSpec", () => {
             }),
             block({ id: "b", startSec: 1, endSec: 2, sourceKey: "B|take|0" }),
         ]);
-        expect(spec.blocks[0]).toMatchObject({ contiguousEnd: false, transitionHandle: null });
+        expect(spec.blocks[0]).toMatchObject({ contiguousEnd: false });
         expect(spec.blocks[1]).toMatchObject({ contiguousStart: false });
+        expect(spec.seams).toEqual([]);
     });
 
     it("keeps adjacency for blocks from one source", () => {
@@ -92,10 +99,16 @@ describe("buildParamBlockRenderSpec", () => {
             }),
             block({ id: "b", startSec: 1, endSec: 2, sourceKey: "A|take|0" }),
         ]);
-        expect(spec.blocks[0]).toMatchObject({
-            contiguousEnd: true,
-            transitionHandle: { leftId: "a", rightId: "b" },
-        });
+        expect(spec.blocks[0]).toMatchObject({ contiguousEnd: true });
+        expect(spec.seams).toEqual([
+            {
+                key: "a@200",
+                leftId: "a",
+                rightId: "b",
+                boundarySec: 1,
+                halfWidthSec: 0.2,
+            },
+        ]);
     });
 
     it("selected only changes the presentation field, not geometry", () => {

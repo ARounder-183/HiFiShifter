@@ -461,7 +461,7 @@ impl ExtensionOwner {
             );
             return;
         }
-        // 【一次发布，两样东西】包络与样本必须同代（见 `anchor_probe::TapeProbe`）。
+        // 【一次发布】内容索引必须与 raw tape 同代（见 `tape_index::TapeProbe`）。
         // `publish_shared` 是这里唯一能同时做到「发布」与「留下一个 Arc 给定位器」的
         // 入口；`raw_tape()` 已经 `compact_mono` 过，所以不走 `publish` 那条会原地改
         // 缓冲的路径。
@@ -469,7 +469,11 @@ impl ExtensionOwner {
         match self.raw_tape.publish_shared(snapshot.clone()) {
             Ok(()) => {
                 self.raw_tape_revision.store(revision, Ordering::Release);
-                self.capture.publish_tape_probe(snapshot);
+                if let Some(probe) = crate::capture::tape_probe_from_snapshot(snapshot) {
+                    self.capture.publish_tape_probe_object(probe);
+                } else {
+                    self.capture.clear_tape_probe();
+                }
             }
             Err(error) => log::warn!("[capture] raw tape publish failed: {error:?}"),
         }
@@ -527,11 +531,11 @@ impl ExtensionOwner {
 
     /// 当前 **UI 播放头修正量**（帧）：宿主喂入位领先它自己的光标多少。
     ///
-    /// 【为什么捕获状态也要读它】捕获区间（`runs` / 当前位置）记在**喂入域** ——
-    /// 磁带记账必须如此，素材的工程位置由它决定。但时间轴上的红色捕获带与参数编辑器
-    /// 标尺上的红条是**展示**，必须和用户看到的宿主光标同域（见
-    /// `StreamBlock::playhead_offset`）。此前只有播放头减了这个量，两条捕获带没减，
-    /// 于是 VEGAS 里光标已经对齐、带子整体右偏一个渲染领先量。
+    /// 只供**实时播放头**使用（`clock.update` / `publish_capture_block`）。捕获带的
+    /// 几何（`CaptureSpan.runs` / `start_frame` / `end_frame` / `position_frame`）已经是
+    /// `Recorder::covered_runs()` 映射后的**工程内容帧域**，与最终 Clip 同域；绝不能再减
+    /// 这个量。VEGAS 的 0.35 s 提前正是把播放头域修正量误借给 `capture_status` 造成的。
+    #[allow(dead_code)] // 保留给播放头/诊断调用方；生产路径读的是同值的 StreamBlock 字段。
     pub(crate) fn ui_playhead_offset(&self) -> i64 {
         self.streams[ProcessStream::Realtime.index()]
             .playhead_offset

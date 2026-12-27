@@ -529,7 +529,8 @@ export const paramsApi = {
         sourceClipId: string,
         /** **源**片段的 take；`null` = 源片段的 active take。目标 take 由后端取 active。 */
         takeId: string | null,
-        options?: { channels: number; flatten: "highest" | "lowest"; fill_gaps: boolean },
+        /** 必须显式传：省略会在后端重置为默认规则（见 invoke.ts 的说明）。 */
+        options: { channels: number; flatten: "highest" | "lowest"; fill_gaps: boolean },
     ) =>
         invoke<TimelineResult & { ok: boolean; error?: string }>(
             "attach_midi_pitch_source",

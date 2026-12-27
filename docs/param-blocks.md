@@ -64,13 +64,13 @@ game baseline                      playback_rate / reverse        参数块编�
 
 - **设计原则：参数块选择是选择工具族的对象级子模式，不是第三个顶级工具。** 工具族只有选择（range / block）与绘制（draw / line / vibrato）；`block = toolMode === "select" && selectToolMode === "block"`。块层**是否绘制**是**派生**的，不落状态：`isParamBlockLayerVisible({ alwaysShowParamBlocks, toolMode, selectToolMode })` 是唯一判据，语义是「常显设置 ∨ 块选择子模式」。工具栏的「永远显示参数块」是**功能设置**（默认关），它只写自己 —— 不随工具切换改变，也不会反向改工具 / 选择子模式（旧实现「关闭图层就把子模式收回 range」已删除）。
 - 块选择没有独立状态：选区（selectionRef / selectionUi）是唯一真值，块高亮由「完整覆盖」派生。一个逻辑块的全部可见 run 都被选区覆盖，它才进入 selectedParamBlockIds。
-- 逻辑块身份是 userBlockId ?? id。多 run 用户块在点击、Ctrl 切换、Shift 范围、拖动、删除、编组、取消编组、归一化、恢复与菜单计数中都是一个单位；只有绘制 / 命中 / 过渡手柄看单个 run。
+- 逻辑块身份是 userBlockId ?? id。多 run 用户块在点击、Ctrl 切换、Shift 范围、拖动、删除、编组、取消编组、归一化、恢复与菜单计数中都是一个单位；只有绘制 / 命中 / 接缝把手看单个 run。
 - Ctrl / Cmd + 点击块：切换该逻辑块的成员资格。Shift + 点击块：从锚点到目标块按整块范围选择；Ctrl + Shift 退化为普通单选。Alt + 点击块：在点击位置分割（默认绑定，可在快捷键设置修改）；Ctrl+Alt 在块上回退为 Ctrl 选择。
 - 点击与拖动以二维 3px 死区区分。Shift 点击/拖动都从锚点到目标按整块范围选择，拖动直接使用该范围作为拖动集合；Ctrl 点击移除块后不会启动拖动。Alt 点击分割在水平或纵向拖动越过死区后自动取消，进入普通块拖动。
-- 块选择动作同时写入参数编辑器选区；在 range / block 之间切换不清空选区，块高亮只在块子模式时显示 —— 选区本身跨工具保留（设计如此），但「选中」在画面上是一组**交互 affordance**（高亮填充、过渡手柄、可拖光标）。因此非块选择模式下即使常显开启，块层**只显示**：没有 hover 高亮、没有选中高亮、没有过渡手柄、点不动。块选择模式内的背景拖动会把碰到的逻辑块扩展为全部 run，保证高亮与 Delete / Group 的作用域一致。块选择模式 Ctrl/Cmd+A 只选择块实际覆盖的帧区间（多 run 全部纳入），块间空隙与轨道头尾不选；无块时清空。
+- 块选择动作同时写入参数编辑器选区；在 range / block 之间切换不清空选区，块高亮只在块子模式时显示 —— 选区本身跨工具保留（设计如此），但「选中」在画面上是一组**交互 affordance**（高亮填充、接缝把手、可拖光标）。因此非块选择模式下即使常显开启，块层**只显示**：没有 hover 高亮、没有选中高亮、没有接缝把手、点不动。块选择模式内的背景拖动会把碰到的逻辑块扩展为全部 run，保证高亮与 Delete / Group 的作用域一致。块选择模式 Ctrl/Cmd+A 只选择块实际覆盖的帧区间（多 run 全部纳入），块间空隙与轨道头尾不选；无块时清空。
 - 锚点只服务 Shift：普通点击、Ctrl 点击、Shift 点击都会更新锚点；背景拖动结束落在起点块；右键空白拖动追加后按「原锚点 → 选区首块 → 播放头块」回退；清空 / 根切换清空。
 - 组伸缩与删除递归保留 baseCover：组的基块所有权等于全部叶子 child 的 baseCover 并集；被缩掉 / 丢弃的 base 派生 child 生成墓碑，避免基块复活。组 resize 保持组 id；根块组按 child 生成多个 run，不填满空隙。
-- 右键块体拖动 = 幅度调整：复用选择族的 `createSelectionAmplifier` / `transformSelectionByRightDrag`，上拖放大、下拖平滑，百分比浮窗与参数线选择同源；右键块体单击 = 块菜单。右键空白拖动 = 追加参数选区；右键空白单击 = 块菜单。块菜单顶部只有「参数块」子菜单，标准参数命令与参数线选择共用 `EditContextMenu` 的唯一描述表。
+- 右键块体拖动 = 幅度调整：复用选择族的 `createSelectionAmplifier` / `transformSelectionByRightDrag`，上拖放大、下拖平滑，百分比浮窗与参数线选择同源；右键块体单击 = 块菜单。右键空白拖动 = 追加参数选区；右键空白单击 = 块菜单。块菜单把块命令与标准参数命令平铺成一级菜单，中间以分组标题「标准参数操作」分隔；标准参数命令与参数线选择共用 `EditContextMenu` 的唯一描述表。
 - 新建块：`modifier.paramBlockCreate`（默认 Alt）在空白拖动 = 普通新建并平移原曲线；`modifier.paramBlockCreateFlat`（默认 Ctrl+Alt）在空白拖动 = 新建并把当前参数线拉平。pitch 拉平保留 0 未浊哨兵，非 pitch 全部填平。普通 Alt 不再隐式拉平。创建开始后补按 / 松开 Ctrl 会实时切换普通与平直形态，提交使用最后一次预览形态。
 - 分割：除播放头分割外，`modifier.paramBlockSplitAtClick`（默认 Alt）支持左键点击块内位置分割；点击与拖动以 3px 死区区分，拖动超过死区回到普通块拖动。Ctrl+Alt 在块上按 Ctrl 选择处理，不创建、不分割。分割完成后只选中右侧结果；分割点左侧的旧选中项取消，右侧既有选中项保留。
 - 多选纵向拖动：按逻辑块解析每个选中块的起点中心，再扇出到它的全部 run；未选中块不进入拖动成员，提交时也只写选中逻辑块的 `value`。
@@ -86,7 +86,7 @@ game baseline                      playback_rate / reverse        参数块编�
 - 结构命令（分割 / 删除 / 编组 / 还原 / 从选区新建）与外部历史 / 布局 / 参数变化统一走 invalidateParamBlockVisualPreviews：拖动快照、resize / create 预览、事务曲线一次性撤下，避免旧预览在结构编辑后覆盖 canonical。视觉 epoch 同时记录参数名与**结构令牌**（`paramBlockStructureToken`：块 id / 几何 / 过渡宽度 / 删除标记 / baseCover 的指纹）。**不**记录 revision —— 它在前端是内容代次、在后端是 CAS 代次，两者不可比；旧实现拿它做「自身提交归属」（`ownedEditRevision`），于是服务端回包一落地就撤掉自己的预览（回弹的根因）。结构令牌只在形状变化时变化，所以自身提交永不撤销自己的预览，第三方结构编辑立即失效。
 - paramBlockSpec 是纯投影，不在 useMemo 里写 ref；清理放在 layout effect（早于 paint）。拖动提交前校验全分辨率窗口与编辑集 revision，缺帧 / 结构变化直接取消，不写 0。
 - **预览释放只有一条判据**（`paramBlockPreviewRelease`）：这次提交产生的权威已经可见。带曲线补丁的提交必须同时满足「已落地的权威曲线代次 ≥ 提交回包里的新代次 ∧ 权威水位在提交之后确认 ∧ 当前窗口包含提交片段」；纯布局提交才退回几何相等。旧实现用「本地派生几何已经等于预览几何」判断，而 `setParamBlockState` 是同步提交 —— 那个条件在 pointerup 之后一次渲染就成立，于是预览被撤、曲线回旧值、块按旧曲线重新采样，用户看到「先回弹旧参数、再生效新参数」。超时（2s）之前必须先 `flushReadback()` 对账再撤，否则撤下的第一帧仍是旧曲线。
-- **权威代次只有一个单位**：后端 `param_curve_revision`（`ParamAuthoritySnapshot.curveRevision`）。旧实现同时存在「本地取数计数器」与「后端代次」两个数，过渡手柄存前者、比后者，判据几乎永远为假 —— 每次拖完过渡手柄都要等满 2s 超时才释放预览。提交回包里的新代次（`curveRevisionCommitted`）是唯一证据：没有它就不放行，本地计数器再大也没用。
+- **权威代次只有一个单位**：后端 `param_curve_revision`（`ParamAuthoritySnapshot.curveRevision`）。旧实现同时存在「本地取数计数器」与「后端代次」两个数，接缝把手存前者、比后者，判据几乎永远为假 —— 每次拖完接缝把手都要等满 2s 超时才释放预览。提交回包里的新代次（`curveRevisionCommitted`）是唯一证据：没有它就不放行，本地计数器再大也没用。
 - 新建 / 伸缩 / 过渡的预览事务在提交时记下「依据的曲线代次」「提交时的权威水位」与「提交的曲线片段」（`curveRevisionAtStart` / `authorityRequestSeqAtCommit` / `committedSegments`），提交成功后补上回包里的新代次（`curveRevisionCommitted`）；没有这四个字段就无法回答「权威有没有前进过」。
 - **音高视图有三层语义不同的线**，不得合并：
     - 灰色虚线 `pv.orig`：根轨道组的**单值合成**原始线（`assemble_pitch_orig_from_cache`）。重叠 Clip 与音高参考块在同一帧竞争后只留一个值。
@@ -106,7 +106,7 @@ game baseline                      playback_rate / reverse        参数块编�
 
 - 工具栏上的按钮是「**永远显示参数块**」（`alwaysShowParamBlocks`，默认关），不是「当前图层可见吗」的指示灯。它的 `aria-pressed` 读设置值 —— 块选择模式下图层**总是**可见，与这个设置无关。
 - 六种组合（`isParamBlockLayerVisible`）：块选择模式 ⇒ 恒可见；选择族 range / 绘制族 ⇒ 只看设置。设置与工具**互不写入**：切工具不改设置，改设置不改工具。
-- 可见 ≠ 可交互：非块选择模式下块层只画，不产生 hover、选中高亮、过渡手柄与命中。
+- 可见 ≠ 可交互：非块选择模式下块层只画，不产生 hover、选中高亮、接缝把手与命中。
 - 代价：自动音节分析只在「块层真的在画」时跑（没有分析结果就没有块），所以常开图层意味着每次打开参数编辑器都会跑一次模型推理 —— 这也是它默认关闭的理由。
 
 ## 指针优先级
@@ -117,18 +117,29 @@ game baseline                      playback_rate / reverse        参数块编�
 2. 右键空白 → 追加参数选区（单击 = 块菜单）。
 3. `Ctrl+Alt` 在块上 → 回退为 Ctrl 选择（不新建、不分割）。
 4. `Alt` 在块上 → 在点击处分割（越过 3px 死区后取消，回到普通块拖动）。
-5. 过渡手柄 → 左右拖动改交叉淡化宽度。
+5. 接缝把手 / 圆滑轨端帽 → 左右拖动改接缝半宽（指针到接缝的距离即新半宽）。
 6. 块边缘 → 左右拖动伸缩。
 7. 块体 → 选择 / 纵向拖动。
 8. 空白 + `Alt` / `Ctrl+Alt` → 新建块（普通 / 拉平）。
 9. 空白 → 框选。
+
+## 块间圆滑接缝
+
+- 接缝是**一等对象**（`ParamBlockSeam`），身份 = `leftId@boundaryFrame`；只在 `sourceKey` 相同且首尾相接（≤1e-6）的块之间存在。渲染、命中、hover 与读屏共用 `layoutParamBlockSeam()` 的同一份几何，禁止在绘制和 hit-test 各算一次。
+- 24×24 的命中盒（可视 16×16）位于两块 union top 上方 8px：底边 = `topY - 8`，与块边缘 8px 热区零重叠；上方放不下就翻到 union bottom 下方，再不行贴视口边缘夹住。`handleStealsEdge` 这类优先级补丁不再存在。
+- `halfWidthSec > 0` 时画以接缝为中心的圆滑轨：`boundary ± width`、2px 轨、6×14 端帽、8×8 中央节点；每端 18×18 的命中盒。轨身只做视觉，不参与命中。`halfWidthSec = 0` 时只有中央 24×24 锚点可抓。
+- 新宽度 = `|pointerSec - boundarySec|` 的整帧值；上限是 `floor(min(leftFrames, rightFrames) / 2)`，不再只看右块；小于 1 帧当 0（硬切）。拖端帽不会跳值；从 0 宽度中央锚点向任一侧拖动，两端对称长出。
+- 拖动中复用 `buildParamBlockTransitionPreview` / `buildParamBlockTransitionSegments` 的曲线数学并冻结两块中心与高度；读数走 `publishParamValuePreview` 的 `displayText`。Esc / pointercancel 恢复起始宽度且不写盘；双击清零（pitch 带 `restoreOriginal`）；pitch 走曲线提交，非 pitch 只写 `transitionOutSec`。
+- 键盘 / 读屏投影在 `a11y/ParamBlockSeamA11y.tsx`：每个接缝一个 `role="slider"`，ArrowLeft / ArrowRight ±1 帧、Shift ×10、Home 0、End 最大帧，每次调整走同一 `persistPitchTransitionCurve` / `persistBlockTransition` 并调用 `A11yAnnouncer` 的 `announce()`。只有块层可见且处于块选择模式时才挂载。
+- 旧的圆点+横线手柄、三次贝塞尔假曲线与 2.5px 起点圆点已经删除；真实参数曲线仍由曲线层绘制。
 
 ## 拖拽读数
 
 - 开启「弹出展示参数」后，块手势与参数线拖拽表现一致：拖拽过程中指针旁持续显示读数，松手立即消失。
 - 显示的是**块将被拖到的中心值**（`projectParamBlockDragDisplayValue(锚点起始值 + 位移)`），不是指针所在帧的曲线值 —— 指针可能抓在块的任意高度（块高 1.2 行高），用它会让读数随抓取位置偏移。多选一起拖时所有块位移相同，锚点即代表。
 - 空白处 `Alt` / `Ctrl+Alt` 拖动新建：显示新块的值（已按音高吸附 / 跟随音阶解析）。
-- 块边缘伸缩与过渡手柄拖动**不显示**读数：它们只改时间跨度 / 淡化宽度，值不变；显示一个静止的数字会让用户以为值被改了。
+- 块边缘伸缩**不显示**读数：它只改时间跨度，值不变；显示一个静止的数字会让用户以为值被改了。
+- 接缝拖动显示**总跨度**读数（`圆滑 {total} ms`，注明左右各 `{half} ms`）：存储仍是半宽（`transitionOutSec`），UI 用总跨度，和数值语义一致。
 - 一次手势只有一个读数所有者：块模式下块手势负责发布；无按键的普通悬停由独立的 `onCanvasHoverPreview` 更新曲线读数，不经过块层的 hover/光标判定。`refreshParamValuePreview` 只在**块手势进行中**（拖动 / 新建 / 伸缩）退位，普通悬停与数据刷新仍会续显。
 
 ## 值轴边缘滚动

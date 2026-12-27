@@ -36,6 +36,7 @@ function spec(): PianoRollParamBlockSpec {
         valueMin: 0,
         valueMax: 127,
         blocks: [],
+        seams: [],
         borderRgba: [0, 0, 0, 1],
         selectedRgba: [1, 1, 1, 1],
         groupedRgba: [1, 0, 0, 1],
@@ -272,24 +273,27 @@ describe("isParamBlockPreviewGeometrySettled", () => {
 
     it("requires the transition width to match for a transition preview", () => {
         const base = specWith([{ id: "a", startSec: 0, endSec: 1 }]);
-        const withHandle = {
+        const withSeam = {
             ...base,
-            blocks: [
+            seams: [
                 {
-                    ...base.blocks[0],
-                    transitionHandle: { leftId: "a", rightId: "b", sec: 1, widthSec: 0.25 },
+                    key: "a@200",
+                    leftId: "a",
+                    rightId: "b",
+                    boundarySec: 1,
+                    halfWidthSec: 0.25,
                 },
             ],
         };
         expect(
             isParamBlockPreviewGeometrySettled({
-                transaction: tx({ kind: "transition", spec: withHandle }),
+                transaction: tx({ kind: "transition", spec: withSeam }),
                 blocks: [{ id: "a", startSec: 0, endSec: 1, transitionSec: 0.25 }],
             }),
         ).toBe(true);
         expect(
             isParamBlockPreviewGeometrySettled({
-                transaction: tx({ kind: "transition", spec: withHandle }),
+                transaction: tx({ kind: "transition", spec: withSeam }),
                 blocks: [{ id: "a", startSec: 0, endSec: 1, transitionSec: 0.1 }],
             }),
         ).toBe(false);

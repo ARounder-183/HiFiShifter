@@ -31,9 +31,9 @@ import {
 } from "@radix-ui/react-icons";
 
 import { useI18n } from "../../i18n/I18nProvider";
-import { AppStatusChip, SlotText } from "../../ui";
 import { TransportIconButton } from "../../components/layout/transport/TransportIconButton";
-import { framesToSeconds } from "./captureApi";
+import { CaptureElapsed } from "./CaptureElapsed";
+import { formatCaptureElapsed } from "./captureTimeFormat";
 import { CaptureSettingsDialog } from "./CaptureSettingsDialog";
 import {
     getCaptureSettingsOpen,
@@ -65,21 +65,17 @@ export function CaptureControl() {
     const araBound = status?.araBound ?? false;
     const canCapture = !araBound && (status?.canCapture ?? false);
     const limitWarning = status?.limitWarning ?? false;
+    // 不要先走 framesToSeconds（它会 toFixed(1)）：那会把 59.999 提前进位成 60.0，
+    // 破坏 formatCaptureElapsed 的十分位截断契约。这里保留原始秒数，只格式化一次。
     const captured = status?.recording
-        ? framesToSeconds(
-              status.recording.capturedFrames,
-              status.capture?.sampleRate || FALLBACK_SAMPLE_RATE,
-          )
+        ? status.recording.capturedFrames / (status.capture?.sampleRate || FALLBACK_SAMPLE_RATE)
         : null;
-    // 预留上限：至少 1800s（后端当前的最大档位）。字符串位数变化只发生在槽位里，
-    // AppStatusChip 的宽度不会随 0.0 → 100.0 → 1000.0 逐位增长。
-    const configuredMaxSec = Number(status?.options?.maxDurationSec);
-    const maxCaptureSec = Math.max(1800, Number.isFinite(configuredMaxSec) ? configuredMaxSec : 0);
-    const elapsedText = recording
-        ? tVars("capture_recording_elapsed", { seconds: captured ?? "0.0" })
-        : "";
-    const reserveElapsedText = recording
-        ? tVars("capture_recording_elapsed", { seconds: maxCaptureSec.toFixed(1) })
+    // 录中读数用专用 CaptureElapsed：固定 mm:ss.t、真正居中、无隐藏测量节点。
+    // 无障碍标签只在整秒变化；10 Hz 的视觉文本不交给读屏播报（aria-live=off）。
+    const elapsedAriaLabel = recording
+        ? tVars("capture_recording_elapsed", {
+              elapsed: formatCaptureElapsed(Math.floor(captured ?? 0)),
+          })
         : undefined;
 
     /*
@@ -137,13 +133,12 @@ export function CaptureControl() {
                 收音频 —— 而它是这一行里唯一值得占宽度的文字。
                 上限预警折进它的颜色：接近上限时变危险色，不额外占位置。 */}
             {recording ? (
-                <AppStatusChip tone={limitWarning ? "danger" : "warning"} tabular tooltip={tooltip}>
-                    <SlotText
-                        text={elapsedText}
-                        reserveText={reserveElapsedText}
-                        data-testid="capture-elapsed"
-                    />
-                </AppStatusChip>
+                <CaptureElapsed
+                    seconds={captured ?? 0}
+                    limitWarning={limitWarning}
+                    ariaLabel={elapsedAriaLabel}
+                    tooltip={tooltip}
+                />
             ) : null}
             {/* 出错：只给一个图标，**点击进设置**。错误正文可能是后端的一整句话，放进工具栏
                 会把整条栏撑开 —— 完整正文与可执行的下一步都在设置窗口里。 */}

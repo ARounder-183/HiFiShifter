@@ -132,7 +132,6 @@ export type ActionId =
     | "midiEditor.openHostEditor" // 在宿主 MIDI 编辑器中打开
     | "midiEditor.seekByGridLeft" // 播放头按网格左移（导航，不吸附）
     | "midiEditor.seekByGridRight" // 播放头按网格右移（导航，不吸附）
-    | "midiEditor.commandPalette" // 命令带（可搜索、可执行的命令索引）
     | "midiEditor.noteProperties" // 音符属性（打开检查器的「音符」页）
     // 选择
     | "selection.cycleMarqueeMode" // 框选：普通 / 水平 / 竖直循环
@@ -184,6 +183,14 @@ export type ActionId =
     | "modifier.transportSeek" // 滚动容器里按住 + Home/End = 移动播放头（否则滚到首尾）
     | "modifier.noteErase" // MIDI 音符 / 控制器点：按住点击 = 擦除
     | "modifier.noteVelocityRamp" // MIDI 力度 lane：按住拖动 = 画斜坡
+    // 命令带（应用级；键盘动作只在命令带自己的局部键盘模型中使用）
+    | "commandPalette.open" // 打开 / 关闭命令带
+    | "commandPalette.next" // 命令带：下一项
+    | "commandPalette.previous" // 命令带：上一项
+    | "commandPalette.pageNext" // 命令带：下一页
+    | "commandPalette.pagePrevious" // 命令带：上一页
+    | "commandPalette.accept" // 命令带：执行当前命令
+    | "commandPalette.close" // 命令带：关闭
     // 快速搜索
     | "quickSearch.open" // 打开快速搜索弹窗
     | "quickSearch.navigate.up" // 快速搜索：向上切换候选项
@@ -299,6 +306,7 @@ export interface ActionMeta {
         | "paramEditor"
         | "paramBlock"
         | "quickSearch"
+        | "commandPalette"
         | "layout"
         | "host"
         | "modClip"

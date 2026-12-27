@@ -1,12 +1,11 @@
 /**
- * 参数块右键菜单：**一个块命令子菜单 + 标准参数编辑菜单**。
+ * 参数块右键菜单：块命令与标准参数编辑命令**平铺在同一级**。
  *
- * 块命令由 `paramBlockCommandMenu` 描述（只有 8 项）；复制、剪切、粘贴、全选、
- * 初始化、移调、平滑、颤音、量化、导出等标准命令全部交给 `EditContextMenu`
- * 的唯一描述表。本组件只负责：
- * 1. 按 `visible` 过滤当前时刻不可用的块命令；
- * 2. 从 `shortcutAction` 读取真实快捷键文本；
- * 3. 把块项收成一个顶部“参数块 ▸”子菜单，标准项仍走 `edit` 动作通道。
+ * 块专有命令由 `paramBlockCommandMenu` 描述；复制、剪切、粘贴、全选、
+ * 初始化、移调、平滑、颤音、量化、导出等标准命令交给 `EditContextMenu`
+ * 的唯一描述表。原先顶部「参数块 ▸」二级菜单多一次展开成本，现已拆成
+ * 一级菜单：块命令按当前上下文可见地列在最前，紧接着分组标题「标准参数操作」，
+ * 再接标准命令。两个动作通道保持不变：块命令走 `paramBlock`，标准命令走 `edit`。
  */
 import type { AppMenuItemSpec } from "../../../../ui";
 import { useMenuShortcut } from "../../../../ui/useMenuShortcut";
@@ -44,7 +43,7 @@ export function ParamBlockContextMenu({
     /*
      * 所有 useMenuShortcut 必须无条件调用：菜单项是否可见不能改变 hooks 顺序。
      * 只登记块命令真正用到的 ActionId；没有绑定（或绑定为 __none__）时
-     * useMenuShortcut 返回空串，渲染层会省略快捷键列。
+     * useMenuShortcut 返回 undefined，渲染层会省略快捷键列。
      */
     const shortcuts: Partial<Record<ActionId, string>> = {
         "paramBlock.split": useMenuShortcut("paramBlock.split"),
@@ -73,17 +72,20 @@ export function ParamBlockContextMenu({
     const blockItems = PARAM_BLOCK_COMMANDS.filter((item) => item.visible?.(context) ?? true).map(
         toSpec,
     );
-    const blockMenu: AppMenuItemSpec = {
-        key: "paramBlock",
-        label: tf("param_blocks_submenu"),
-        items: blockItems,
-    };
 
     return (
         <EditContextMenu
             x={x}
             y={y}
-            leadingItems={[blockMenu]}
+            leadingItems={[
+                ...blockItems,
+                {
+                    key: "paramBlock-standard-heading",
+                    label: tf("param_blocks_menu"),
+                    heading: true,
+                    separatorBefore: true,
+                },
+            ]}
             isPitchParam={context.isPitch}
             isVolumeParam={context.isVolume}
             isDynParam={context.isDyn}

@@ -69,6 +69,14 @@ const MOBILE_UNAVAILABLE: Partial<Record<ActionId, SurfaceCapabilityId | null>> 
     "quickSearch.confirm": null,
     "quickSearch.confirmContinue": null,
     "quickSearch.close": null,
+    // 应用级命令带是桌面键盘面；移动端抽屉自己没有这层浮窗宿主，留在抽屉里没有意义。
+    "commandPalette.open": null,
+    "commandPalette.next": null,
+    "commandPalette.previous": null,
+    "commandPalette.pageNext": null,
+    "commandPalette.pagePrevious": null,
+    "commandPalette.accept": null,
+    "commandPalette.close": null,
 };
 
 /**

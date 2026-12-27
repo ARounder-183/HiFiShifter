@@ -31,14 +31,18 @@ import React from "react";
 
 import { useAppSelector } from "../../../../app/hooks";
 import { resolveScrollableProjectSec } from "../../../../features/session/projectBoundary";
-import { useCaptureScrollExtent } from "../../../../features/capture/captureRange";
+import {
+    getCaptureBandsAt,
+    subscribeCapture,
+    useCaptureScrollExtent,
+} from "../../../../features/capture/captureRange";
+import { readVisualPlayheadSec } from "../../../../features/capture/visualPlayheadBus";
 import { useAppTheme } from "../../../../theme/AppThemeProvider";
 import { selectKeybinding } from "../../../../features/keybindings/keybindingsSlice";
 import { readDevicePixelRatio, wholeDevicePxLength } from "../../../../utils/devicePixelLine";
 import type { ClipInfo } from "../../../../features/session/sessionTypes";
 import { SnapHighlightLayer } from "../SnapHighlightLayer";
 import { TrackDropTargetLayer } from "../TrackDropTargetLayer";
-import { CaptureRangeLayer } from "../CaptureRangeLayer";
 import { CLIP_BODY_PADDING_Y, CLIP_HEADER_HEIGHT } from "../constants";
 import { KernelClipInlineEditor } from "./KernelClipInlineEditor";
 import { createTimelineAxis, type TimelineAxis } from "../../renderKernel/timelineAxis";
@@ -375,6 +379,18 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
     /** 吸附高亮内容层容器（宿主在 rAF 内整层平移，跟随视口）。 */
     const snapContentRef = React.useRef<HTMLDivElement | null>(null);
     const captureRangeRef = React.useRef<HTMLDivElement | null>(null);
+    /** 捕获带池子（内核逐帧写子元素）与呈现前沿线（内核逐帧写几何）。 */
+    const captureBandsRef = React.useRef<HTMLDivElement | null>(null);
+    const captureHeadRef = React.useRef<HTMLDivElement | null>(null);
+    /**
+     * 最新一次渲染的 snapHighlight。
+     *
+     * 【为什么是 ref】内核宿主只创建一次（挂载 effect 的依赖为空）：直接把 `snapHighlight`
+     * 关进 getter 会永远读到首帧的内容宽。这里与 `interactionsRef` 同一约定 —— 渲染期
+     * 写入镜像 ref，宿主在帧里现读。
+     */
+    const snapHighlightRef = React.useRef(snapHighlight);
+    snapHighlightRef.current = snapHighlight;
     /** copy ghost 内容层容器（同上）。 */
     const ghostContentRef = React.useRef<HTMLDivElement | null>(null);
     /** 拖入预览内容层容器（同上）。 */
@@ -397,7 +413,7 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
     // 可滚域时长必须与参数编辑器**同源**（见 `resolveScrollableProjectSec`）：
     // 两处各取一个来源时内容宽会分叉，同步 scrollLeft 会被浏览器钳制而错位（缺陷 7）。
     // 捕获中的实时位置不在 session.projectSec 里，必须单独并入，否则内容宽在工程
-    // 末端就被截断，滚动条到不了当前捕获点、CaptureRangeLayer 也会被裁掉。
+    // 末端就被截断，滚动条到不了当前捕获点、捕获带层也会被裁掉。
     const sessionProjectSec = useAppSelector((state) => state.session.projectSec);
     const captureExtentSec = useCaptureScrollExtent(sessionProjectSec);
     const projectSec = React.useMemo(
@@ -763,6 +779,9 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
                     rulerPlayheadHead: () => rulerPlayheadHeadRef?.current ?? null,
                     snapHighlightContent: () => snapContentRef.current,
                     captureRangeContent: () => captureRangeRef.current,
+                    captureRangeHead: () => captureHeadRef.current,
+                    captureBands: () => getCaptureBandsAt(readVisualPlayheadSec()),
+                    captureContentWidth: () => snapHighlightRef.current?.contentWidth ?? 0,
                     ghostContent: () => ghostContentRef.current,
                     dropPreviewContent: () => dropPreviewContentRef.current,
                     newTrackDropContent: () => newTrackDropContentRef.current,
@@ -816,6 +835,15 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
         };
         // 只在挂载时创建：宿主是长生命周期运行时对象，数据经 dataRef 流入。
         // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    // 捕获状态每 200 ms 推进一次：请内核补一帧**叠加层**（不重建场景几何）。
+    // 参数编辑器早就有同一条订阅（见 usePianoRollViewport）；时间轴此前靠
+    // CaptureRangeLayer 的 React 订阅重渲染，那条路已删（几何现在只在 syncDom 里写）。
+    React.useEffect(() => {
+        return subscribeCapture(() => {
+            localHostRef.current?.invalidatePlayhead();
+        });
     }, []);
 
     // ── 触摸视口手势（平移 / 捏合）──────────────────────────────────
@@ -1074,7 +1102,10 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
             ) : null}
             {/* Capture 实时录制带：与吸附高亮同一机制（内容坐标 + 整层平移）。
                 容器**常驻**：宿主每帧调 getter 取元素，按需挂载会让它在需要平移时
-                仍是 null。层内没有录制时自身返回 null，不留可见痕迹。 */}
+                仍是 null。带子与前沿线的几何由内核在**帧提交**里写（与播放头线同帧、
+                同源，见 host 的 syncCaptureRangeLayer）——React 在这里不再写 left /
+                width：此前 5 Hz 轮询的重渲染会把 inline 几何写回旧快照，与 rAF 写者
+                抢同一个 style，那正是"一顿一顿"的另一半。 */}
             {snapHighlight !== undefined ? (
                 <div
                     ref={captureRangeRef}
@@ -1085,12 +1116,16 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
                         height: snapHighlight.contentHeight,
                     }}
                 >
-                    <CaptureRangeLayer
-                        pxPerSec={snapHighlight.pxPerSec}
-                        rowHeight={rowHeight}
-                        tracks={tracks}
-                        contentWidth={snapHighlight.contentWidth}
-                        contentHeight={snapHighlight.contentHeight}
+                    <div
+                        ref={captureBandsRef}
+                        data-capture-range-bands="1"
+                        className="absolute inset-0"
+                    />
+                    <div
+                        ref={captureHeadRef}
+                        data-capture-range-head="1"
+                        className="absolute"
+                        style={{ background: "var(--qt-danger-text)", display: "none" }}
                     />
                 </div>
             ) : null}

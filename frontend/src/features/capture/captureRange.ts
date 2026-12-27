@@ -1,10 +1,18 @@
 /**
  * 捕获中的工程秒区间 —— 时间轴与参数编辑器**共用的唯一来源**。
  *
- * 【域】这里的所有帧号/秒数都是**宿主光标域**：后端在 `capture_status` 里已经把
- * 喂入域（磁带记账）减掉了 UI 播放头修正量（VEGAS 渲染缓存造成的领先量），与
- * `visualPlayheadBus` 的视觉播放头是同一把尺子。前端**不要**再减一次，否则带子会
- * 整体左偏。
+ * 【域】这里的所有帧号/秒数都是**工程内容帧域**：与最终 Clip 的 `start_sec`、
+ * `length_sec` 同源。后端 `capture_status` 的几何不再用 UI 播放头修正量改写它们
+ * （VEGAS 的 `ui_playhead_offset` 只属于 `visualPlayheadBus` 的实时播放头）。
+ *
+ * 【三个量，三个用途 —— 别再合成一个】
+ *   * **内容写头** `contentHeadSec`：已经写进素材的最右端（`positionFrame`）。它是带子
+ *     右缘的**上限**，不是右缘本身 —— VEGAS 的渲染缓存让写头领先宿主自己的 UI 光标
+ *     0.43–0.67 s，拿它当光标画，带子就停在光标右侧（90d 之后的现场）。
+ *   * **呈现前沿** `frontierSec`：宿主 UI 光标在工程帧域的位置。后端 `uiPlayheadFrame`
+ *     是 5 Hz 基线，前端的 `visualPlayheadSec` 是 60 Hz 精修（与光标线同源）。
+ *     带子右缘 = `min(内容写头, 呈现前沿)`。
+ *   * **喂入位**：宿主喂到哪，只用于记账，不参与这里的任何几何。
  *
  * 【为什么它必须与"某一层组件"解耦】捕获范围在插件里是**主工作面**（参数编辑器）
  * 也要看到的信息，而两个面板可能不在同一时刻可见（并列标签页）。把这段换算藏在
@@ -19,7 +27,8 @@
 import { useSyncExternalStore } from "react";
 
 import { frameToSec, type CaptureStatus } from "./captureApi";
-import { POLL_MS, getCaptureSnapshot, subscribeCapture } from "./captureStore";
+import { getCaptureSnapshot, subscribeCapture } from "./captureStore";
+import { frontendLog } from "../../services/frontendLog";
 
 export { subscribeCapture };
 
@@ -38,27 +47,70 @@ export interface CaptureBand {
  */
 export interface CaptureBands {
     bands: CaptureBand[];
-    /** 当前位置（工程秒）：捕获中唯一"在动"的东西。 */
-    positionSec: number;
-    /** 带右缘允许领先的最大秒数（由后端块长自适应）。 */
-    leadSec: number;
+    /**
+     * **内容写头**（content write head，工程秒）：已经写进素材的最右端。
+     *
+     * 带子右缘的硬上限，也是「可滚域」的基准（见 `captureScrollExtentSec`）。
+     * 它**不是**光标：与 `frontierSec` 的差就是宿主的光标修正量。
+     */
+    contentHeadSec: number;
+    /**
+     * **呈现前沿**（presented frontier，工程秒）：宿主 UI 光标在工程帧域的位置，
+     * 已封顶在内容写头。带子的右缘就是它。
+     */
+    frontierSec: number;
+    /**
+     * 这一刻是否仍在「在录」的代次里（`state === "recording"` 或非实时预览）。
+     *
+     * 【为什么带上它】逐帧写者的单调闸（见 `gateCaptureBands`）只在同一代次内生效：
+     * 离开 recording 之后带子不该被上一帧的右缘钉住。
+     */
+    recording: boolean;
 }
 
 /**
- * 捕获带右缘允许**领先**后端读数的最大秒数。
- *
- * 【为什么需要上界】视觉播放头自带 100 ms 外推；轮询到达时它会跳回真实值。留 3 倍
- * 余量既能让带子与光标重合，又不会在前向 seek 之后把带子画进空洞。
+ * 损坏载荷的防御：工程内容帧不可能是负数。夹到 0 只是最后一道显示安全网，
+ * 不承担任何坐标修正 —— 正确性来自后端不再做第二次 offset 减法。
  */
-export const MAX_LEAD_SEC = Math.max(0.3, (2.5 * POLL_MS) / 1000);
+function sanitizeProjectFrame(frame: number): number {
+    if (Number.isFinite(frame) && frame >= 0) return frame;
+    frontendLog("warn", "[capture] invalid project-domain frame clamped to 0", { frame });
+    return 0;
+}
+
+/** 旧载荷缺 `uiPlayheadFrame` 的告警只打一次（逐帧派生，不能每帧一条）。 */
+let warnedMissingUiPlayheadFrame = false;
+
+/** 仅测试：让「缺 uiPlayheadFrame」的告警重新可用。 */
+export function resetCaptureRangeWarningsForTests(): void {
+    warnedMissingUiPlayheadFrame = false;
+}
+
+function warnMissingUiPlayheadFrame(): void {
+    if (warnedMissingUiPlayheadFrame) return;
+    warnedMissingUiPlayheadFrame = true;
+    frontendLog(
+        "warn",
+        "[capture] capture status has no uiPlayheadFrame; falling back to the content write head",
+    );
+}
 
 /**
  * 从一次状态快照里取出捕获区间列表。
  *
- * 【为什么 `positionSec` 只延长**最后一段**】后端报的 `endFrame` 是"已封口段的右端"，
- * 而当前段的样本还在往里写 —— 只看 `endFrame` 会让带子在每个段边界上"停一下再跳"，
- * 看起来像卡住了。但把这个 `max` 应用到**每一段**就会让跳播之后所有历史段的右端都被
- * 拉到当前位置，等于又并成一整条 —— 那正是本函数要避免的错误。
+ * 【规则（写进注释，别再长回去）】
+ *   1. **只裁当前段**：覆盖 `contentHeadSec` 的那一段（通常它的右端就是写头）。已封口
+ *      的段保持 `runs` 的完整覆盖；否则一次向后 seek 会把历史带子整条吞掉。
+ *   2. **不裁左缘**：`startSec` 逐字来自 `runs`（90d 的成果）。
+ *   3. 前沿可以超过内容写头 → 用写头封顶（写头是真正的上限）。
+ *   4. 旧载荷没有 `uiPlayheadFrame` → 退回内容写头（= 旧行为），并告警一次。
+ *   5. **没有 `withinReach` / `leadSec` / `MAX_LEAD_SEC`**：右缘不再是「写头 ± 领先量」
+ *      的猜测，而是 `min(写头, 呈现前沿)`。
+ *   6. 纯函数：`visualPlayheadSec` 仍是可选参数。
+ *
+ * 【为什么 `frontierSec` 取 `max(基线, 视觉)`】视觉播放头是 60 Hz 精修（与光标线同源），
+ * 但暂停 / 非实时预览时它不走；5 Hz 的 `uiPlayheadFrame` 是始终在场的基线。取两者
+ * 的较大值 → 视觉值领先时逐帧跟上，视觉值缺席 / 落后时由基线兜底。
  */
 export function deriveCaptureBands(
     status: CaptureStatus | null,
@@ -77,44 +129,123 @@ export function deriveCaptureBands(
 
     const bands: CaptureBand[] = [];
     for (const run of source) {
-        const startSec = frameToSec(run.startFrame, rate);
-        const endSec = frameToSec(run.endFrame, rate);
+        const startSec = frameToSec(sanitizeProjectFrame(run.startFrame), rate);
+        const endSec = frameToSec(sanitizeProjectFrame(run.endFrame), rate);
         if (!(endSec > startSec)) continue;
         bands.push({ startSec, endSec });
     }
     bands.sort((a, b) => a.startSec - b.startSec);
 
-    const positionSec = frameToSec(capture.positionFrame, rate);
-    const blockFrames =
-        typeof capture.blockFrames === "number" && capture.blockFrames > 0
-            ? capture.blockFrames
-            : 0;
-    const leadSec = blockFrames > 0 ? Math.max(0.3, (4 * blockFrames) / rate) : MAX_LEAD_SEC;
-    // 【空列表也要返回】此前 `bands.length === 0` 直接 `null`，于是录制刚起或 seek
-    // 之后**连位置线一起消失** —— 用户以为捕获停了。位置线不依赖任何一段已经成立。
-    if (bands.length === 0) return { bands, positionSec, leadSec };
+    // 内容写头：已经写进素材的最右端。**上限**，不是右缘。
+    const contentHeadSec = frameToSec(sanitizeProjectFrame(capture.positionFrame), rate);
 
-    const last = bands[bands.length - 1];
-    // 【右缘只能朝"刚录到的地方"延伸】此前无条件把最后一段拉到 `positionFrame`：
-    // 前向 seek 之后 `positionFrame` 立刻跳到新位置，而那里**一个样本都没录**，
-    // 带子于是横跨整个空洞。判据改成"位置落在最后一段的右缘附近"。
-    const withinReach = positionSec >= last.endSec && positionSec <= last.endSec + leadSec;
-    if (withinReach) last.endSec = positionSec;
-    // 【视觉播放头只用来补齐轮询间隙】它比 `positionFrame` 新（60 Hz vs 5 Hz），
-    // 但仍必须服从同一条"不许横跨空洞"的纪律，并且延伸量有上限：视觉值自带
-    // 100 ms 外推，留 3 倍余量。
-    // 【只在"真的在录"时跟随】`standby`（已武装、宿主还没播）与 `ready`（录完了）
-    // 都不该让带子跟着光标长 —— 那会把"没在录"画成"在录"。
-    // 【为什么不再要求 `hostPlaying`】"应用非实时事件 FX" / 非实时预览里宿主从不说
-    // 自己在播（`kPlaying` 全程为 0），带子于是**永远不长** —— 用户看到的是"捕获
-    // 光标在动、带子不动"。录制中就是录制中：带子该长。
-    const following =
-        status?.state === "recording" || status?.phase === "preview" || status?.phase === "offline";
-    if (following && typeof visualPlayheadSec === "number" && Number.isFinite(visualPlayheadSec)) {
-        const lead = Math.min(visualPlayheadSec, last.endSec + leadSec);
-        if (lead > last.endSec) last.endSec = lead;
+    // 呈现前沿的 5 Hz 基线：宿主 UI 光标在工程帧域的位置（后端已换算好）。
+    let baselineSec = contentHeadSec;
+    if (typeof capture.uiPlayheadFrame === "number" && Number.isFinite(capture.uiPlayheadFrame)) {
+        baselineSec = frameToSec(sanitizeProjectFrame(capture.uiPlayheadFrame), rate);
+    } else {
+        warnMissingUiPlayheadFrame();
     }
-    return { bands, positionSec: Math.max(positionSec, last.startSec), leadSec };
+
+    const visualSec =
+        typeof visualPlayheadSec === "number" && Number.isFinite(visualPlayheadSec)
+            ? visualPlayheadSec
+            : baselineSec;
+    // 呈现前沿：视觉值（60 Hz）领先时跟它，否则由基线兜底；永远不越过内容写头。
+    const frontierSec = Math.min(contentHeadSec, Math.max(baselineSec, visualSec));
+
+    // 当前段 = 覆盖内容写头的那一段。**只裁它**：已封口的段保持完整覆盖。
+    // 容差 1 帧：写头与段右缘来自同一次 `Recorder` 读数，但浮点换算可能差一个 ULP。
+    const active = bands.findIndex(
+        (band) =>
+            band.startSec <= contentHeadSec + 1 / rate && contentHeadSec <= band.endSec + 1 / rate,
+    );
+    if (active >= 0) {
+        const band = bands[active];
+        band.endSec = Math.min(contentHeadSec, Math.max(band.startSec, frontierSec));
+        if (!(band.endSec > band.startSec)) bands.splice(active, 1);
+    }
+
+    const recording =
+        status?.state === "recording" || status?.phase === "preview" || status?.phase === "offline";
+    return { bands, contentHeadSec, frontierSec, recording };
+}
+
+/**
+ * 逐帧写者的**呈现前沿单调闸**。
+ *
+ * 【为什么需要】`frontierSec = max(5 Hz 基线, 60 Hz 视觉播放头)`。视觉时钟在停播 / 纠偏
+ * 时会硬复位到采样值，那一瞬的前沿会比上一帧小几毫秒 —— 带子跟着回退就是肉眼可见的
+ * 抖动。写者记住已经呈现过的右缘，只在**捕获代次**改变时清零：
+ *   * 没有捕获（`deriveCaptureBands` 返回 null）；
+ *   * 内容写头回退（真 seek / 重新捕获）；
+ *   * 最左段起点变化（换了一次捕获）；
+ *   * `recording` 变假（暂停 / 停录 —— 不该再被上一帧的右缘钉住）。
+ *
+ * 【为什么在写者侧】它是跨帧的状态；`deriveCaptureBands` 是纯函数，不能有记忆。
+ */
+export interface CaptureBandFrontierGate {
+    presentedEndSec: number | null;
+    contentHeadSec: number | null;
+    firstStartSec: number | null;
+    bandCount: number;
+    recording: boolean;
+}
+
+/** 新建一个单调闸（每个逐帧写者 / 内核宿主各持一份）。 */
+export function createCaptureBandFrontierGate(): CaptureBandFrontierGate {
+    return {
+        presentedEndSec: null,
+        contentHeadSec: null,
+        firstStartSec: null,
+        bandCount: 0,
+        recording: false,
+    };
+}
+
+/** 按代次规则过闸：同一代次内右缘只增不减；代次改变时接受回退。 */
+export function gateCaptureBands(
+    gate: CaptureBandFrontierGate,
+    bands: CaptureBands | null,
+): CaptureBands | null {
+    if (bands === null) {
+        gate.presentedEndSec = null;
+        gate.contentHeadSec = null;
+        gate.firstStartSec = null;
+        gate.bandCount = 0;
+        gate.recording = false;
+        return null;
+    }
+    const firstStartSec = bands.bands.length > 0 ? bands.bands[0].startSec : null;
+    const sameGeneration =
+        gate.recording &&
+        bands.recording &&
+        gate.contentHeadSec !== null &&
+        gate.contentHeadSec <= bands.contentHeadSec &&
+        gate.firstStartSec === firstStartSec &&
+        gate.bandCount === bands.bands.length;
+    if (!sameGeneration) gate.presentedEndSec = null;
+    gate.contentHeadSec = bands.contentHeadSec;
+    gate.firstStartSec = firstStartSec;
+    gate.bandCount = bands.bands.length;
+    gate.recording = bands.recording;
+
+    const last = bands.bands[bands.bands.length - 1];
+    if (
+        last !== undefined &&
+        gate.presentedEndSec !== null &&
+        last.endSec < gate.presentedEndSec &&
+        // 只抬**被前沿裁过**的那一段（它的右缘正是 frontier）。段数变了（上面的代次
+        // 判定）或前沿没裁到它时不动 —— 否则一次向后 seek 会把上一段也拉长。
+        last.endSec === bands.frontierSec
+    ) {
+        // 内容写头永远是硬上限。
+        last.endSec = Math.min(bands.contentHeadSec, gate.presentedEndSec);
+        // 前沿线（时间轴用它画）与带子右缘必须同值：闸把它抬上去时前沿也跟着抬。
+        bands.frontierSec = Math.max(bands.frontierSec, last.endSec);
+    }
+    gate.presentedEndSec = last?.endSec ?? null;
+    return bands;
 }
 
 /**
@@ -126,15 +257,15 @@ export function deriveCaptureBands(
  */
 export function captureScrollExtentSec(status: CaptureStatus | null): number {
     if (!status?.capture) return 0;
-    const bands = deriveCaptureBands(status);
-    if (!bands) return 0;
-    // 不能只看最后一段：反向 seek 后可能出现“较早开始、但更晚结束”的段，
-    // 按起点排序时它不是最后一段；可滚域必须覆盖所有段的最大右缘。
-    let endSec = bands.positionSec;
-    for (const band of bands.bands) {
+    const derived = deriveCaptureBands(status);
+    if (!derived) return 0;
+    // 内容写头（positionFrame）就是「录到哪」的最右端；再并上各段的右缘，
+    // 不额外加任何「领先量」（旧的 leadSec 已删除）。
+    let endSec = derived.contentHeadSec;
+    for (const band of derived.bands) {
         if (band.endSec > endSec) endSec = band.endSec;
     }
-    return Math.max(0, endSec + bands.leadSec);
+    return Math.max(0, endSec);
 }
 
 let extentCacheStatus: CaptureStatus | null | undefined;
@@ -180,43 +311,11 @@ export function useCaptureScrollExtent(projectSec: number): number {
 }
 
 /**
- * 按快照身份缓存上一次的派生结果。
- *
- * 【为什么必须有】`useSyncExternalStore` 的 `getSnapshot` 必须**返回稳定引用**：
- * 每次调用都新建一个对象会让 React 认为"值一直在变"，于是无限重渲染（控制台会报
- * "The result of getSnapshot should be cached"）。派生本身是纯函数，用快照的引用
- * 做缓存键即可 —— 快照没换，区间就一定没变。
- */
-let cachedStatus: CaptureStatus | null | undefined;
-let cachedBands: CaptureBands | null = null;
-
-function snapshotBands(): CaptureBands | null {
-    const status = getCaptureSnapshot().status;
-    if (status !== cachedStatus) {
-        cachedStatus = status;
-        cachedBands = deriveCaptureBands(status);
-    }
-    return cachedBands;
-}
-
-/**
- * 读一次当前区间列表（**不订阅**）。
- *
- * 【为什么需要非订阅读法】参数编辑器的带子由内核在**帧提交**里画：它只需要"这一帧
- * 的最新值"。若走 `useCaptureBands`，录制推进时整个面板会以十几 Hz 重渲染 ——
- * 为了画几条 4px 的带子重渲染一棵含 WebGL 宿主的树，代价荒谬。
- */
-export function getCaptureBands(): CaptureBands | null {
-    return snapshotBands();
-}
-
-/**
- * 用**视觉播放头**把最后一段的右缘补到"此刻"。
+ * 用**视觉播放头**把当前段的右缘补到"此刻"。
  *
  * 【为什么参数编辑器必须走这一条】它按帧提交绘制，拿不到"React 渲染期"的任何值，
  * 只能读非订阅快照。而快照是 **5 Hz** 的：只按它画，带子每 200 ms 往前跳一格 ——
- * 用户说的"一顿一顿"就是它。时间轴那条带子早就接了视觉播放头，参数编辑器这条
- * 一直没接，于是同一个量在两个面板上走成两种节奏。
+ * 用户说的"一顿一顿"就是它。两个面板都走同一个派生（时间轴内核的逐帧写者也调它）。
  */
 export function captureBandsAt(
     status: CaptureStatus | null,
@@ -225,12 +324,7 @@ export function captureBandsAt(
     return deriveCaptureBands(status, visualPlayheadSec ?? undefined);
 }
 
-/** `captureBandsAt` 的免参数版：自己取当前快照（参数编辑器的逐帧路径用）。 */
+/** `captureBandsAt` 的免参数版：自己取当前快照（逐帧路径用）。 */
 export function getCaptureBandsAt(visualPlayheadSec: number | null): CaptureBands | null {
     return captureBandsAt(getCaptureSnapshot().status, visualPlayheadSec);
-}
-
-/** 订阅捕获区间。两个面板都调用它，因此看到的必然是同一份。 */
-export function useCaptureBands(): CaptureBands | null {
-    return useSyncExternalStore(subscribeCapture, snapshotBands, () => null);
 }

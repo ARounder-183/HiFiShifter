@@ -23,7 +23,8 @@
 //! `FeedTimeline` 的教训。这里用 seqlock：写方（promote / 投影重建，非音频线程）
 //! 极少发生，读方（音频线程）只做有界次数的重试，失败就诚实地回答"没有映射"。
 
-use crate::anchor_probe::{self, ProbeBlock, ProbeOutcome, ProbeVerdict, TapeProbe};
+use crate::alignment_tracker::MAX_ALIGNMENT_CANDIDATES;
+use crate::tape_index::{self, BlockCandidateSet, ProbeBlock, TapeProbe};
 use hifishifter_plugin_core::sync::MutexExt;
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -68,22 +69,24 @@ impl ProjectMapSegment {
 /// 【为什么这是一个可切换的判据】锚点是本轮唯一改变声音位置的决定，而三种答案在产物上
 /// **完全同形**（都是"某段音频出现在错误的时间上"）：
 ///
-///   * `Auto`（默认）：首块宿主读数落在片段的工程窗口内 ⇒ 它就是播放头（VEGAS 的预卷
-///     从播放头开始喂）；否则退回片段起点（Render As 把 `projectTimeSamples` 留在上一次
-///     的播放头，那个值既不是起点也不是范围起点）。
+///   * `Auto`（默认）：**有证据才定锚**。传输域里宿主读数落在片段的工程窗口内 ⇒
+///     它就是播放头；**钉住域里 `hint` 不是位置证据**（VEGAS Render As 会把它留在
+///     上一次光标上），只有磁带内容索引的候选集合唯一才 ⇒ `Content`；没有候选或
+///     存在歧义 ⇒ **没有锚点**（输出直通）。**不再退回片段起点** —— 「渲染从片段起点开始」只是
+///     猜测，而预览可以从片段外起播、Render As 也可以从片段外开始。
 ///   * `Playhead`：强制播放头（现场对照：渲染也会"跟着播放头跑"）。
-///   * `Clip`：强制片段起点（= 第五轮行为，用来一键复现"预览起播读片段起点"）。
+///   * `Clip`：强制片段起点（现场 A/B 对照；不再是 Auto 的回退）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AnchorPolicy {
     #[default]
     Auto,
     Playhead,
     Clip,
-    /// **只接受内容判定**：探测未决时宁可直接通，也不猜一个位置。
+    /// **只接受磁带内容索引候选**：候选未决时宁可直接通，也不猜一个位置。
     ///
-    /// 【为什么需要它】`Auto` 在探测未决时会退回位置规则 —— 那是「宁可近似也不静音」
-    /// 的产品选择。但排查时需要的恰恰相反：一条**不猜**的对照，让「猜错了」与
-    /// 「没猜」在产物上分开。
+    /// 【为什么需要它】它是一条**不猜**的对照，让「猜错了」与「没猜」在产物上分开。
+    /// 钉住域的 `Auto` 现在已经是同样的候选规则；传输域与强制 `Playhead` / `Clip`
+    /// 仍保留位置规则。
     Content,
 }
 
@@ -98,20 +101,38 @@ impl AnchorPolicy {
     }
 }
 
+/// 这次锚点求解发生在哪个域。
+///
+/// 【为什么域必须是类型，而不是注释】同一个 `hint` 在两个域里是两种证据：
+///
+///   * `Transport`：宿主在报一个会走的位置，读数可以当位置证据；
+///   * `Pinned`：宿主把 `projectTimeSamples` 钉住，读数只是最后一个数，
+///     不是位置（VEGAS 的 Render As 会把它留在上一次的光标上）。
+///
+/// 把域写成参数，钉住域里的 `Auto` 才可能在类型层面被禁止把 `hint` 当锚。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnchorPositionDomain {
+    /// 宿主在报一个会走的位置（`HostClock` 的域）。
+    Transport,
+    /// 宿主把 `projectTimeSamples` 钉住（`feed_local` 的域）。
+    Pinned,
+}
+
 /// 锚点是从哪条证据来的。
 ///
 /// 【为什么必须能在日志里读出来】"这一块被当成工程哪一段"是本轮唯一的判断，而判断的
 /// **依据**与判断本身是两件事：读数相同、依据不同，下一次改动就会把它做错。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnchorSource {
-    /// 宿主在喂入流首块报的位置落在片段的工程窗口里 ⇒ 它就是播放头。
+    /// 宿主在**传输域**报的位置落在片段的工程窗口里 ⇒ 它就是播放头；或现场 A/B
+    /// 强制 `Playhead`。钉住域的 `Auto` 不再产生这个来源。
     Playhead,
-    /// 退回片段起点（渲染 / 宿主读数在窗口之外 / 强制）。
+    /// **强制**片段起点（`HFS_CAPTURE_ANCHOR=clip` 的现场 A/B 对照；`Auto` 不再回退到它）。
     Clip,
-    /// **内容判定**：把这一块与素材本身逐点比过，`project_zero` 就是实测的那个位置。
+    /// **磁带内容索引**：穷尽查表得到的唯一候选确定了 `project_zero`。
     ///
     /// 【为什么它必须是一个独立的来源】它与前两个回答的是不同的问题：前两个问
-    /// 「宿主说的这个数落在窗口里吗」（位置），这一个问「这段内容在素材的哪一处」
+    /// 「宿主说的这个数落在窗口里吗」（位置），这一个问「整条喂入流的第 0 帧在哪」
     /// （身份）。一个数的位置，不能回答它是什么。
     Content,
 }
@@ -174,6 +195,18 @@ impl FeedAnchor {
     }
 }
 
+/// 一条**由内容索引确定的**工程原点：只回答喂入域第 0 帧在工程哪一帧。
+///
+/// 【为什么不带 `feed_end`】锚点是整条喂入流的全局属性；覆盖范围由
+/// [`ProjectMapSegment`] 逐帧查询，才能自然表达多段 / 洞 / 补录。`FeedAnchor`
+/// 的 `feed_end` 只留给强制 `Playhead` / `Clip` 的现场 A/B 路径。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnchorOrigin {
+    pub project_zero: i64,
+    pub take: u64,
+    pub source: AnchorSource,
+}
+
 /// 无锁的分段映射表（seqlock）。
 ///
 /// 【为什么不直接存一个 `FeedAnchor`】"当前是哪一片"取决于**这一块**的喂入帧号，
@@ -187,7 +220,7 @@ pub struct ProjectMapCell {
     tape_end: [AtomicI64; PROJECT_MAP_SLOTS],
     project_start: [AtomicI64; PROJECT_MAP_SLOTS],
     take: [AtomicU64; PROJECT_MAP_SLOTS],
-    /// 内容定位器的**叶子槽**（见 [`crate::anchor_probe`]）。
+    /// 磁带内容索引的**叶子槽**（见 [`crate::tape_index`]）。
     ///
     /// 【为什么是 `Mutex` 而不是原子】它装的是一个 `Arc<TapeProbe>`，而 `Arc` 没有
     /// 安全的原子换法（`AtomicPtr` 要自己管引用计数）。纪律是**叶子锁**：锁内只做
@@ -254,89 +287,103 @@ impl ProjectMapCell {
         self.len() == 0
     }
 
+    /// 内容索引确定的原点逐帧查表：`project = zero + feed_tape`，且该工程帧必须在
+    /// 某个捕获段内。锚点本身不携带结束位置。
+    pub fn project_frame_for_origin(&self, origin: &AnchorOrigin, feed_tape: i64) -> Option<i64> {
+        let project = origin.project_zero.checked_add(feed_tape)?;
+        let (segments, len) = self.read_segments()?;
+        segments[..len]
+            .iter()
+            .any(|segment| {
+                segment.take == origin.take
+                    && project >= segment.project_start
+                    && project < segment.project_end()
+            })
+            .then_some(project)
+    }
+
     /// **本喂入流的工程锚点**：喂入域第 0 帧在工程哪里。
     ///
-    /// `hint` 是宿主在**这一块**报的位置（`projectTimeSamples`）。它的可信度取决于
-    /// 宿主此刻在做什么：
-    ///
-    ///   * 播放预览（VEGAS 的预卷）：它**就是播放头** —— 宿主从当前光标开始喂音频，
-    ///     片段起点只是这段内容在工程里的落点，两者只有在"从片段起点起播"时才相等；
-    ///   * Render As：它被留在**上一次的播放头**上，既不是片段起点，也不是渲染范围起点。
-    ///
-    /// 于是判据只能问一个可观测的问题：**它落在片段的工程窗口里吗**。落在里面 ⇒ 它是
-    /// 一个合法的播放头；落在外面 ⇒ 它显然不是"这一段内容现在的位置"，退回片段起点
-    /// （那是 Render As 唯一有证据的答案：渲染的范围起点通常正是片段起点）。
+    /// 这个便捷入口没有 block，因此没有内容索引候选；它按 **Pinned 域** 求解。
+    /// `Auto` 在这里返回 `None`（输出直通），等 `alignment_probe` 的磁带索引候选；
+    /// 强制 `Playhead` / `Clip` 仍按 A/B 语义工作。**不退回片段起点**：那是从未被
+    /// 验证的猜测（预览可以从片段外起播、Render As 也可以从片段外开始）。
     ///
     /// 读方撞上写方、或表为空时返回 `None` —— 调用方据此退回直通，而不是猜一个位置。
     pub fn anchor(&self, hint: i64, policy: AnchorPolicy) -> Option<FeedAnchor> {
-        self.anchor_probed(hint, policy, None).anchor
+        self.alignment_probe(hint, policy, None, AnchorPositionDomain::Pinned, &[])
+            .anchor
     }
 
-    /// 与 [`Self::anchor`] 相同，但允许**用内容回答位置**（见 [`crate::anchor_probe`]）。
+    /// 一次完整的块级对齐探测。
     ///
-    /// 【为什么把结论与锚点一起交出去】调用方要写两行日志（`feed begin` 的 `probe=`
-    /// 与独立的 `anchor probe:` 行），而这两行都必须能回答「为什么这次没按内容判」。
-    /// 把 verdict 丢掉，那个问题就只剩「anchor=playhead」一个词 —— 那正是本轮之前的
-    /// 现场。
-    pub fn anchor_probed(
+    /// `block_candidates` 是这一块对整条磁带的穷尽查表结果 `Z_b`；
+    /// `continuations` 对每个传入的 live candidate zero 给出 `zero + frames_before`
+    /// 处的样本相关。`hint` 不参与候选生成，只在传输域的位置规则里使用。
+    pub fn alignment_probe(
         &self,
         hint: i64,
         policy: AnchorPolicy,
         block: Option<ProbeBlock<'_>>,
+        domain: AnchorPositionDomain,
+        candidate_zeros: &[i64],
     ) -> AnchorOutcome {
         let Some((segments, len)) = self.read_segments() else {
             return AnchorOutcome::default();
         };
         let segments = &segments[..len];
-        // 【强制策略与关闭开关都走位置规则】`HFS_CAPTURE_ANCHOR=playhead|clip` 是现场
-        // 对照用的强制值；`HFS_CAPTURE_PROBE=off` 是一键退回第七轮行为。两者都不该被
-        // 内容判定绕过 —— 否则「一键对照」就不成立了。
+        let position_anchor_suppressed = matches!(policy, AnchorPolicy::Auto)
+            && domain == AnchorPositionDomain::Pinned
+            && containing_anchor(segments, hint).is_some();
+        let anchor = positional_anchor(segments, hint, policy, domain);
         if matches!(policy, AnchorPolicy::Playhead | AnchorPolicy::Clip)
-            || !anchor_probe::probe_enabled()
+            || !tape_index::alignment_enabled()
         {
             return AnchorOutcome {
-                anchor: position_anchor(segments, hint, policy),
-                probe: None,
+                anchor,
+                block_candidates: BlockCandidateSet::default(),
+                continuations: [None; MAX_ALIGNMENT_CANDIDATES],
+                continuation_len: 0,
+                position_anchor_suppressed,
+                index_ready: false,
             };
         }
-        if let (Some(block), Some(probe)) = (block, self.probe_snapshot()) {
-            // 【两个假设先测】片段起点与宿主读数 —— 它们覆盖了现场的全部历史用例。
-            let mut hypotheses = [0_i64; 2];
-            let mut count = 0_usize;
-            if let Some(earliest) = earliest_segment(segments) {
-                hypotheses[count] = earliest.project_start;
-                count += 1;
-            }
-            if hint >= 0 {
-                hypotheses[count] = hint;
-                count += 1;
-            }
-            let verdict = anchor_probe::locate(
-                &block,
-                &probe.envelope,
-                probe.samples.left(),
-                probe.samples.right(),
-                &hypotheses[..count],
-            );
-            let anchor = if verdict.outcome == ProbeOutcome::Content {
-                // 【内容说得出位置，但映射表里没有那一片】这不是位置规则能补的，退回
-                // 位置规则并把 verdict 一起交出去（日志里能看到 offset 与分数的矛盾）。
-                anchor_at(segments, verdict.offset, block.frames_before)
-            } else {
-                None
-            };
-            return AnchorOutcome {
-                anchor: anchor.or_else(|| position_anchor(segments, hint, policy)),
-                probe: Some(verdict),
-            };
+        let mut outcome = AnchorOutcome {
+            anchor,
+            position_anchor_suppressed,
+            ..AnchorOutcome::default()
+        };
+        let Some(probe) = self.probe_snapshot() else {
+            return outcome;
+        };
+        outcome.index_ready = probe.index.is_some();
+        let Some(block) = block else {
+            return outcome;
+        };
+        let Some(index) = probe.index.as_deref() else {
+            return outcome;
+        };
+        outcome.block_candidates = index.match_block(&block, segments);
+        let continuation_len = candidate_zeros.len().min(MAX_ALIGNMENT_CANDIDATES);
+        for (slot, zero) in outcome
+            .continuations
+            .iter_mut()
+            .zip(candidate_zeros.iter().take(continuation_len))
+        {
+            *slot = index.continuation_ncc(&block, *zero, block.frames_before);
         }
-        AnchorOutcome {
-            anchor: position_anchor(segments, hint, policy),
-            probe: None,
-        }
+        outcome.continuation_len = continuation_len as u8;
+        outcome
     }
 
-    /// 发布（或撤销）内容定位器。**只允许非音频线程**，且必须与样本**同一次**发布。
+    /// 已定稿内容锚点的逐块验证：预测覆盖内的样本必须仍然一致。
+    pub fn alignment_continuation(&self, block: &ProbeBlock<'_>, zero: i64) -> Option<f32> {
+        let probe = self.probe_snapshot()?;
+        let index = probe.index.as_deref()?;
+        index.continuation_ncc(block, zero, block.frames_before)
+    }
+
+    /// 发布（或撤销）磁带内容索引。**只允许非音频线程**，且必须与样本**同一次**发布。
     pub fn publish_probe(&self, probe: Option<Arc<TapeProbe>>) {
         *self.probe.lock_or_recover() = probe;
     }
@@ -379,56 +426,62 @@ impl ProjectMapCell {
     }
 }
 
-/// 一次锚点求解的完整产物：锚点 + 内容探测的结论。
-///
-/// 【为什么两者一起交出去】调用方要写两行日志，而它们回答的是两个不同的问题：
-/// 「这一块被当成工程哪一段」与「凭什么」。只要锚点，第二行就只剩一个 `anchor=` 词 ——
-/// 那正是本轮之前的现场。
+/// 一次锚点求解的完整产物：位置锚 + 本块候选集 + live candidate 续证。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AnchorOutcome {
-    /// `None` = 这一轮没有锚点（映射表为空 / 正在写 / 静音块还没定稿）。
+    /// 位置规则给出的锚（强制 Playhead/Clip，或传输域 Auto）。内容索引不用它。
     pub anchor: Option<FeedAnchor>,
-    /// `None` = 这一轮没跑内容探测（强制策略 / 关掉开关 / 没有素材）。
-    pub probe: Option<ProbeVerdict>,
+    /// 本块对整条磁带查表得到的完整 `project_zero` 候选集 `Z_b`。
+    pub block_candidates: BlockCandidateSet,
+    /// 每个传入 candidate zero 在本块预测位置处的样本相关；`None` = 无可比证据。
+    pub continuations: [Option<f32>; MAX_ALIGNMENT_CANDIDATES],
+    /// 有效 continuation 的个数。
+    pub continuation_len: u8,
+    /// 这一块本来会因 `hint` 落在片段窗口内得到 `AnchorSource::Playhead`，但被
+    /// 钉住域的域规则压掉了。诊断用；它回答「位置规则是否曾经想锚在 hint 上」。
+    pub position_anchor_suppressed: bool,
+    /// 磁带内容索引是否可用（false = 无候选、安全直通）。
+    pub index_ready: bool,
 }
 
-/// 「位置规则」的锚点：宿主读数落在片段的工程窗口里 ⇒ 播放头，否则片段起点。
+/// 只有传输域的 `Auto` 才允许把「hint 落在窗口里」当位置证据。
 ///
-/// 这是第七轮的全部逻辑，现在只是**内容探测不可用时的回退**（见 `AnchorOutcome`）。
+/// 【为什么把域判断放在唯一的出口】`alignment_probe` 在开关早退和正常探测两条
+/// 路径都调用同一个 `positional_anchor`，钉住域的 Auto 才不会在某一条路径上
+/// 重新接受 hint。
+fn positional_anchor(
+    segments: &[ProjectMapSegment],
+    hint: i64,
+    policy: AnchorPolicy,
+    domain: AnchorPositionDomain,
+) -> Option<FeedAnchor> {
+    match policy {
+        AnchorPolicy::Playhead | AnchorPolicy::Clip => position_anchor(segments, hint, policy),
+        AnchorPolicy::Auto if domain == AnchorPositionDomain::Transport => {
+            containing_anchor(segments, hint)
+        }
+        _ => None,
+    }
+}
+
+/// 「位置规则」的锚点：只给显式 `Playhead` / `Clip` 强制策略用。
+///
+/// 传输域的 `Auto` 由 `positional_anchor` 直接走 `containing_anchor`（只认窗口内
+/// 的播放头，不回退片段起点）；钉住域的 `Auto` 根本不走位置规则。
+///
+/// 【为什么 Auto 不再退回片段起点】`earliest` 回答的是「渲染大概从片段起点开始」——
+/// 一个从未被验证的假设。VEGAS 的预览可以从片段外起播、Render As 也可以从片段外
+/// 开始：那时 `hint` 是合法的播放头但落在窗口外，旧判据把它判成噪声、再退回
+/// `earliest`，于是 0.683 s 的预卷被读成片段开头、整段渲染被平移。没有证据时唯一
+/// 诚实的答案是没有锚点（输出直通）—— 内容索引会在后面的块上继续试（`anchor_source
+/// == 0` 时每块都试），直到某一块对上素材。
 fn position_anchor(
     segments: &[ProjectMapSegment],
     hint: i64,
     policy: AnchorPolicy,
 ) -> Option<FeedAnchor> {
-    let mut earliest: Option<FeedAnchor> = None;
-    let mut containing: Option<FeedAnchor> = None;
-    for segment in segments {
-        let frames = segment.frames();
-        if frames <= 0 {
-            continue;
-        }
-        // 【工程上最早的一片】就是「渲染从片段起点开始」那一条。多 take 时它是唯一
-        // 确定的退路（不能按表里的顺序挑：那是写入顺序，不是工程顺序）。
-        if earliest.is_none_or(|current| {
-            (segment.project_start, segment.take) < (current.project_zero, current.take)
-        }) {
-            earliest = Some(FeedAnchor {
-                project_zero: segment.project_start,
-                feed_end: frames,
-                take: segment.take,
-                source: AnchorSource::Clip,
-            });
-        }
-        let project_end = segment.project_end();
-        if hint >= segment.project_start && hint < project_end && containing.is_none() {
-            containing = Some(FeedAnchor {
-                project_zero: hint,
-                feed_end: project_end.saturating_sub(hint),
-                take: segment.take,
-                source: AnchorSource::Playhead,
-            });
-        }
-    }
+    let earliest = earliest_anchor(segments);
+    let containing = containing_anchor(segments, hint);
     let playhead = matches!(policy, AnchorPolicy::Playhead) && hint >= 0;
     match policy {
         AnchorPolicy::Clip => earliest,
@@ -446,50 +499,47 @@ fn position_anchor(
                 source: AnchorSource::Playhead,
             })
         }),
-        AnchorPolicy::Playhead | AnchorPolicy::Auto => containing.or(earliest),
-        // 【只接受内容判定】探测未决时宁可直接通，也不猜一个位置。
-        AnchorPolicy::Content => None,
+        AnchorPolicy::Playhead => containing,
+        // 【位置规则不再包含 Auto】传输域的 Auto 由 `positional_anchor` 调
+        // `containing_anchor`；钉住域的 Auto 根本没有位置锚。这里只处理强制策略。
+        AnchorPolicy::Auto | AnchorPolicy::Content => None,
     }
 }
 
-/// 工程上最早的那一片（内容探测的「片段起点」假设就用它）。
-fn earliest_segment(segments: &[ProjectMapSegment]) -> Option<&ProjectMapSegment> {
+/// 工程上最早的一片（`Clip` 强制策略的答案）。
+fn earliest_anchor(segments: &[ProjectMapSegment]) -> Option<FeedAnchor> {
     segments
         .iter()
         .filter(|segment| segment.frames() > 0)
         .min_by_key(|segment| (segment.project_start, segment.take))
+        .map(|segment| FeedAnchor {
+            project_zero: segment.project_start,
+            feed_end: segment.frames(),
+            take: segment.take,
+            source: AnchorSource::Clip,
+        })
 }
 
-/// 把「喂入流第 0 帧在工程第 `offset` 帧」变成一个 `FeedAnchor`。
+/// 宿主读数落在片段的工程窗口里时给出的播放头锚。
 ///
-/// 【`feed_end` 怎么算】它回答「这条流还能走多远」，因此必须是**这一片剩余的长度**：
-/// `segment.project_end() - offset`。用片段的整段长度会让流走出片段之后仍然「有映射」，
-/// 输出把片段之后的内容当成片段的一部分继续处理 —— 那比直通糟得多。
-fn anchor_at(
-    segments: &[ProjectMapSegment],
-    offset: i64,
-    frames_before: i64,
-) -> Option<FeedAnchor> {
-    let here = offset.saturating_add(frames_before);
-    let segment = segments
-        .iter()
-        .find(|segment| here >= segment.project_start && here < segment.project_end())
-        .or_else(|| {
-            segments
-                .iter()
-                .find(|segment| offset >= segment.project_start && offset < segment.project_end())
-        })?;
-    let feed_end = segment.project_end().saturating_sub(offset);
-    if feed_end <= 0 {
-        return None;
-    }
-    Some(FeedAnchor {
-        project_zero: offset,
-        feed_end,
-        take: segment.take,
-        source: AnchorSource::Content,
+/// 【谁可以调用它】传输域的 `Auto` 与强制 `Playhead`；钉住域的 `Auto` 只能把它
+/// 当 suppressed 诊断，不得拿返回值当锚。
+fn containing_anchor(segments: &[ProjectMapSegment], hint: i64) -> Option<FeedAnchor> {
+    segments.iter().find_map(|segment| {
+        let frames = segment.frames();
+        if frames <= 0 {
+            return None;
+        }
+        let project_end = segment.project_end();
+        (hint >= segment.project_start && hint < project_end).then_some(FeedAnchor {
+            project_zero: hint,
+            feed_end: project_end.saturating_sub(hint),
+            take: segment.take,
+            source: AnchorSource::Playhead,
+        })
     })
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,42 +559,51 @@ mod tests {
         }
     }
 
-    /// **不变量：宿主读数落在片段之外时，工程位置跟着片段走。**
+    /// **不变量：宿主读数在片段窗口外、又没有内容索引候选 ⇒ Auto 没有锚点（直通）。**
     ///
     /// 【现场原形】片段起点 28.000 s（= 1 344 000 帧），宿主 `projectTimeSamples` 被
-    /// VEGAS 留在 893 720（18.62 s）。锚点必须答 1 344 000，而不是 893 720，也不是 0。
+    /// VEGAS 留在 893 720（18.62 s）。旧实现把「窗口外」当成「不是播放头」，再退回
+    /// 片段起点 —— 那是猜的：同样形状的现场（预览从片段外起播 / Render As 从片段外
+    /// 开始）里，这个猜测把 0.683 s 的预卷读成片段开头、把整段渲染平移。
+    /// 现在 Auto 不猜：没有锚点 → 直通。要强制对照时 `Clip` 仍给片段起点。
     #[test]
-    fn project_position_follows_the_clip_when_the_playhead_is_outside_it() {
+    fn a_playhead_outside_every_clip_gets_no_anchor_unless_clip_is_forced() {
         const RATE: i64 = 48_000;
         let cell = cell(&[segment(0, 1_581_056, 28 * RATE, 1)]);
-        let anchor = cell
-            .anchor(893_720, AnchorPolicy::Auto)
-            .expect("必须有锚点");
-        assert_eq!(anchor.source, AnchorSource::Clip);
-        assert_eq!(anchor.project(0), Some(28 * RATE));
-        assert_eq!(anchor.project(RATE), Some(29 * RATE));
-        // 宿主读数在窗口之外时只是一个无用的数：不参与换算。
-        assert_eq!(
-            cell.anchor(0, AnchorPolicy::Auto).map(|a| a.project(0)),
-            Some(Some(28 * RATE))
+        assert!(
+            cell.anchor(893_720, AnchorPolicy::Auto).is_none(),
+            "窗口外 + 没有内容索引候选 ⇒ 没有锚点"
         );
+        assert!(cell.anchor(0, AnchorPolicy::Auto).is_none());
+        // 现场 A/B 对照：Clip 策略仍然按片段起点建锚。
+        let clip = cell
+            .anchor(893_720, AnchorPolicy::Clip)
+            .expect("Clip 仍给片段起点");
+        assert_eq!(clip.source, AnchorSource::Clip);
+        assert_eq!(clip.project(0), Some(28 * RATE));
+        assert_eq!(clip.project(RATE), Some(29 * RATE));
     }
 
-    /// **不变量：宿主读数是片段内的播放头时，锚点跟着播放头。**
+    /// **不变量：宿主读数是片段内的播放头时，只有显式 Playhead 才跟着播放头。**
     ///
     /// 【现场原形】VEGAS 预览：片段在 15.000 s，播放头在 33.625 s（1 614 000），预卷
     /// 从播放头开始喂 9 040 帧。第五轮把喂入域 0 锚在片段起点 ⇒ 整段预卷读的是
     /// `[15.000 s, 15.188 s]`，而宿主正在播 `[33.625 s, 33.813 s]` —— 用户听到的
     /// 就是"片段起点的处理结果"，直到 kPlaying 升起、喂入流切回传输域才恢复。
+    /// 钉住域的 `Auto` 不再用 `hint` 当位置证据；现场 A/B 用 `Playhead`。
     #[test]
-    fn a_preview_that_starts_mid_item_anchors_on_the_playhead() {
+    fn a_preview_that_starts_mid_item_needs_forced_policy_for_a_playhead_anchor() {
         const RATE: i64 = 48_000;
         const CLIP_START: i64 = 15 * RATE;
         const PLAYHEAD: i64 = 1_614_000; // 33.625 s
         let cell = cell(&[segment(0, 1_568_768, CLIP_START, 1)]);
+        assert!(
+            cell.anchor(PLAYHEAD, AnchorPolicy::Auto).is_none(),
+            "钉住域的 Auto 不拿 hint 当锚"
+        );
         let anchor = cell
-            .anchor(PLAYHEAD, AnchorPolicy::Auto)
-            .expect("必须有锚点");
+            .anchor(PLAYHEAD, AnchorPolicy::Playhead)
+            .expect("显式 Playhead 必须有锚点");
         assert_eq!(anchor.source, AnchorSource::Playhead);
         assert_eq!(anchor.project(0), Some(PLAYHEAD));
         assert_eq!(anchor.project(9_040), Some(PLAYHEAD + 9_040));
@@ -565,7 +624,11 @@ mod tests {
         const RATE: i64 = 48_000;
         const START: i64 = 15 * RATE;
         let cell = cell(&[segment(0, 960_000, START, 1)]);
-        let playhead = cell.anchor(START, AnchorPolicy::Auto).unwrap();
+        assert!(
+            cell.anchor(START, AnchorPolicy::Auto).is_none(),
+            "Auto 在钉住域没有位置证据"
+        );
+        let playhead = cell.anchor(START, AnchorPolicy::Playhead).unwrap();
         let clip = cell.anchor(START, AnchorPolicy::Clip).unwrap();
         assert_eq!(playhead.source, AnchorSource::Playhead);
         assert_eq!(clip.source, AnchorSource::Clip);
@@ -590,10 +653,17 @@ mod tests {
     #[test]
     fn a_tape_frame_outside_every_segment_answers_none() {
         let cell = cell(&[segment(0, 960, 5_000, 1)]);
-        let anchor = cell.anchor(5_000, AnchorPolicy::Auto).expect("必须有锚点");
+        let anchor = cell
+            .anchor(5_000, AnchorPolicy::Playhead)
+            .expect("显式 Playhead 必须有锚点");
         assert!(anchor.project(960).is_none(), "片段末尾之外没有映射");
         assert!(anchor.project(-1).is_none(), "负的喂入帧没有意义");
-        let before = cell.anchor(-1, AnchorPolicy::Auto).expect("必须有锚点");
+        // 宿主读数在窗口外 ⇒ Auto 没有锚点（不再退回片段起点）。
+        assert!(cell.anchor(-1, AnchorPolicy::Auto).is_none());
+        // 显式 Clip 策略仍可强制片段起点。
+        let before = cell
+            .anchor(-1, AnchorPolicy::Clip)
+            .expect("Clip 仍给片段起点");
         assert_eq!(before.source, AnchorSource::Clip);
         assert!(before.project(-1).is_none());
     }
@@ -603,17 +673,24 @@ mod tests {
     fn the_hint_disambiguates_two_takes() {
         // 两个 take 的磁带帧号都从 0 起（各自一份源），工程位置不同。
         let cell = cell(&[segment(0, 1_000, 10_000, 1), segment(0, 1_000, 40_000, 2)]);
-        let second = cell.anchor(40_500, AnchorPolicy::Auto).unwrap();
+        assert!(
+            cell.anchor(40_500, AnchorPolicy::Auto).is_none(),
+            "Auto 钉住域不拿 hint 当锚"
+        );
+        let second = cell.anchor(40_500, AnchorPolicy::Playhead).unwrap();
         assert_eq!(second.take, 2, "读数在第二片里，必须选第二片");
         assert_eq!(second.source, AnchorSource::Playhead);
         assert_eq!(second.project(0), Some(40_500));
 
-        let first = cell.anchor(10_500, AnchorPolicy::Auto).unwrap();
+        let first = cell.anchor(10_500, AnchorPolicy::Playhead).unwrap();
         assert_eq!(first.take, 1);
         assert_eq!(first.project(0), Some(10_500));
 
-        let fallback = cell.anchor(0, AnchorPolicy::Auto).unwrap();
-        assert_eq!(fallback.take, 1, "读数落在两片之外时按工程顺序取最早的一片");
+        // 读数落在两片之外 ⇒ Auto 不猜（不再按工程顺序取最早的一片）。
+        assert!(cell.anchor(0, AnchorPolicy::Auto).is_none());
+        // 现场 A/B 对照：Clip 策略仍按工程顺序取最早的一片。
+        let fallback = cell.anchor(0, AnchorPolicy::Clip).unwrap();
+        assert_eq!(fallback.take, 1);
         assert_eq!(fallback.source, AnchorSource::Clip);
         assert_eq!(fallback.project(0), Some(10_000));
     }
@@ -626,14 +703,18 @@ mod tests {
         cell.publish(9, &[segment(0, 2_000, 20_000, 2)]);
         assert_eq!(cell.revision(), 9);
         assert_eq!(
-            cell.anchor(20_000, AnchorPolicy::Auto)
+            cell.anchor(20_000, AnchorPolicy::Playhead)
                 .map(|a| a.project(1_500)),
             Some(Some(21_500))
+        );
+        assert!(
+            cell.anchor(20_000, AnchorPolicy::Auto).is_none(),
+            "Auto 钉住域没有位置证据"
         );
         // 旧表覆盖磁带 [0, 1000)；新表覆盖 [0, 2000)。2 500 帧只在新表之外 ——
         // 它必须解析不到任何东西，而不是退回旧片段的起点。
         assert!(
-            cell.anchor(10_000, AnchorPolicy::Auto)
+            cell.anchor(10_000, AnchorPolicy::Playhead)
                 .and_then(|a| a.project(2_500))
                 .is_none(),
             "旧片段必须消失"
@@ -649,9 +730,43 @@ mod tests {
         let cell = cell(&segments);
         assert_eq!(cell.len(), PROJECT_MAP_SLOTS);
         assert!(cell
-            .anchor(0, AnchorPolicy::Auto)
+            .anchor(0, AnchorPolicy::Playhead)
             .and_then(|a| a.project(PROJECT_MAP_SLOTS as i64 * 100 + 10))
             .is_none());
+    }
+
+    /// **域是类型：钉住域的 Auto 连「hint 在窗口内」也不当锚，传输域仍按位置。**
+    #[test]
+    fn a_pinned_auto_cursor_inside_the_clip_is_suppressed_not_an_anchor() {
+        const RATE: i64 = 48_000;
+        const START: i64 = 15 * RATE;
+        let cell = cell(&[segment(0, 960_000, START, 1)]);
+        let cursor = START + 5 * RATE;
+        let pinned = cell.alignment_probe(
+            cursor,
+            AnchorPolicy::Auto,
+            None,
+            AnchorPositionDomain::Pinned,
+            &[],
+        );
+        assert!(pinned.anchor.is_none(), "钉住域没有位置证据");
+        assert!(
+            pinned.position_anchor_suppressed,
+            "这一块本来会因 hint ∈ 窗口得到 Playhead，必须被域规则压掉"
+        );
+        let transport = cell.alignment_probe(
+            cursor,
+            AnchorPolicy::Auto,
+            None,
+            AnchorPositionDomain::Transport,
+            &[],
+        );
+        assert_eq!(
+            transport.anchor.map(|anchor| anchor.source),
+            Some(AnchorSource::Playhead),
+            "传输域的位置读数仍是位置证据"
+        );
+        assert!(!transport.position_anchor_suppressed);
     }
 
     /// **开关的三种取值各自能被观测。** 现场要靠它一键对照"渲染是不是也跟着播放头跑"。
@@ -661,8 +776,14 @@ mod tests {
         const START: i64 = 15 * RATE;
         let cell = cell(&[segment(0, 960_000, START, 1)]);
         let playhead = START + 5 * RATE;
+        assert!(
+            cell.anchor(playhead, AnchorPolicy::Auto).is_none(),
+            "Auto 在钉住域不拿 hint 当锚"
+        );
         assert_eq!(
-            cell.anchor(playhead, AnchorPolicy::Auto).unwrap().source,
+            cell.anchor(playhead, AnchorPolicy::Playhead)
+                .unwrap()
+                .source,
             AnchorSource::Playhead
         );
         assert_eq!(
@@ -680,5 +801,88 @@ mod tests {
         let forced = cell.anchor(outside, AnchorPolicy::Playhead).unwrap();
         assert_eq!(forced.source, AnchorSource::Playhead);
         assert_eq!(forced.project(0), Some(outside));
+    }
+
+    struct IndexTape {
+        origin: i64,
+        left: Vec<f32>,
+    }
+
+    impl crate::tape_index::TapeSamples for IndexTape {
+        fn origin(&self) -> i64 {
+            self.origin
+        }
+        fn left(&self) -> &[f32] {
+            &self.left
+        }
+        fn right(&self) -> &[f32] {
+            &[]
+        }
+        fn covered(&self) -> &[std::ops::Range<i64>] {
+            &[]
+        }
+    }
+
+    fn map_test_noise(frames: usize, seed: u64) -> Vec<f32> {
+        let mut state = seed | 1;
+        (0..frames)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                ((state >> 40) as f32 / (1_u64 << 24) as f32) - 0.5
+            })
+            .collect()
+    }
+
+    /// 内容索引确定的原点不带 feed_end；覆盖范围由分段表逐帧回答（多段 / 洞）。
+    #[test]
+    fn the_anchor_origin_uses_the_map_for_multiple_segments() {
+        let cell = cell(&[
+            segment(0, 1_000, 10_000, 1),
+            segment(1_000, 2_000, 20_000, 1),
+        ]);
+        let origin = AnchorOrigin {
+            project_zero: 9_000,
+            take: 1,
+            source: AnchorSource::Content,
+        };
+        assert_eq!(cell.project_frame_for_origin(&origin, 1_000), Some(10_000));
+        assert_eq!(cell.project_frame_for_origin(&origin, 1_999), Some(10_999));
+        assert_eq!(cell.project_frame_for_origin(&origin, 2_000), None);
+        // The hole is not covered, but the next segment still is.
+        assert_eq!(cell.project_frame_for_origin(&origin, 11_000), Some(20_000));
+        assert_eq!(cell.project_frame_for_origin(&origin, 11_999), Some(20_999));
+        assert_eq!(cell.project_frame_for_origin(&origin, 12_000), None);
+    }
+
+    /// 唯一的内容块直接给出自己的零点候选，不依赖 hint 或段边界。
+    #[test]
+    fn a_unique_interior_block_yields_its_zero_candidate() {
+        let left = map_test_noise(48_000, 17);
+        let cell = ProjectMapCell::default();
+        cell.publish(1, &[segment(0, 48_000, 0, 1)]);
+        let probe = Arc::new(
+            crate::tape_index::TapeProbe::new(Arc::new(IndexTape {
+                origin: 0,
+                left: left.clone(),
+            }))
+            .expect("tape probe"),
+        );
+        cell.publish_probe(Some(probe));
+        let outcome = cell.alignment_probe(
+            1_000_000,
+            AnchorPolicy::Auto,
+            Some(ProbeBlock {
+                left: &left[24_000..24_000 + 960],
+                right: &[],
+                frames_before: 24_000,
+            }),
+            AnchorPositionDomain::Pinned,
+            &[],
+        );
+        assert_eq!(outcome.block_candidates.candidate_count(), 1);
+        assert_eq!(outcome.block_candidates.candidates()[0].zero, 0);
+        assert!(outcome.anchor.is_none());
     }
 }

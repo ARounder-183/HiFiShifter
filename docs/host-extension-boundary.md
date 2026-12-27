@@ -365,7 +365,17 @@ MultitrackStudio）的 CLAP ARA 仍需逐个真机验收。
   `.clap` 文件本身，多一个通用名的兄弟目录既不符合布局约定，也和别人的插件混在一起。
   手动拷贝 / 便携包仍是模块同级的 `HiFiShifter-resources`（`ResourceLayout::Sibling`，
   自包含），运行时按「同级 → 全机共享」解析；安装器与自检都断言 `plugin.html` 落地。
-  此前只装 `.clap` 单文件，宿主扫描得到插件却只会给空白窗口。
+  候选资格按完整资源根判定（`<root>/frontend/plugin.html`、`<root>/models/models.json`），
+  不是把资源根误交给只接受前端目录的 `has_frontend_entry`；失败时错误列出每个候选及
+  原因。NSIS 在 `SetShellVarContext all` 内把路径存进 `$HfsClapResDir` 一次，
+  `SetOutPath`、`File` 与 `ClapResDir` 注册值共用这个变量（此前切回 current 后重新
+  展开宏，注册成了不存在的 Roaming 路径）。此前只装 `.clap` 单文件，宿主扫描得到插件
+  却只会给空白窗口。
+  模块入口还会把解析到的 `frontend: <root>` 与 `models: <origin>` 写入日志。安装门禁在
+  真实 NSIS 测试安装后用独立进程里的无窗口入口探针（`scripts/clap/windows/probe-entry.ps1`）
+  调用 `clap_entry.init` 并断言日志没有 `models unavailable` / `plugin frontend assets missing`；
+  `HFS_TEST_MODE` 写不了 ProgramData，门禁用 `HIFISHIFTER_PLUGIN_SHARED_RESOURCES`（仅接受
+  绝对路径）把共享候选指向自己的资源目录，同时保持 `HIFISHIFTER_PLUGIN_EDITOR_ASSETS` 未设置。
 - **日志落盘只有一套**：VST3 与 CLAP 共用 `hifishifter-plugin::diagnostics`
   （目录、行格式、会话头、8 MiB 轮转、级别、panic hook 全部来自
   `kernel::logfile`）。文件名是 `plugin-<format>-<host>.log`，例如

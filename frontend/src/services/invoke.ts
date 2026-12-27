@@ -1036,10 +1036,11 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
 
         case "attach_midi_pitch_source":
             /*
-             * 取自 MIDI 片段：目标片段 + 源片段 + 目标 take + 规则。
+             * 取自 MIDI 片段：目标片段 + 源片段 + 源 take + 规则。
              *
-             * 【为什么规则是可选的】"换一条来源"不该重置用户调过的通道掩码与压平
-             * 方式；省略 = 沿用目标 take 现有的规则。
+             * 【options 必须显式传】后端对缺省值走 `unwrap_or_default()`，省略会把
+             * 目标 take 现有的通道掩码与压平方式重置为出厂默认。调用方应先打开设置
+             * 窗口，把用户确认的那份 options 一并传来。
              */
             return {
                 clipId: args[0],

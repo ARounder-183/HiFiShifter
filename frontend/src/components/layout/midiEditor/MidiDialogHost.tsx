@@ -25,7 +25,6 @@ import type {
 } from "../../../features/midiEditor/pitchSourceBake";
 import { MidiResetSettingsDialog } from "./MidiResetSettingsDialog";
 import { MidiSettingsDialog } from "./MidiSettingsDialog";
-import { MidiCommandPalette } from "./MidiCommandPalette";
 import { MidiChordDialog } from "./MidiChordDialog";
 import { MidiTimeStretchDialog } from "./MidiTimeStretchDialog";
 import { MidiVelocityDialog } from "./MidiVelocityDialog";
@@ -50,7 +49,7 @@ import type { MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { Keybinding } from "../../../features/keybindings/types";
 import type { MidiText } from "./midiTransformScope";
 import type { MidiMenuShortcuts } from "./midiMenuModel";
-import type { MidiCommandState, MidiEditCommand } from "./midiCommandSpecs";
+import type { MidiEditCommand } from "./midiCommandSpecs";
 import type { MidiNote } from "../../../features/midiEditor/types";
 
 export interface MidiDialogHostProps extends MidiText {
@@ -72,17 +71,6 @@ export interface MidiDialogHostProps extends MidiText {
 
     /** 快捷键参考的绑定表（`command → "Ctrl+Q"`，来自键位表）。 */
     readonly shortcutLabels: MidiMenuShortcuts;
-    /**
-     * 命令带（`Ctrl+K`）。
-     *
-     * 【为什么禁用判据也传进来】它与右键菜单**同一份** `MidiCommandState`
-     * （I303）—— 让命令带自己算一份就是第二套判据，而两套判据必然在某次改动后分叉。
-     */
-    readonly palette: {
-        readonly state: MidiCommandState;
-        readonly recent: readonly string[];
-        readonly run: (command: MidiEditCommand) => void;
-    };
     /** 和弦印章（F-03）：选中的音符（根音集合）与插入入口。 */
     readonly chord: {
         readonly selected: readonly MidiNote[];
@@ -123,9 +111,10 @@ export interface MidiDialogHostProps extends MidiText {
         readonly readout: (sec: number) => string;
         readonly runCommand: (command: MidiEditCommand) => void;
     };
-    /** 「音高参考规则」：派生段数（快照给出）+ 唯一的写路径。 */
+    /** 「音高参考设置」：当前音符（实时摘要）+ 作用范围 + 唯一的写路径。 */
     readonly pitchSource: {
-        readonly derivedNotes: number;
+        readonly notes: readonly MidiNote[] | null;
+        readonly scopeLabel?: string | null;
         readonly setOptions: (next: MidiPitchSourceOptions) => void;
     };
 }
@@ -222,21 +211,6 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                     onClose={close}
                     t={t}
                     tVars={tVars}
-                />
-            );
-
-        case "commandPalette":
-            return (
-                <MidiCommandPalette
-                    state={props.palette.state}
-                    shortcuts={props.shortcutLabels}
-                    recent={props.palette.recent}
-                    onRun={(command) => {
-                        close();
-                        props.palette.run(command);
-                    }}
-                    onClose={close}
-                    t={t}
                 />
             );
 
@@ -339,7 +313,8 @@ export function MidiDialogHost(props: MidiDialogHostProps) {
                     ctx={{
                         t,
                         tVars,
-                        derivedNotes: props.pitchSource.derivedNotes,
+                        notes: props.pitchSource.notes,
+                        scopeLabel: props.pitchSource.scopeLabel,
                         theme: props.channelTheme,
                         setPitchSourceOptions: props.pitchSource.setOptions,
                     }}

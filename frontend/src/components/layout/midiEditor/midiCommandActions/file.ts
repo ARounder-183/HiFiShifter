@@ -9,15 +9,15 @@ import { paramsApi } from "../../../../services/api/params";
 import { type MidiCommandContext } from "./context";
 
 export async function copySelectionAsSmf(ctx: MidiCommandContext) {
-    const { clip, selectedIndices, showNotice, t, takeId } = ctx;
+    const { clip, reportFailure, selectedIndices, showNotice, t, takeId } = ctx;
     const clipId = clip?.id;
     const indices = selectedIndices();
     if (!clipId || indices.length === 0) {
-        showNotice(t("midi_smf_empty"));
+        showNotice(t("midi_no_selected_notes"));
         return;
     }
     const result = await paramsApi.copyMidiNotes(clipId, takeId || null, indices);
-    if (!result?.ok) showNotice(t("midi_smf_empty"));
+    if (result && result.ok === false) reportFailure(result.error ?? "midi_copy_failed");
 }
 
 export async function copyMidiToClipboard(ctx: MidiCommandContext) {
@@ -49,7 +49,7 @@ export async function exportSelectionMidi(ctx: MidiCommandContext) {
     if (!clip) return;
     const indices = selectedIndices();
     if (indices.length === 0) {
-        showNotice(t("midi_smf_empty"));
+        showNotice(t("midi_no_selected_notes"));
         return;
     }
     const picked = await coreApi.pickMidiOutputPath();

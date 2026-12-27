@@ -20,7 +20,7 @@
  * 取值不一致时同样标 `—`，而不是假装整批都是第一枚的值。
  */
 import { AppDialog } from "../../../ui/Dialog";
-import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
+import { AppField, AppForm, AppFormSection, AppSwitchRow } from "../../../ui/Field";
 import { AppNumberField, AppSelect } from "../../../ui";
 import type { MidiNote } from "../../../features/midiEditor/types";
 import { midiChannelOptions } from "../../../features/midiEditor/channels";
@@ -126,84 +126,111 @@ export function MidiNotePropertiesDialog({
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
             ]}
         >
-            <AppForm>
-                <AppField label={t("common_pitch")}>
-                    <AppNumberField
-                        value={draft.note}
-                        unit="semitone"
-                        min={0}
-                        max={127}
-                        disabled={multi}
-                        onCommit={(value) => update({ note: value })}
-                    />
-                    <MixedMark show={multi} />
-                </AppField>
-                <AppField label={t("midi_note_start")}>
-                    <AppNumberField
-                        value={draft.startSec}
-                        unit="seconds"
-                        disabled={multi}
-                        onCommit={(value) => update({ startSec: value })}
-                    />
-                    <div className="hs-type-caption">{ctx.readoutPosition(draft.startSec)}</div>
-                </AppField>
-                <AppField label={t("midi_note_end")}>
-                    <AppNumberField
-                        value={draft.endSec}
-                        unit="seconds"
-                        disabled={multi}
-                        onCommit={(value) => update({ endSec: value })}
-                    />
-                    <div className="hs-type-caption">{ctx.readoutPosition(draft.endSec)}</div>
-                </AppField>
-                <AppField label={t("midi_note_velocity")}>
-                    <AppNumberField
-                        value={draft.velocity}
-                        unit="integer"
-                        min={0}
-                        max={127}
-                        onCommit={(value) => update({ velocity: value })}
-                    />
-                    <MixedMark
-                        show={!multi ? false : !allEqual(selected.map((note) => note.velocity))}
-                    />
-                </AppField>
-                <AppField label={t("midi_note_release_velocity")}>
-                    <AppNumberField
-                        value={draft.releaseVelocity}
-                        unit="integer"
-                        min={0}
-                        max={127}
-                        onCommit={(value) => update({ releaseVelocity: value })}
-                    />
-                    <MixedMark
-                        show={
-                            !multi ? false : !allEqual(selected.map((note) => note.releaseVelocity))
+            <AppForm labelWidth="md" booleanRow="aligned">
+                <AppFormSection title={t("midi_note_properties_section_pitch_time")}>
+                    <AppField
+                        label={t("common_pitch")}
+                        hint={multi ? <MixedMark show /> : undefined}
+                    >
+                        <AppNumberField
+                            value={draft.note}
+                            unit="semitone"
+                            min={0}
+                            max={127}
+                            disabled={multi}
+                            onCommit={(value) => update({ note: value })}
+                        />
+                    </AppField>
+                    <AppField
+                        label={t("midi_note_start")}
+                        hint={ctx.readoutPosition(draft.startSec)}
+                    >
+                        <AppNumberField
+                            value={draft.startSec}
+                            unit="seconds"
+                            disabled={multi}
+                            onCommit={(value) => update({ startSec: value })}
+                        />
+                    </AppField>
+                    <AppField label={t("midi_note_end")} hint={ctx.readoutPosition(draft.endSec)}>
+                        <AppNumberField
+                            value={draft.endSec}
+                            unit="seconds"
+                            disabled={multi}
+                            onCommit={(value) => update({ endSec: value })}
+                        />
+                    </AppField>
+                </AppFormSection>
+                <AppFormSection title={t("midi_note_properties_section_velocity_voicing")}>
+                    <AppField
+                        label={t("midi_note_velocity")}
+                        hint={
+                            multi && !allEqual(selected.map((note) => note.velocity)) ? (
+                                <MixedMark show />
+                            ) : undefined
                         }
+                    >
+                        <AppNumberField
+                            value={draft.velocity}
+                            unit="integer"
+                            min={0}
+                            max={127}
+                            onCommit={(value) => update({ velocity: value })}
+                        />
+                    </AppField>
+                    <AppField
+                        label={t("midi_note_release_velocity")}
+                        hint={
+                            (multi && !allEqual(selected.map((note) => note.releaseVelocity))) ||
+                            !ctx.releaseVelocityRoundTrip ? (
+                                <>
+                                    {multi &&
+                                    !allEqual(selected.map((note) => note.releaseVelocity)) ? (
+                                        <MixedMark show />
+                                    ) : null}
+                                    {!ctx.releaseVelocityRoundTrip ? (
+                                        <span className="block">
+                                            {t("midi_note_release_velocity_hint")}
+                                        </span>
+                                    ) : null}
+                                </>
+                            ) : undefined
+                        }
+                    >
+                        <AppNumberField
+                            value={draft.releaseVelocity}
+                            unit="integer"
+                            min={0}
+                            max={127}
+                            onCommit={(value) => update({ releaseVelocity: value })}
+                        />
+                    </AppField>
+                    <AppField
+                        label={t("midi_note_channel")}
+                        hint={
+                            multi && !allEqual(selected.map((note) => note.channel)) ? (
+                                <MixedMark show />
+                            ) : undefined
+                        }
+                    >
+                        <AppSelect
+                            value={String(draft.channel)}
+                            onValueChange={(value) => update({ channel: Number(value) })}
+                            options={midiChannelOptions()}
+                            ariaLabel={t("midi_note_channel")}
+                        />
+                    </AppField>
+                    <AppSwitchRow
+                        label={t("midi_note_muted")}
+                        checked={draft.muted}
+                        hint={
+                            multi && !allEqual(selected.map((note) => note.muted)) ? (
+                                <MixedMark show />
+                            ) : undefined
+                        }
+                        onCheckedChange={(checked) => update({ muted: checked })}
                     />
-                    {ctx.releaseVelocityRoundTrip ? null : (
-                        <div className="hs-type-caption">
-                            {t("midi_note_release_velocity_hint")}
-                        </div>
-                    )}
-                </AppField>
-                <AppField label={t("midi_note_channel")}>
-                    <AppSelect
-                        value={String(draft.channel)}
-                        onValueChange={(value) => update({ channel: Number(value) })}
-                        options={midiChannelOptions()}
-                        ariaLabel={t("midi_note_channel")}
-                    />
-                    <MixedMark
-                        show={!multi ? false : !allEqual(selected.map((note) => note.channel))}
-                    />
-                </AppField>
-                <AppSwitchRow
-                    label={t("midi_note_muted")}
-                    checked={draft.muted}
-                    onCheckedChange={(checked) => update({ muted: checked })}
-                />
-                <MixedMark show={!multi ? false : !allEqual(selected.map((note) => note.muted))} />
+                </AppFormSection>
                 {/* 作用域行：与变换对话框同一条语言 —— 用户要看到"这次改几枚"。 */}
                 <div
                     className="hs-type-caption"

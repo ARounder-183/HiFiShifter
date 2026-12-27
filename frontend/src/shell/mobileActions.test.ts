@@ -32,6 +32,14 @@ const EXPECTED_ABSENT = new Set<string>([
     "quickSearch.confirm",
     "quickSearch.confirmContinue",
     "quickSearch.close",
+    // 命令带是桌面级的浮层；移动端没有这一层宿主（局部导航键也不该进抽屉）。
+    "commandPalette.open",
+    "commandPalette.next",
+    "commandPalette.previous",
+    "commandPalette.pageNext",
+    "commandPalette.pagePrevious",
+    "commandPalette.accept",
+    "commandPalette.close",
 ]);
 
 const sections = buildMobileActionSections(

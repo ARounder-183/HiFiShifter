@@ -169,7 +169,7 @@ export function MidiQuantizeDialog({
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
             ]}
         >
-            <AppForm>
+            <AppForm labelWidth="md" booleanRow="aligned">
                 <AppField label={t("midi_quantize_target")}>
                     <AppSegmentedControl
                         className="w-full"
@@ -268,13 +268,13 @@ export function MidiTransposeDialog({
                 if (!next) onClose();
             }}
             title={t("midi_transpose")}
-            size="md"
+            size="sm"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
             ]}
         >
-            <AppForm>
+            <AppForm labelWidth="md" booleanRow="aligned">
                 <AppField label={t("midi_transpose_semitones")}>
                     <AppNumberField
                         value={dialog.semitones}
@@ -331,7 +331,7 @@ export function MidiLegatoDialog({
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
             ]}
         >
-            <AppForm>
+            <AppForm labelWidth="md" booleanRow="aligned">
                 <AppField label={t("midi_legato_mode")}>
                     <AppSelect
                         value={dialog.mode}
@@ -426,7 +426,7 @@ export function MidiHumanizeDialog({
                 { id: "apply", label: t("ok"), intent: "primary", onClick: apply },
             ]}
         >
-            <AppForm>
+            <AppForm labelWidth="md" booleanRow="aligned">
                 <AppField label={t("midi_humanize_velocity")}>
                     <AppNumberField
                         value={dialog.velocityRange}

@@ -194,106 +194,6 @@ export function hitTestParamBlockEdges<
     return best === null ? null : { block: best.block, edge: best.edge };
 }
 
-/**
- * 相接块过渡手柄的命中区。
- *
- * 手柄绘制在块右边界外侧上方，视觉上是“圆点 + 横线”。命中只覆盖这条
- * 水平短线附近，**不覆盖块右边缘的缩放热区**：两者在空间上分开，避免
- * 圆滑手柄把伸缩控件吃掉。
- */
-export function hitTestParamBlockTransitionHandles<
-    T extends {
-        readonly id?: string;
-        readonly topPx: number;
-        readonly heightPx: number;
-        readonly selected?: boolean;
-        readonly hovered?: boolean;
-        readonly transitionHandle?: {
-            readonly sec: number;
-            readonly leftId: string;
-            readonly rightId: string;
-            readonly widthSec: number;
-        } | null;
-    },
->(args: {
-    readonly blocks: readonly T[];
-    readonly clientX: number;
-    readonly localY: number;
-    readonly secToX: (sec: number) => number;
-    readonly hitHalfWidthPx?: number;
-    readonly hitHalfHeightPx?: number;
-    /** 手柄圆点相对右边界的水平偏移（CSS px）；0 = 正上方对齐。 */
-    readonly outsetPx?: number;
-    /** 手柄圆点相对块顶的上抬量（CSS px，正值在块外）。 */
-    readonly outsetYPx?: number;
-}): {
-    readonly leftId: string;
-    readonly rightId: string;
-    readonly sec: number;
-    readonly widthSec: number;
-    readonly topPx: number;
-    readonly heightPx: number;
-} | null {
-    // 命中区比视觉圆点/横线略大，保证细指针也能抓住；仍与块右边缘分开。
-    const halfW = Math.max(1, finite(args.hitHalfWidthPx ?? 12, 12));
-    const halfH = Math.max(1, finite(args.hitHalfHeightPx ?? 7, 7));
-    const outsetX = finite(
-        args.outsetPx ?? PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_X_PX,
-        PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_X_PX,
-    );
-    const outsetY = Math.max(
-        0,
-        finite(args.outsetYPx ?? PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_Y_PX, 6),
-    );
-    let best: {
-        leftId: string;
-        rightId: string;
-        sec: number;
-        widthSec: number;
-        topPx: number;
-        heightPx: number;
-        distance: number;
-    } | null = null;
-    const byId = new Map(args.blocks.map((block) => [block.id, block]));
-    for (const block of args.blocks) {
-        const handle = block.transitionHandle;
-        if (handle === null || handle === undefined) continue;
-        // 手柄只在块被选中 / 悬停时绘制；不可见的手柄不能抢命中。
-        if (block.selected !== true && block.hovered !== true) continue;
-        const x = args.secToX(handle.sec);
-        const handleX = x + outsetX;
-        const handleY = paramBlockTransitionHandleY(
-            block.topPx,
-            byId.get(handle.rightId)?.topPx,
-            outsetY,
-        );
-        const dx = args.clientX - handleX;
-        const dy = args.localY - handleY;
-        if (Math.abs(dx) > halfW || Math.abs(dy) > halfH) continue;
-        const distance = Math.hypot(dx, dy);
-        if (best === null || distance < best.distance) {
-            best = {
-                leftId: handle.leftId,
-                rightId: handle.rightId,
-                sec: handle.sec,
-                widthSec: handle.widthSec,
-                topPx: block.topPx,
-                heightPx: block.heightPx,
-                distance,
-            };
-        }
-    }
-    if (best === null) return null;
-    return {
-        leftId: best.leftId,
-        rightId: best.rightId,
-        sec: best.sec,
-        widthSec: best.widthSec,
-        topPx: best.topPx,
-        heightPx: best.heightPx,
-    };
-}
-
 /** 块边缘延展的实时网格吸附 + 最小宽度 / 邻居边界约束。 */
 export function resolveParamBlockResizeTarget(args: {
     readonly edge: "left" | "right";
@@ -703,17 +603,6 @@ export interface ParamBlockCreateInput {
 /** 自动块的最小宽度（秒）。 */
 const MIN_AUTO_BLOCK_SEC = 0.02;
 export const PARAM_BLOCK_ROW_HEIGHT_MULTIPLIER = 1.2;
-export const PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_X_PX = 0;
-export const PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_Y_PX = 6;
-export const PARAM_BLOCK_TRANSITION_HANDLE_LINE_LENGTH_PX = 8;
-
-export function paramBlockTransitionHandleY(
-    leftTopPx: number,
-    rightTopPx?: number,
-    outsetY = PARAM_BLOCK_TRANSITION_HANDLE_OUTSET_Y_PX,
-): number {
-    return Math.min(leftTopPx, rightTopPx ?? leftTopPx) - outsetY;
-}
 function finite(value: number, fallback: number): number {
     return Number.isFinite(value) ? value : fallback;
 }
@@ -813,54 +702,6 @@ export function sortParamBlocksByTime<
     T extends { readonly startSec: number; readonly endSec: number },
 >(blocks: readonly T[]): T[] {
     return blocks.slice().sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec);
-}
-
-function blocksAreAdjacent(
-    a: { readonly startSec: number; readonly endSec: number },
-    b: { readonly startSec: number; readonly endSec: number },
-): boolean {
-    return Math.abs(a.endSec - b.startSec) <= 1e-6;
-}
-
-export function paramBlockTransitionHandles<
-    T extends {
-        readonly id: string;
-        readonly startSec: number;
-        readonly endSec: number;
-        readonly transitionSec?: number;
-        readonly sourceKey?: string;
-    },
->(
-    blocks: readonly T[],
-    framePeriodMs = 5,
-): Array<{
-    readonly leftId: string;
-    readonly rightId: string;
-    readonly boundarySec: number;
-    readonly widthSec: number;
-    readonly sec: number;
-    readonly transitionSec: number;
-}> {
-    const sorted = sortParamBlocksByTime(blocks);
-    const out = [];
-    for (let index = 0; index + 1 < sorted.length; index += 1) {
-        const left = sorted[index];
-        const right = sorted[index + 1];
-        if (!blocksAreAdjacent(left, right)) continue;
-        // Only known, equal source identities connect. Unknown previews stay
-        // separate instead of accidentally joining two crossing Clips.
-        if (left.sourceKey === undefined || left.sourceKey !== right.sourceKey) continue;
-        out.push({
-            leftId: left.id,
-            rightId: right.id,
-            boundarySec: right.startSec,
-            widthSec: left.transitionSec ?? 0,
-            sec: right.startSec,
-            transitionSec: left.transitionSec ?? 0,
-        });
-    }
-    void framePeriodMs;
-    return out;
 }
 
 function paramBlockRangesOverlap(

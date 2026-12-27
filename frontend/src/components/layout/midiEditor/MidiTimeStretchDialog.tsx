@@ -8,12 +8,8 @@
  */
 import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm } from "../../../ui/Field";
-import { AppNumberField, AppSelect } from "../../../ui";
-import {
-    isMidiTimeStretchAnchor,
-    MIDI_TIME_STRETCH_ANCHORS,
-    type MidiTimeStretchAnchor,
-} from "./midiTimeStretch";
+import { AppNumberField, AppSegmentedControl } from "../../../ui";
+import { MIDI_TIME_STRETCH_ANCHORS, type MidiTimeStretchAnchor } from "./midiTimeStretch";
 import type { MidiDialog } from "./midiDialogs";
 import type { MidiText } from "./midiTransformScope";
 
@@ -49,7 +45,7 @@ export function MidiTimeStretchDialog({
                 if (!next) onClose();
             }}
             title={t("midi_time_stretch")}
-            size="md"
+            size="sm"
             actions={[
                 { id: "cancel", label: t("cancel"), onClick: onClose },
                 {
@@ -63,7 +59,7 @@ export function MidiTimeStretchDialog({
                 },
             ]}
         >
-            <AppForm>
+            <AppForm labelWidth="md" booleanRow="aligned">
                 <AppField label={t("midi_time_stretch_percent")}>
                     <AppNumberField
                         value={dialog.percent}
@@ -79,11 +75,11 @@ export function MidiTimeStretchDialog({
                     />
                 </AppField>
                 <AppField label={t("midi_time_stretch_anchor")}>
-                    <AppSelect
+                    <AppSegmentedControl
+                        className="w-full"
+                        ariaLabel={t("midi_time_stretch_anchor")}
                         value={dialog.anchor}
-                        onValueChange={(value) => {
-                            if (isMidiTimeStretchAnchor(value)) patch({ ...dialog, anchor: value });
-                        }}
+                        onChange={(value) => patch({ ...dialog, anchor: value })}
                         options={MIDI_TIME_STRETCH_ANCHORS.map((value) => ({
                             value,
                             label: anchorLabel(value),

@@ -189,42 +189,85 @@ ARA 明说播放请求 "typically scheduled and executed with some delay"
 带退避），并且 `acquire` 只在自己真的加了一个引用时才让调用方在析构里减计数
 —— 否则"宿主拒绝"会被记成"挂上了"，节拍照样没挂却再也不会被摘。
 
-### 7.5 喂入流的工程锚点：一个读数什么时候算数
+### 7.5 喂入流的工程锚点：磁带内容索引的唯一候选
 
 捕获形态下有两个域，它们不许互相赋值：
 
 * **喂入域**（磁带位置）= 这条喂入流喂进来多少帧，永远从 0 起；
 * **工程域** = 这一帧在工程里落在哪一秒。
 
-把前者翻译成后者需要**一个数**：喂入域第 0 帧在工程第几帧。第六轮之前这个数藏在
-映射公式里（隐含假设 = 片段起点），于是"它到底是什么"没有人能审阅、断言，也没有任何
-一行日志说出来。`FeedAnchor` 把它提成一个有来源、有日志、有测试的值。
+把前者翻译成后者需要**一个数**：喂入域第 0 帧在工程第几帧（`project_zero`）。它是
+**整条喂入流的全局属性**，不是某一块的相似度结果。现场事实是捕获磁带与宿主输入
+逐样本一致（bit-exact）：内容本身就是位置表，不再需要「证明」某一块。
 
-| 宿主在做什么 | 首块 `projectTimeSamples` 是什么 | 锚点 |
+**`TapeIndex`：穷尽查表，不是带分数的搜索。**
+
+| 规则 | 做法 | 结果 |
 |---|---|---|
-| 播放预览（VEGAS 的预卷：`kPlaying=0`、位置钉住、内容在流动） | **播放头** —— 它从当前光标开始喂，片段起点只是这段内容在工程里的落点 | 宿主读数 |
-| Render As | **上一次的播放头** —— 既不是片段起点，也不是渲染范围起点 | 片段起点 |
-| 从片段起点起播 | 两者相同 | 两者同值（逐帧相同） |
+| 词条 | 捕获磁带 mono 混合上的 `TAPE_WINDOW = 512` 样本窗口 | 后缀数组按 f32 全序比较（-0.0 归一为 +0.0），无碰撞、无桶退化 |
+| 查询 | `occurrences(window)` 返回该窗口在整条磁带里的**所有**位置 | 不是 top-k，没有分数，没有「第二名」 |
+| 块候选 | 每块取多个窗口偏移（步长 128，至少首尾）；每个出现位置换算 `zero = tape.origin + p - (frames_before + offset)`；同一 zero 获得窗口投票 | `Z_b` 保留完整候选集；静音窗口（RMS < 1e-4）不参与；每个候选还要通过覆盖部分的全块 NCC ≥ 0.999 |
+| 容量 | 超过 8 个候选即 `overflow` | 显式歧义，绝不截断后任选；索引过大/过短则 `index_ready=false`，无候选、直通 |
 
-判据只有一个可观测的问题：**它落在片段的工程窗口里吗**。落在里面 ⇒ 它是个合法的
-播放头；落在外面 ⇒ 它显然不是"这一段内容现在的位置"。
+**`AlignmentTracker`：候选集合唯一才锁定。**
 
-现场读数（VEGAS，片段在 15.000 s，播放头 33.625 s，预卷 9 040 帧）：
+| 规则 | 做法 |
+|---|---|
+| 候选 | 只由 `Z_b` 建立；`hint` 不进入候选生成，也不能打破平局 |
+| 追踪 | 已有候选在预测覆盖内逐块验证：NCC < 0.999 才删除；覆盖外/无证据保留；有 `Z_b` 时并入全部新 zero，**不因不在 `Z_b` 而删旧候选** |
+| 锁定 | 候选集合恰好一个且累计支持 ≥ 512 帧 ⇒ 写 `AnchorOrigin`；多个候选/overflow ⇒ 显式歧义、直通 |
+| 锁定后 | 每块预测覆盖内 NCC < 0.999 ⇒ 撤销锚点、回搜索、记 `alignment_contradictions`；没有「换一个候选再锚」 |
+| 生命周期 | revision / first_raw 变化、feed end、reset ⇒ 清空；索引与 tape 同一次发布、同 revision |
+
+**域仍然决定谁能用 hint。** Transport 域的 `Auto` 继续用宿主位置读数；Pinned 域
+（`feed_local`：VEGAS 预卷 / Render As）的 `Auto` 只接受上述索引候选，没有候选 ⇒
+`project_position = NO_POSITION` ⇒ 直通。强制 `HFS_CAPTURE_ANCHOR=playhead/clip`
+只保留为现场 A/B；`HFS_CAPTURE_ALIGN=off`（旧名 `HFS_CAPTURE_PROBE` 仍作别名）关闭索引对齐，
+不重新打开 hint 兜底。
+
+**锚点与覆盖分离。** 锁定时写的是 `AnchorOrigin { project_zero, take, source: Content }`，
+不带 `feed_end`；每一块是否还有工程映射由 `ProjectMapCell::project_frame_for_origin`
+逐帧查 `ProjectMapSegment` 表回答。这样多段 / 洞 / 补录不会因为第一段结束就 `PastEnd`。
+`FeedAnchor.feed_end` 只保留给强制 `Playhead` / `Clip` 的 A/B 路径。
+
+`blockDiagnostics` 的 `alignment_index_ready` / `alignment_lookup_blocks` /
+`alignment_window_hits` / `alignment_candidate_blocks` / `alignment_ambiguous_blocks` /
+`alignment_max_candidates` / `alignment_evidence_frames` / `alignment_locked_zero` /
+`alignment_lock_latency_frames` / `alignment_contradictions` 描述索引与候选状态；
+`anchor_position_suppressed` 统计被域规则压掉的 hint 位置锚。上述状态与计数在
+`feed end` **和** `reset_transport_session` 两条路径都清零（后者此前漏清，日志因此
+被吞、R1 的失败在现场完全不可见）。
+
+#### 捕获带的右缘：呈现前沿，不是内容写头
+
+捕获带的两端来自两个域，此前共用一个字段：
+
+| 名 | 定义 | 来源 | 用途 |
+|---|---|---|---|
+| **内容写头** `contentWriteHead` | 已经写进素材的最右端（工程帧） | `Recorder::last_position()` → `capture_status.capture.positionFrame` | 素材覆盖、可滚域、最终 Clip |
+| **呈现前沿** `presentedFrontier` | 宿主 UI 光标在工程帧域的位置 | 后端 `capture_status.capture.uiPlayheadFrame`（5 Hz 基线）；前端 `visualPlayheadSec`（60 Hz，与光标线同源） | **捕获带右缘** |
+
+VEGAS 的渲染缓存让写头领先它自己的 UI 光标 `ui_playhead_offset`（现场 0.43–0.67 s）。
+90d 把 offset 从 `capture_status` 的几何里删掉之后起点对了，但右缘仍是写头 —— 带子于是
+停在光标右侧。现在：
 
 ```text
-（第六轮之前：读的是片段起点）
-[capture] feed begin kind=pinned raw=1614000 tape=23488 frames=960 project=743488 mapping=clip anchor=clip first_raw=1614000
-（第六轮：读的是播放头）
-[capture] feed begin kind=pinned raw=1614000 tape=23488 frames=960 project=1637488 mapping=clip anchor=playhead first_raw=1614000
+band.start = runs.start（内容域，权威）
+band.end   = min(contentWriteHead, presentedFrontier)
 ```
 
-那 743 488（15.489 s）对应的工程位置，而宿主正在播 33.625 s —— 差正好是
-`playhead − clip_start = 894 000` 帧，与 `[click] … jump=894000` 逐帧吻合。
-听感就是"起播 1 s 内放的是片段起点的处理结果"，直到 `kPlaying` 升起、喂入流切回
-传输域才恢复。
+`uiPlayheadFrame = max(0, positionFrame − ui_playhead_offset)` 是外壳在**同一份快照**上
+换算好的帧号（`StatusExtras.ui_playhead_frame`）；`StatusExtras` 里不再出现可减的 offset。
+旧载荷没有它 → 退回 `positionFrame` 并告警一次。`withinReach` / `leadSec` / `MAX_LEAD_SEC`
+三个「写头 ± 领先量」的概念已删除；`deriveCaptureBands` 只裁**当前段**（覆盖内容写头的
+那一段），已封口的段保持完整覆盖。
 
-`HFS_CAPTURE_ANCHOR=auto|playhead|clip` 让现场一键对照三种答案；`feed begin` 的
-`anchor=` 是"这一块用了哪条证据"的读数。
+逐帧的边由逐帧的源驱动：两个面板的内核宿主在**帧提交**里读同一个 `visualPlayheadSec`
+（时间轴 `syncDom` / 参数编辑器的 `drawFrame` → `syncDom`），共用
+`syncCaptureBandElements` 池化写 `transform + width`。React 不再写带子几何（此前 5 Hz
+的重渲染与 rAF 争同一个 inline style，是「一顿一顿」的另一半）。写者有一个单调闸
+（`gateCaptureBands`）：同一捕获代次内右缘只增不减；内容写头回退 / 离开 recording /
+没有捕获时清零。
 
 **这一节和 §9 是同一条纪律的两面**：位置和锁一样，都只能有一个权威，而且那个权威
 必须能被单独指认。
@@ -439,24 +482,26 @@ clip"这个动作每一轮都把它们的值写成 serde 默认值 0。
 `ui_fade_projection` 因此不再克隆整份工作区时间线（含全部 clip / take / 参数）只为拷
 十二个浮点数 —— 而那份克隆的淡变值在装配重跑之后正是 0。
 
-#### 锚点：一个数的位置，不能回答它是什么
+#### 锚点：位置是整条 feed 的全局位移，不是单块证明
 
 `AnchorPolicy::Auto` 原先只问一件事：宿主首块 `projectTimeSamples` 落在片段的工程
 窗口里吗。预览里它是播放头，判据成立；`Render As` 里 VEGAS 把它钉在**上一次的光标**
 上，而光标通常正落在片段里 —— 于是判据给出 `project_zero = cursor`，整条渲染平移
-`cursor − 渲染起点`，覆盖不到的部分直通宿主干声。
-
-捕获通路能**量**出位置：录制下来的干声就在我们手上，而 Render As 喂进来的还是同一份。
+`cursor − 渲染起点`，覆盖不到的部分直通宿主干声。**窗口位置不是位置证据**；
+`AnchorPositionDomain` 把 Transport / Pinned 写进类型，钉住域的 `Auto` 只接受
+磁带内容索引的候选。
 
 | 规则 | 做法 | 为什么 |
 |---|---|---|
-| 索引 | `TapeEnvelope`：每 64 帧一格 RMS，`hop < 最小宿主块` | 第七轮把 hop 写成 1024，一块折不出两格，探测一次都不跑 |
-| 同代 | `TapeProbe { envelope, samples }` 一次 `Arc` 换指针 | 包络与样本不同代 ⇒ 一个自洽但错误的偏移 |
-| 判决 | 格级**提名**，样本级**判决** | 15 格 RMS 的相关系数标准差约 0.26；960 个样本是 0.03 |
-| 定稿 | 每条喂入流只赋值一次；静音块不消耗机会 | 中途重锚等于在产物中间切一刀 |
+| 字典 | `TapeIndex` 对 mono 捕获带建后缀数组；`occurrences(window)` 返回所有精确位置 | 内容与宿主输入 bit-exact；穷尽查找没有近似峰，也没有 margin 可调 |
+| 候选 | 每块多个 512 样本窗口换算 `project_zero`，全块 NCC 校验，得 `Z_b` | 候选来自内容本身，不依赖块边界、hint、渲染模式或段起点 |
+| 唯一 | `AlignmentTracker` 只在候选集合恰好一个、支持 ≥ 512 帧时锁定 | 多个位移都能解释已见 feed ⇒ 显式歧义；不猜最高分，不用 hint 破平局 |
+| 续证 | 锁定后预测覆盖内 NCC < 0.999 ⇒ 撤销并回搜索 | 锚点仍受每块内容约束，宿主 seek 后不会沿用旧锚 |
+| 覆盖 | `AnchorOrigin` 只存 `project_zero` / `take`；`ProjectMapSegment` 逐帧回答覆盖 | 多段 / 洞 / 补录不会被单段 `feed_end` 截断 |
 
 `AnchorSource::Content` 是第三个来源，与 `Playhead` / `Clip` 并列：前两个回答"宿主说的
-这个数落在窗口里吗"，它回答"这段内容在素材的哪一处"。
+这个数落在窗口里吗"（`Playhead` 现在只在强制 A/B 或传输域 Auto 出现），它回答
+"这段喂入流第 0 帧在工程的哪里，由磁带内容索引的唯一候选确定"。
 
 ### 10.5 读数必须能回答"这一次到底发生了什么"
 
@@ -468,10 +513,15 @@ clip"这个动作每一轮都把它们的值写成 serde 默认值 0。
 |---|---|---|
 | `[ara] fade projection: N of M` | `refresh_ui_geometry`（部分覆盖 WARN，全零 DEBUG） | "这一轮到底有没有几何" |
 | `[ara] fades: clips=… min_in=…`（High 档，限流） | 同上 | "发出去的那一帧是不是 0" |
-| `[capture] anchor probe: … verdict=… offset=… score=… second=…@… hint=… policy=…` | `note_stream_probe` | "为什么这次没按内容判" |
+| `[capture] tape alignment: … state=searching|tracking|locked candidates=… zeros=… support_frames=… frames_before=…` | `log_alignment_state` | "候选集合怎么收敛、是否已锁定" |
+| `[capture] tape alignment: … state=ambiguous candidates=… frames_before=…` | 候选块日志 | "这一块是显式歧义，不是没找到" |
+| `[capture] anchor confirm: … offset=… evidence=tape-index support_blocks=… support_frames=… frames_before=… frames=… ncc=… first_evidence_before=… confirm_before=…` | `feed_anchor` | "这一块把唯一候选锁定成了锚；证据是磁带内容索引" |
+| `[capture] tape alignment contradiction: … zero=… frames_before=… ncc=…` | `feed_anchor` | "锁定后的逐块验证失败，锚点已撤销回搜索" |
+| `blockDiagnostics.alignment_index_ready` / `alignment_lookup_blocks` / `alignment_window_hits` / `alignment_candidate_blocks` / `alignment_ambiguous_blocks` / `alignment_max_candidates` / `alignment_evidence_frames` / `alignment_locked_zero` / `alignment_lock_latency_frames` / `alignment_contradictions` | `diagnostics::blockDiagnostics` | "索引是否可用、查了多少块、候选/歧义/锁定/矛盾各是多少" |
+| `blockDiagnostics.anchor_position_suppressed` | `diagnostics::blockDiagnostics` | "这一条流里 hint 本来会当播放头几次" |
 
-`feed begin` 只**增加**一个字段（`probe=score/second@offset`），既有字段一个不动 ——
-现场笔记里已有的判读方法（`project=` / `anchor=`）继续成立。
+`feed begin` 的旧 `probe=` 字段由 `alignment_ready=` 替代；既有字段
+（`project=` / `anchor=`）保持原义。
 
 ### 10.6 读数与事件是两个通道，级别不是一个装饰
 
@@ -512,7 +562,7 @@ clip"这个动作每一轮都把它们的值写成 serde 默认值 0。
 
 它与真正的缺陷（映射表还没到）在输出上完全同形。所以原因必须**带出求解函数**：
 `AnchorAbsence` 从 `feed_anchor` 一路走到 `BlockEvidence`，由输出仲裁按
-`is_expected()`（只有 `silent` / `short`）决定级别。
+`is_expected()`（`silent` / `short` / 还在等候选的 `unconfirmed`）决定级别。
 把它留在几何里让仲裁去读，就会读到**另一条流**或**另一块**的结论。
 
 #### 同一个数，「宿主给了」与「我们用了」是两件事

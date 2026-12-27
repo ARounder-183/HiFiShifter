@@ -21,7 +21,10 @@
 
 import React from "react";
 
-import { normalizePitchSourceState } from "../../../features/midiEditor/pitchSource";
+import {
+    normalizePitchSourceState,
+    pitchSourceSignature,
+} from "../../../features/midiEditor/pitchSource";
 import { frontendLog } from "../../../services/frontendLog";
 
 /**
@@ -55,6 +58,7 @@ export function useMidiTakeRefresh(args: {
         readonly midiTakeNoteCount?: number;
         readonly midiContentKind?: string;
         readonly midiPitchSource?: unknown;
+        readonly midiPitchReference?: unknown;
     }[];
     readonly takeId: string;
     /** 作废在途写（迟到的回包不得覆盖重读结果）。 */
@@ -71,12 +75,20 @@ export function useMidiTakeRefresh(args: {
      * 只会多一次 `get_midi_take` + 一次全量 `applySnapshot`，而用户什么都没改。
      */
     readonly readSnapshotHash: () => string | null;
+    /**
+     * 屏幕这一份的**派生状态**签名（开关 + 规则 + 出处）。
+     *
+     * 【为什么与哈希分开】开关 / 通道 / 压平 / 出处都不是内容，不进 content_hash；
+     * 时间轴改了它们之后，只比较哈希的旧判据会让已打开的编辑器停在旧横幅上。
+     */
+    readonly readSnapshotPitchSourceSignature: () => string | null;
 }): void {
     const {
         cancelGesture,
         historyRevision,
         invalidateWrites,
         readSnapshotHash,
+        readSnapshotPitchSourceSignature,
         refreshTake,
         takeId,
         takes,
@@ -162,4 +174,36 @@ export function useMidiTakeRefresh(args: {
         cancelGesture();
         refreshTake();
     }, [boundTake, cancelGesture, invalidateWrites, readSnapshotHash, refreshTake, takeContentKey]);
+
+    /*
+     * **派生状态**（开关 / 通道 / 压平 / 填隙 / 出处）的重读信号。
+     *
+     * 【为什么不看内容哈希】内容哈希不含派生规则；时间轴改了 `enabled` 或通道掩码
+     * 之后哈希一个字节都没变，旧的 `takeContentKey` 又只用 enabled 参与字符串，
+     * 于是「横幅还是旧的」「画布上没有派生线」。这里独立比较 store 与屏幕上的签名，
+     * 只要不同就重读 —— 不受 `shouldRereadTake` 的哈希 gate 限制。
+     */
+    const pitchSourceKey = boundTake
+        ? pitchSourceSignature(boundTake.midiPitchSource, boundTake.midiPitchReference)
+        : "";
+    const lastPitchSourceKeyRef = React.useRef(pitchSourceKey);
+    React.useEffect(() => {
+        if (lastPitchSourceKeyRef.current === pitchSourceKey) return;
+        const previous = lastPitchSourceKeyRef.current;
+        lastPitchSourceKeyRef.current = pitchSourceKey;
+        // 绑定切换那一帧不算「状态变了」：openBinding 自己会读一次。
+        if (!previous || !pitchSourceKey) return;
+        const snapshotSignature = readSnapshotPitchSourceSignature();
+        if (snapshotSignature == null) return;
+        if (snapshotSignature === pitchSourceKey) return;
+        invalidateWrites();
+        cancelGesture();
+        refreshTake();
+    }, [
+        cancelGesture,
+        invalidateWrites,
+        pitchSourceKey,
+        readSnapshotPitchSourceSignature,
+        refreshTake,
+    ]);
 }

@@ -105,14 +105,25 @@ pub(crate) fn handle(
 fn status_json(owner: &Arc<ExtensionOwner>) -> Value {
     // 【为什么形状在运行时里】CLAP 外壳要给出**同一份** JSON（前端只认这一种形状）。
     // 三个只有本外壳知道的读数由这里补：ARA 绑定、输出仲裁结论、块级诊断。
-    hifishifter_capture::status::status_json(
-        owner.capture(),
+    // 【为什么快照只取一次】`uiPlayheadFrame` 必须与 `positionFrame` 同刻：两者之差
+    // 就是宿主的光标修正量。分两次取快照，中间音频线程可以再写一块 —— 两个数会
+    // 错开一块（848 帧）。这里在同一份快照上换算，再把快照交出去。
+    let store = owner.capture();
+    let status = store.status();
+    let ui_playhead_frame = status.capture.as_ref().map(|capture| {
+        capture
+            .position_frame
+            .saturating_sub(owner.ui_playhead_offset())
+            .max(0)
+    });
+    hifishifter_capture::status::status_json_from(
+        store,
+        &status,
         hifishifter_capture::status::StatusExtras {
             ara_bound: owner.is_ara_bound(),
             output: owner.capture_output().as_str(),
             block_diagnostics: owner.block_diagnostics_json(0),
-            // 捕获区间记在喂入域；展示层必须与 UI 播放头同域（见 `capture_json`）。
-            ui_playhead_offset: owner.ui_playhead_offset(),
+            ui_playhead_frame,
         },
     )
 }

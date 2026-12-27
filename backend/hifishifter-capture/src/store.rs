@@ -163,9 +163,15 @@ pub struct CaptureSpan {
     /// 保留它是为了两件事：旧读数的兜底，以及"当前段还在往里写"时前端能算出右缘。
     pub start_frame: i64,
     pub end_frame: i64,
-    /// 当前块首（= 实时右边缘）。
+    /// **内容写头**（content write head）：已经写进素材的最右端（工程帧）。
+    ///
+    /// 【为什么它不是光标】VEGAS 的渲染缓存让喂入位领先宿主自己的 UI 光标
+    /// （`ui_playhead_offset` 帧）。这个数只回答「素材写到哪」；捕获带的右缘要的是
+    /// 「用户已经听到哪」—— 那个数与它同域、随 `capture_status.capture.uiPlayheadFrame`
+    /// 单独发布（见 `hifishifter_capture::status::StatusExtras::ui_playhead_frame`）。
+    /// 绝不能拿写头冒充光标（90d 之后右缘越过光标就是这条）。
     pub position_frame: i64,
-    /// 最近一块的帧数（前端据此自适应捕获带右缘）。
+    /// 最近一块的帧数（诊断；捕获带的几何不再依赖它 —— 旧的自适应「领先量」已删除）。
     pub block_frames: u32,
     pub sample_rate: u32,
     /// 已覆盖区间的**列表**（升序、互不相交、相邻已合并）。
@@ -1934,10 +1940,10 @@ impl CaptureStore {
 
     /// 本喂入流的工程锚点（**无锁**，可从音频线程调用）。
     ///
-    /// 【`hint` 是什么】宿主在**这一块**报的位置。它的可信度取决于宿主在做什么
-    /// （见 `ProjectMapCell::anchor`）：预览里它就是播放头，Render As 里它是上一次的
-    /// 播放头。判据只有一个可观测的问题——它落在片段的工程窗口里吗。没有映射时返回
-    /// `None`，调用方据此退回直通，而不是猜一个位置。
+    /// 【`hint` 是什么】宿主在**这一块**报的位置。它的可信度取决于宿主在做什么：
+    /// 预览里它可能是播放头，Render As 里它是上一次的播放头。**`Auto` 在钉住域里
+    /// 不把 `hint` 当锚** —— 没有内容索引候选时返回 `None`，调用方据此直通，而不是
+    /// 猜一个位置。强制 A/B 请显式选 `AnchorPolicy::Playhead` / `Clip`。
     pub fn feed_anchor(
         &self,
         hint: i64,
@@ -1946,30 +1952,52 @@ impl CaptureStore {
         self.project_map.anchor(hint, policy)
     }
 
-    /// 与 [`Self::feed_anchor`] 相同，但把**这一块的样本**一起交出去，让内容判定参与。
+    /// 与 [`Self::feed_anchor`] 相同，但把**这一块的样本**一起交出去，让磁带索引对齐参与。
     ///
-    /// 【为什么块是可选的】只有钉住喂入流的块才值得比 —— 普通播放里宿主每块都报位置，
-    /// 那个位置是权威的；比对一整份素材只会白烧预算。
-    pub fn feed_anchor_probed(
+    /// `candidate_zeros` 是调用方当前跟踪的 live candidate；返回的 continuation 与
+    /// 它逐项对应。`domain` 是这次求解所在的域：`Pinned` 里 `Auto` 不把 `hint` 当锚。
+    pub fn feed_anchor_alignment_probe(
         &self,
         hint: i64,
         policy: crate::project_map::AnchorPolicy,
-        block: Option<crate::anchor_probe::ProbeBlock<'_>>,
+        block: Option<crate::tape_index::ProbeBlock<'_>>,
+        domain: crate::project_map::AnchorPositionDomain,
+        candidate_zeros: &[i64],
     ) -> crate::project_map::AnchorOutcome {
-        self.project_map.anchor_probed(hint, policy, block)
-    }
-
-    /// 发布内容定位器（**非音频线程**，必须与 `raw_tape` 同一次发布）。
-    ///
-    /// 【为什么要在这里而不是在发布器里】定位器属于「磁带 → 工程帧」这张表，而那张表
-    /// 就在 `project_map` 里。把它挂到表上，音频线程取它时只碰一个叶子锁，不必回头去
-    /// 问发布器要样本。
-    pub fn publish_tape_probe(&self, samples: Arc<dyn crate::anchor_probe::TapeSamples>) {
         self.project_map
-            .publish_probe(crate::anchor_probe::TapeProbe::new(samples).map(Arc::new));
+            .alignment_probe(hint, policy, block, domain, candidate_zeros)
     }
 
-    /// 撤掉内容定位器（清空素材 / 换 take 前的那一帧）。
+    /// 已定稿内容锚点的逐块验证：预测覆盖内的样本必须仍然一致。
+    pub fn alignment_continuation(
+        &self,
+        block: &crate::tape_index::ProbeBlock<'_>,
+        zero: i64,
+    ) -> Option<f32> {
+        self.project_map.alignment_continuation(block, zero)
+    }
+
+    /// 内容索引确定的原点逐帧查表（锚点不携带 `feed_end`；覆盖范围由分段表回答）。
+    pub fn project_frame_for_origin(
+        &self,
+        origin: &crate::project_map::AnchorOrigin,
+        feed_tape: i64,
+    ) -> Option<i64> {
+        self.project_map.project_frame_for_origin(origin, feed_tape)
+    }
+
+    /// 发布磁带内容索引（**非音频线程**，必须与 `raw_tape` 同一次发布）。
+    pub fn publish_tape_probe(&self, samples: Arc<dyn crate::tape_index::TapeSamples>) {
+        self.project_map
+            .publish_probe(crate::tape_index::TapeProbe::new(samples).map(Arc::new));
+    }
+
+    /// 发布已经构建好的磁带内容索引（与 `raw_tape` 同一次发布）。
+    pub fn publish_tape_probe_object(&self, probe: Arc<crate::tape_index::TapeProbe>) {
+        self.project_map.publish_probe(Some(probe));
+    }
+
+    /// 撤掉磁带内容索引（清空素材 / 换 take 前的那一帧）。
     pub fn clear_tape_probe(&self) {
         self.project_map.publish_probe(None);
     }
@@ -1981,7 +2009,7 @@ impl CaptureStore {
     /// **诊断 / 测试专用**：直接发布一张映射表（生产路径只能由
     /// [`Self::publish_project_map`] 从真实 take 算出来）。
     ///
-    /// 【为什么需要这个钩子】「内容判定把锚点挪到正确位置」这条判据必须能在**没有
+    /// 【为什么需要这个钩子】「内容索引把锚点挪到正确位置」这条判据必须能在**没有
     /// 真实录音**的环境里被断言 —— 而录音需要宿主。表本身是纯数据，直接给它是
     /// 唯一能让那条判据进 CI 的办法。
     ///

@@ -110,6 +110,8 @@ import { useGainAudition } from "./timeline/hooks/useGainAudition";
 import { useTimelineTrackActions } from "./timeline/hooks/useTimelineTrackActions";
 import { useTimelineRuler } from "./timeline/hooks/useTimelineRuler";
 import { useTimelineMidiActions } from "./timeline/hooks/useTimelineMidiActions";
+import { useTimelinePitchReference } from "./timeline/hooks/useTimelinePitchReference";
+import { TimelinePitchReferenceDialogHost } from "./timeline/TimelinePitchReferenceDialog";
 import { useTimelineFileDrop } from "./timeline/hooks/useTimelineFileDrop";
 import { useTimelineViewportController } from "./timeline/hooks/useTimelineViewportController";
 import { TimelineTransportBridge } from "./timeline/TimelineTransportBridge";
@@ -653,7 +655,9 @@ export const TimelinePanel: React.FC = () => {
         setReplaceMidiDialog,
         splitMidiDialog,
         setSplitMidiDialog,
+        t,
     });
+    const pitchReference = useTimelinePitchReference({ dispatch, sessionRef, t, tVars });
     const { tauriDraggedPathRef, tauriLastDropPathRef, tauriDropHandledAtRef } =
         useTimelineDragDrop({
             dispatch,
@@ -1762,6 +1766,23 @@ export const TimelinePanel: React.FC = () => {
                                           setContextMenu(null);
                                           void webApi.copyMidiTake(clipId, takeId);
                                       }}
+                                      onToggleMidiPitchReference={(clipId, takeId, enabled) => {
+                                          void pitchReference.toggle(clipId, takeId, enabled);
+                                      }}
+                                      onOpenMidiPitchReferenceSettings={(clipId) => {
+                                          pitchReference.openOptions(clipId);
+                                      }}
+                                      onAttachMidiPitchReference={(
+                                          clipId,
+                                          sourceClipId,
+                                          sourceTakeId,
+                                      ) => {
+                                          pitchReference.openAttach(
+                                              clipId,
+                                              sourceClipId,
+                                              sourceTakeId,
+                                          );
+                                      }}
                                       onOpenHostMidiEditor={(clipId) => {
                                           setContextMenu(null);
                                           void webApi.openHostMidiEditor(clipId);
@@ -2052,6 +2073,19 @@ export const TimelinePanel: React.FC = () => {
                         midiPath={splitMidiDialog.midiPath}
                         sourceClipId={splitMidiDialog.clipId}
                         onConfirm={handleSplitMidiTracks}
+                    />
+
+                    <TimelinePitchReferenceDialogHost
+                        dialog={pitchReference.dialog}
+                        busy={pitchReference.busy}
+                        theme={darkMode ? "dark" : "light"}
+                        onChange={pitchReference.setOptions}
+                        onConfirm={(options) => {
+                            void pitchReference.confirm(options);
+                        }}
+                        onClose={pitchReference.close}
+                        t={t}
+                        tVars={tVars}
                     />
 
                     <AppDialog

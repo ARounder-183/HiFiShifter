@@ -97,11 +97,13 @@ import {
     setTrackStateRemote,
     cycleDragDirection,
     persistUiSettings,
+    recordCommandPaletteRecent,
     toggleAutoScroll,
     importMidiDirectRemote,
     importMidiAsClip,
 } from "./features/session/sessionSlice";
 import { resolveTransportShortcutCommand } from "./features/session/transportShortcuts";
+import { commandIdForActionId } from "./features/commandPalette/actionCommands";
 import { resolveDragDirectionTool } from "./features/session/dragDirection";
 import * as toolModeThunks from "./features/session/thunks/toolModeThunks";
 import { useI18n } from "./i18n/I18nProvider";
@@ -183,6 +185,7 @@ import { ImportProjectDialog } from "./components/layout/ImportProjectDialog";
 import { AppStatusChip } from "./ui";
 import type { AppStatusTone } from "./ui/StatusChip";
 import { VoicebankQuickSearch } from "./features/voicebank/VoicebankQuickSearch";
+import { CommandPaletteHost } from "./components/layout/commandPalette/CommandPaletteHost";
 import { VoicebankWorkspace } from "./features/voicebank/VoicebankWorkspace";
 import { FolderImportHost } from "./components/layout/FolderImportHost";
 import { useKeybindings } from "./features/keybindings/useKeybindings";
@@ -211,6 +214,7 @@ import {
     getActiveSurface,
     type EditSurfaceId,
 } from "./features/uiFocus/focusSurface";
+import { installFocusManager } from "./features/uiFocus/focusManager";
 import {
     installWindowEventBridge,
     KEYBINDING_ACTION_EVENT,
@@ -450,6 +454,14 @@ const MOBILE_ACTION_STROKE: HostKeyStroke = {
     meta: false,
 };
 
+const COMMAND_PALETTE_STROKE: HostKeyStroke = {
+    code: "__command_palette__",
+    ctrl: false,
+    shift: false,
+    alt: false,
+    meta: false,
+};
+
 function AppInner() {
     useSyllableAnalysisEvents();
     // 手势会话看门狗：把窗口失焦 / 页面隐藏 / pointercancel 映射成一次显式收尾。
@@ -547,6 +559,7 @@ function AppInner() {
 
     const ignoredSourcePathsRef = useRef<Set<string>>(new Set());
     const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+    const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
     const dockLayout = useAppSelector((state) => state.dock.layout);
     const dockSettings = useAppSelector((state) => state.dock.settings);
     const dockHydrated = useAppSelector((state) => state.dock.hydrated);
@@ -1994,6 +2007,11 @@ function AppInner() {
             // 否则会把卫星参数编辑器的操作误路由到主窗口时间轴。
             const activeSurface = surfaceOverride ?? getActiveSurface();
             if (!pluginAllowsAction(actionId, activeSurface)) {
+                if (dispatchContext.source === "commandPalette") {
+                    const deniedText = capabilityDeniedText(actionId, activeSurface);
+                    if (deniedText) showNotice(deniedText, 4000, "warning");
+                    return false;
+                }
                 // 【为什么不再静默】快捷键被拒此前是彻底的 no-op：菜单项上有 tooltip 说明，
                 // 键盘却没有任何可以挂说明的表面 —— 用户按了没反应，只能当成 bug。
                 // 状态栏是现成的短时效提示位（渲染缓存统计 / 自动声道折叠都在用它），
@@ -2023,6 +2041,16 @@ function AppInner() {
                 const deniedText = capabilityDeniedText(actionId, activeSurface);
                 if (deniedText) showNotice(deniedText, 4000, "warning");
                 return false;
+            }
+            if (dispatchContext.source !== "commandPalette") {
+                const recentCommandId = commandIdForActionId(actionId, activeSurface);
+                if (
+                    recentCommandId &&
+                    store.getState().session.commandPaletteRecent[0] !== recentCommandId
+                ) {
+                    dispatch(recordCommandPaletteRecent(recentCommandId));
+                    void dispatch(persistUiSettings());
+                }
             }
             // ── 参数块动作通道 ──
             // 块动作拥有独立的 ActionId 与 paramEditorBlock 作用域；这里只负责
@@ -2356,18 +2384,18 @@ function AppInner() {
                     break;
                 case "mode.toggle": {
                     // 工具族切换：选择族 ↔ 上次的绘制族成员。选择族子模式
-                    // （range / block）留在 `selectToolMode` 里，由 Tab 回来时恢复。
+                    // （range / block）留在 `selectToolMode` 里，由 Alt+1 回来时恢复。
                     const cur = runtimeRef.current.toolMode;
                     const next = cur === "select" ? runtimeRef.current.drawToolMode : "select";
                     void dispatch(toolModeThunks.setToolModePersistent(next));
                     break;
                 }
                 case "mode.selectTool":
-                    // F7 是参数线选择的直达键：不只是进入选择族，还要强制 range。
+                    // Alt+2 是参数线选择的直达键：不只是进入选择族，还要强制 range。
                     void dispatch(toolModeThunks.setSelectToolModePersistent("range"));
                     break;
                 case "mode.toggleBlockSelection": {
-                    // `~` 只管理选择族子模式；从绘制族进入时直达 block。
+                    // Alt+3 只管理选择族子模式；从绘制族进入时直达 block。
                     void dispatch(toolModeThunks.toggleSelectToolModePersistent());
                     break;
                 }
@@ -2382,6 +2410,9 @@ function AppInner() {
                     break;
                 case "quickSearch.open":
                     setQuickSearchOpen(true);
+                    break;
+                case "commandPalette.open":
+                    setCommandPaletteOpen(true);
                     break;
                 case "track.add": {
                     // 新建轨道继承当前选中轨道的轨道层级（同 parentId），
@@ -2837,6 +2868,17 @@ function AppInner() {
 
     useKeybindings(handleKeybindingAction);
 
+    /* 命令带调用现有动作分发器：不伪造按键，来源明确为 commandPalette，不布防长按重复。 */
+    const runCommandPaletteAction = useCallback(
+        (actionId: ActionId) => {
+            handleKeybindingAction(actionId, COMMAND_PALETTE_STROKE, undefined, {
+                source: "commandPalette",
+                repeat: false,
+            });
+        },
+        [handleKeybindingAction],
+    );
+
     // 独立窗口的全局快捷键没有在主窗口按下的焦点，卫星只负责识别，执行交回这里。
     // 事件 detail 带 sourceWindow/surface，保证编辑目标仍按卫星窗口的实际焦点裁决。
     useEffect(() => {
@@ -3062,6 +3104,10 @@ function AppInner() {
     // 无法逃过解析（时间轴正是靠 preventDefault 自管焦点的）。
     useEffect(() => installWindowEventBridge(), []);
     useEffect(() => installTimelineViewportBridge(), []);
+    // `window.hfsFocus.restore()` 是 Windows WM_SETFOCUS 的页面侧入口（见
+    // editor/gui/windows.rs）；它只把焦点交给上次编辑表面或中性锚点，绝不再
+    // 用 MoveFocus(NEXT) 选中第一个「文件」菜单按钮。
+    useEffect(() => installFocusManager(), []);
     useEffect(
         () =>
             installFocusSurfaceTracking(() => {
@@ -3401,6 +3447,7 @@ function AppInner() {
             onExit={handleExitApp}
             onImportMidiFromMenu={handleImportMidiFromMenu}
             onImportMidiTempoMapFromMenu={handleImportMidiTempoMapFromMenu}
+            onOpenCommandPalette={() => setCommandPaletteOpen(true)}
             autoBackupSettings={autoBackupSettings}
             onAutoBackupSettingsSaved={handleAutoBackupSettingsSaved}
             autoReloadModifiedMedia={autoReloadModifiedMedia}
@@ -3542,6 +3589,11 @@ function AppInner() {
             <VoicebankQuickSearch
                 open={quickSearchOpen}
                 onClose={() => setQuickSearchOpen(false)}
+            />
+            <CommandPaletteHost
+                open={commandPaletteOpen}
+                onClose={() => setCommandPaletteOpen(false)}
+                runAction={runCommandPaletteAction}
             />
             {!isPluginMode() && <VoicebankWorkspace />}
             {/*

@@ -38,6 +38,7 @@ import { useAppDispatch } from "../../../../app/hooks";
 import { hydrateMidiTakeNotes } from "../../../../features/session/sessionSlice";
 import { useMidiTakeNoteHydration } from "./useMidiTakeNoteHydration";
 import { ParamA11yLayer } from "../a11y/ParamA11yLayer";
+import { ParamBlockSeamA11y } from "../a11y/ParamBlockSeamA11y";
 
 /** 本文件用到的模型字段（AST 扫描得出）；`Pick<>` 保证它不会悄悄变宽。 */
 type Props = {
@@ -79,6 +80,9 @@ type Props = {
         | "onCanvasPointerMoveForBlocks"
         | "orderedProcessorParams"
         | "paddedContentWidth"
+        | "paramBlockSeamA11yItems"
+        | "paramBlockToolActive"
+        | "paramBlocksLayerVisible"
         | "paramValuePreview"
         | "pianoRollAmplitudeMap"
         | "prTickAxis"
@@ -90,6 +94,7 @@ type Props = {
         | "s"
         | "scrollLeft"
         | "scrollerRef"
+        | "setParamBlockSeamHalfWidth"
         | "setTimeDisplaySettingsOpen"
         | "t"
         | "tf"
@@ -140,6 +145,9 @@ export function EditorArea({ m }: Props) {
         onCanvasPointerMoveForBlocks,
         orderedProcessorParams,
         paddedContentWidth,
+        paramBlockSeamA11yItems,
+        paramBlockToolActive,
+        paramBlocksLayerVisible,
         paramValuePreview,
         pianoRollAmplitudeMap,
         prTickAxis,
@@ -151,6 +159,7 @@ export function EditorArea({ m }: Props) {
         s,
         scrollLeft,
         scrollerRef,
+        setParamBlockSeamHalfWidth,
         setTimeDisplaySettingsOpen,
         t,
         tf,
@@ -229,6 +238,12 @@ export function EditorArea({ m }: Props) {
                 formatValue={formatParamValuePreview}
                 range={currentParamRange}
             />
+            {paramBlockToolActive && paramBlocksLayerVisible ? (
+                <ParamBlockSeamA11y
+                    items={paramBlockSeamA11yItems}
+                    onSetHalfWidth={setParamBlockSeamHalfWidth}
+                />
+            ) : null}
             {/* Left axis + corner */}
             <Flex direction="column" className="shrink-0">
                 <Box
@@ -317,64 +332,50 @@ export function EditorArea({ m }: Props) {
 
             {/* Right: ruler + scrollable canvas */}
             <Flex direction="column" className="flex-1 min-w-0 select-none">
-                {/* 标尺 + 捕获区间指示。
-                    【为什么包一层 relative】捕获带要贴在标尺下缘、并随横向滚动平移，
-                    而 `TimeRuler` 本身是共享组件（时间轴也用它）—— 在它内部加一层
-                    只服务参数编辑器的覆盖层会把两个面板的职责搅在一起。
-                    包一层之后，覆盖层是这个容器的绝对定位子元素，TimeRuler 一行不改。 */}
-                <div className="relative">
-                    <TimeRuler
-                        scrollLeft={scrollLeft}
-                        scrollLeftLive={getScrollLeftLive}
-                        tickWindowAnchorPx={prTickAxis.anchorPx}
-                        ticks={timelineTicks}
-                        pxPerSec={pxPerSec}
-                        viewportWidth={viewSize.w}
-                        playheadSec={s.playheadSec}
-                        positionPlayheadFromProps={false}
-                        playheadLineRef={attachRulerPlayheadLine}
-                        playheadHeadRef={attachRulerPlayheadHead}
-                        contentRef={rulerContentRef}
-                        timeContext={timeContext}
-                        primaryUnit={s.primaryTimeUnit}
-                        secondaryUnit={s.secondaryTimeUnit}
-                        onOpenSettings={() => setTimeDisplaySettingsOpen(true)}
-                        onCopyPlayheadTime={() => void handleCopyPlayheadTime()}
-                        t={tf}
-                        tempoMap={s.tempoMap}
-                        tempoMapVisible={s.tempoMapVisible}
-                        projectSec={dynamicProjectSec}
-                        grid={s.grid}
-                        snapEnabled={s.snapEnabled}
-                        timelineSnap={s.timelineSnap}
-                        projectScale={effectiveProjectScale}
-                        projectScaleName={
-                            s.project.useCustomScale
-                                ? (s.project.customScale?.name ?? undefined)
-                                : undefined
-                        }
-                        fallbackDenominator={s.project.timeSignatureDenominator}
-                        customScalePresets={s.customScalePresets}
-                        onTempoMapChange={handleTempoMapChange}
-                        onTempoMapCommit={handleTempoMapCommit}
-                        subscribeViewport={pianoRollViewportBus.subscribe}
-                        onRulerWheel={handleRulerWheel}
-                        onMouseDown={(e) => {
-                            interactions.onRulerMouseDown(e);
-                        }}
-                    />
-                    {/* 捕获区间带：几何由**内核**在帧提交里写（与标尺平移同源同帧），
-                        这里只留一个空容器。此前是一个 React 组件、读 state 的量化
-                        scrollLeft —— 滚动时带子几乎不动，开同步时还差一个偏移量。
-                        【为什么是容器】捕获可以是**多段**（用户跳播再继续录），
-                        内核按段数池化增删子元素，见宿主里的 `syncCaptureBands`。 */}
-                    <div
-                        ref={captureBandsRef}
-                        data-capture-bands
-                        aria-hidden
-                        style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
-                    />
-                </div>
+                {/* 标尺 + 捕获区间指示：带子现在是 TimeRuler 内部的裁剪附属层。
+                    它和刻度共用同一个 overflow 根与局部层序，不再作为外部绝对定位
+                    兄弟把负位移漏到左侧钢琴轴上；内核仍通过 captureBandsRef 池化写入。 */}
+                <TimeRuler
+                    scrollLeft={scrollLeft}
+                    scrollLeftLive={getScrollLeftLive}
+                    tickWindowAnchorPx={prTickAxis.anchorPx}
+                    ticks={timelineTicks}
+                    pxPerSec={pxPerSec}
+                    viewportWidth={viewSize.w}
+                    playheadSec={s.playheadSec}
+                    positionPlayheadFromProps={false}
+                    playheadLineRef={attachRulerPlayheadLine}
+                    playheadHeadRef={attachRulerPlayheadHead}
+                    contentRef={rulerContentRef}
+                    captureBandsRef={captureBandsRef}
+                    timeContext={timeContext}
+                    primaryUnit={s.primaryTimeUnit}
+                    secondaryUnit={s.secondaryTimeUnit}
+                    onOpenSettings={() => setTimeDisplaySettingsOpen(true)}
+                    onCopyPlayheadTime={() => void handleCopyPlayheadTime()}
+                    t={tf}
+                    tempoMap={s.tempoMap}
+                    tempoMapVisible={s.tempoMapVisible}
+                    projectSec={dynamicProjectSec}
+                    grid={s.grid}
+                    snapEnabled={s.snapEnabled}
+                    timelineSnap={s.timelineSnap}
+                    projectScale={effectiveProjectScale}
+                    projectScaleName={
+                        s.project.useCustomScale
+                            ? (s.project.customScale?.name ?? undefined)
+                            : undefined
+                    }
+                    fallbackDenominator={s.project.timeSignatureDenominator}
+                    customScalePresets={s.customScalePresets}
+                    onTempoMapChange={handleTempoMapChange}
+                    onTempoMapCommit={handleTempoMapCommit}
+                    subscribeViewport={pianoRollViewportBus.subscribe}
+                    onRulerWheel={handleRulerWheel}
+                    onMouseDown={(e) => {
+                        interactions.onRulerMouseDown(e);
+                    }}
+                />
 
                 {/* 自绘滚动条的定位容器：滚动条必须是**滚动容器之外**
                     的兄弟节点。放在滚动容器内部会被内容一起滚走（绝对定位在滚动

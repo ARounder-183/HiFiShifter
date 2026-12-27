@@ -12,6 +12,13 @@ import { afterEach, expect, test } from "vitest";
 
 import { AppMenuBarItem } from "./AppMenuBarItem";
 import type { AppMenuItemSpec } from "./Menu";
+import {
+    enterMenuKeyboardMode,
+    exitMenuKeyboardMode,
+    installMenuKeyboardModeGuards,
+    isMenuKeyboardMode,
+    resetMenuKeyboardModeForTests,
+} from "./menuKeyboardMode";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -28,6 +35,7 @@ afterEach(async () => {
     host?.remove();
     host = null;
     unmount = null;
+    resetMenuKeyboardModeForTests();
     document.body.innerHTML = "";
 });
 
@@ -51,13 +59,21 @@ async function render(align?: "start" | "end") {
     host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
-    await act(async () => root.render(<Harness align={align} />));
+    await act(async () =>
+        root.render(
+            <div data-hs-menu-bar="">
+                <Harness align={align} />
+            </div>,
+        ),
+    );
     unmount = () => root.unmount();
     const trigger = host.querySelector<HTMLButtonElement>("button")!;
     const menu = () => document.querySelector<HTMLElement>('[role="menu"]');
     const click = async (element: Element) => {
         await act(async () => {
-            element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+            element.dispatchEvent(
+                new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }),
+            );
         });
     };
     /*
@@ -152,6 +168,9 @@ test("键盘打开时焦点进菜单（鼠标打开时留在触发器上）", as
     );
     await t.click(t.trigger);
 
+    // 菜单键盘模式是显式状态：进入后焦点先落第一个触发器，再按 ArrowDown 才展
+    // 开并把焦点搬进菜单。
+    expect(enterMenuKeyboardMode()).toBe(true);
     await t.press("ArrowDown");
     expect(t.menu()).not.toBeNull();
     // autoFocus 走的是"下一宏任务"（避开浏览器自己的焦点收尾）。
@@ -159,6 +178,48 @@ test("键盘打开时焦点进菜单（鼠标打开时留在触发器上）", as
         await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(document.activeElement, "键盘打开后焦点必须在菜单里").toBe(t.menu());
+});
+
+test("未进入菜单键盘模式时，键盘合成的 click 与 Space 都不打开菜单", async () => {
+    const t = await render();
+    // 浏览器在 keyup 产生的合成 click：detail=0。自动恢复焦点后它不能激活菜单。
+    await act(async () => {
+        t.trigger.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 }),
+        );
+    });
+    expect(t.menu()).toBeNull();
+
+    await t.press(" ");
+    expect(t.menu()).toBeNull();
+});
+
+test("Alt 点按进入菜单键盘模式并把焦点放到第一个菜单触发器", async () => {
+    const t = await render();
+    const dispose = installMenuKeyboardModeGuards();
+    try {
+        await act(async () => {
+            document.dispatchEvent(
+                new KeyboardEvent("keydown", { key: "Alt", bubbles: true, cancelable: true }),
+            );
+            document.dispatchEvent(
+                new KeyboardEvent("keyup", { key: "Alt", bubbles: true, cancelable: true }),
+            );
+        });
+        expect(isMenuKeyboardMode()).toBe(true);
+        expect(document.activeElement).toBe(t.trigger);
+    } finally {
+        dispose();
+        exitMenuKeyboardMode({ restoreFocus: false });
+    }
+});
+
+test("进入菜单键盘模式后 Space 才打开菜单", async () => {
+    const t = await render();
+    expect(enterMenuKeyboardMode()).toBe(true);
+    await t.press(" ");
+    expect(t.menu()).not.toBeNull();
+    await act(async () => exitMenuKeyboardMode({ restoreFocus: false }));
 });
 
 test("菜单条目按声明渲染成 menuitem", async () => {

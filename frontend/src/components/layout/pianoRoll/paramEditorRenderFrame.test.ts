@@ -29,6 +29,7 @@ const spec: PianoRollParamBlockSpec = {
     param: "pitch",
     curveOwned: true,
     blocks,
+    seams: [],
     valueMin: 0,
     valueMax: 127,
     borderRgba: [1, 1, 1, 1],

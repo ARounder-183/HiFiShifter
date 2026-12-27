@@ -1,24 +1,18 @@
 /**
- * 16 位通道矩阵：**一份实现，三列**（I305）。
+ * The three-column MIDI channel table (I305): monitor / visible / write.
  *
- * 【为什么必须只有一份】同一个 16 位掩码此前有两套 UI：工具条右键菜单里 16 个
- * `AppMenuItemSpec`，试听设置对话框里 16 个手写 `<button className="h-6 w-7 …">`。
- * 两份的取值、顺序、`aria` 语义必然漂移，而"第 13 个通道是哪一位"这种错位在
- * 截图上根本看不出来（它只是把 13 拨成了 12）。
+ * This is a real <table> now, not a fixed-width CSS grid. The old 24px grid
+ * columns forced four-character Chinese headers to wrap and made the whole
+ * matrix only ~116px wide inside a 520px dialog. A real table lets the three
+ * independent questions share the full channel section while keeping 28x28
+ * hit targets, column names for screen readers, and visible All / Clear text.
  *
- * 【为什么是 N 列而不是写死三列】三列（听 / 看 / 写）来自 `MidiChannelState`，
- * 而音高来源对话框要的是**同一张通道表的一列**（"这条规则用哪几路"）。写死三列
- * 会逼出第二份组件 —— 于是又回到"两份 UI"。
- *
- * 【为什么不再整颗刷强调色】旧实现 `intent={on ? "primary" : "default"}`：16 颗按钮
- * 全部点亮时是一片同样的强调色，通道身份（16 种色相）在这块唯一的"查表"界面里
- * 完全消失。现在**激活 = 通道色描边 + 左侧 2px 通道色条**，填充保持透明 ——
- * 颜色只表达"是哪个通道"，不表达"开没开"（后者由 `aria-pressed` 与描边承担）。
- *
- * 【为什么"写"列是单选】听与看是集合（16 位掩码），写是**一个值**（新音符落到
- * 哪一路）。同一个矩阵里前两列是多选、第三列是单选 —— 这不是实现细节，是语义。
- * 单选列的每一格因此是 `role="radio"`，多选列是 `aria-pressed`。
+ * The write column is one radiogroup; its radios live in a row-spanning cell so
+ * they share a single group rather than one group per row. The accessible
+ * labels still name the channel on every radio ("Channel 7 - Default channel").
  */
+import { useId, useState } from "react";
+
 import { AppButton } from "../../../ui";
 import type { MessageKey } from "../../../i18n/messages";
 import {
@@ -31,162 +25,303 @@ import {
     type MidiChannelColumn,
 } from "../../../features/midiEditor/channels";
 
-/** 一列。 */
+/** One column. */
 export interface MidiChannelMatrixColumn {
     readonly key: MidiChannelColumn;
-    /** 列头文案（已翻译）。 */
+    /** Full column name (used for aria labels). */
     readonly label: string;
-    /** `multi` = 16 位掩码里的若干位；`single` = 一个通道号。 */
+    /** Short visible header; falls back to label. */
+    readonly shortLabel?: string;
+    /** Full accessible column name; falls back to label. */
+    readonly ariaLabel?: string;
+    /** multi = a bitmask, single = one channel number. */
     readonly mode: "multi" | "single";
-    /** 多选列：当前掩码。单选列：当前通道号（0–15）。 */
+    /** Multi: the current mask. Single: the current channel (0-15). */
     readonly value: number;
     readonly onToggle: (channel: number) => void;
-    /** 「全部」行：只有多选列有（单选列那一格写 `—`）。 */
+    /** All row: only multi columns have it (the single column prints a dash). */
     readonly onAll?: () => void;
     readonly onNone?: () => void;
+    /** No writable state to change (e.g. the audible column before a take is loaded). */
+    readonly disabled?: boolean;
 }
 
 export interface MidiChannelMatrixProps {
     readonly columns: readonly MidiChannelMatrixColumn[];
     /**
-     * 这一枚矩阵的**无障碍名**。
-     *
-     * 【为什么必须能覆盖】设置对话框里曾经并排两枚（可见 / 试听），它们此前共用一个
-     * 名字 —— 屏幕阅读器读到的是两个同名分组，用户分不清哪一个是哪一个。
+     * Accessible name for the matrix. Kept as an explicit prop because the
+     * channel section and any future consumer have different contexts.
      */
     readonly label: string;
     readonly t: (key: MessageKey) => string;
-    /** 模板文案（「通道 {channel}」这类需要插值的标签）。 */
     readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
-    /**
-     * 当前主题（决定色块取哪一套身份色）。
-     *
-     * 【为什么必填】两套主题同色相、不同明度：拿错一套不会报错，只会让矩阵里的
-     * 色块与卷帘里的音符"看起来是两个颜色"。必填把这次判断留给调用方（它知道主题）。
-     */
+    /** Channel identity palette for the current theme. */
     readonly theme: MidiChannelTheme;
 }
 
-/** 一格是不是"亮着"。 */
 function cellOn(column: MidiChannelMatrixColumn, channel: number): boolean {
     return column.mode === "multi"
         ? (column.value & midiChannelBit(channel)) !== 0
         : column.value === channel;
 }
 
-export function MidiChannelMatrix(props: MidiChannelMatrixProps) {
+/**
+ * The new table component. The old name remains exported as an alias for
+ * consumers and tests that still use it.
+ */
+export function MidiChannelTable(props: MidiChannelMatrixProps) {
     const { columns, label, t, tVars, theme } = props;
-    const chip = (channel: number) => midiChannelPaint(channel, theme).chip;
+    const [hoverColumn, setHoverColumn] = useState<MidiChannelColumn | null>(null);
+    const radioGroupId = useId();
 
     return (
-        <div
-            role="group"
-            aria-label={label}
+        <table
             data-hs-midi-channel-matrix
-            /*
-             * 三列宽度固定：通道号 28px + 每列 26px。用 grid 而不是 flex，
-             * 因为行与列必须逐格对齐（一个 flex 行在小数宽度下会错开 1px）。
-             */
-            className="inline-grid items-center gap-x-1 gap-y-0.5"
-            style={{
-                gridTemplateColumns: "1.75rem repeat(" + String(columns.length) + ", 1.5rem)",
-            }}
+            aria-label={label}
+            className="w-full table-fixed border-separate border-spacing-0 text-left"
+            onMouseLeave={() => setHoverColumn(null)}
         >
-            {/* 列头：高度与行带头部同档（24px）。 */}
-            <span aria-hidden />
-            {columns.map((column) => (
-                <span
-                    key={"head-" + column.key}
-                    data-hs-midi-channel-column-head={column.key}
-                    className="hs-type-caption h-6 text-center leading-6 text-qt-text-muted"
-                >
-                    {column.label}
-                </span>
-            ))}
-            {MIDI_CHANNEL_INDICES.map((channel) => (
-                <ChannelRow
-                    key={channel}
-                    channel={channel}
-                    columns={columns}
-                    chip={chip(channel)}
-                    tVars={tVars}
-                />
-            ))}
-            {/* 「全部」行：多选列给全选 / 全不选，单选列写 —（没有"全部通道"这个写入值）。 */}
-            <span className="hs-type-caption text-qt-text-muted">{t("midi_channel_all")}</span>
-            {columns.map((column) => (
-                <AllCell key={"all-" + column.key} column={column} t={t} />
-            ))}
-        </div>
+            <caption className="sr-only">{label}</caption>
+            <colgroup>
+                <col className="w-12" />
+                {columns.map((column) => (
+                    <col key={"col-" + column.key} />
+                ))}
+            </colgroup>
+            <thead>
+                <tr>
+                    <th
+                        scope="col"
+                        aria-label={t("midi_channel_column_channel")}
+                        className="hs-type-caption h-8 pr-1 text-left font-medium text-qt-text-muted"
+                    >
+                        <span aria-hidden>#</span>
+                    </th>
+                    {columns.map((column) => (
+                        <th
+                            key={"head-" + column.key}
+                            scope="col"
+                            aria-label={column.ariaLabel ?? column.label}
+                            data-hs-midi-channel-column-head={column.key}
+                            onMouseEnter={() => setHoverColumn(column.key)}
+                            className={
+                                "hs-type-caption h-8 px-1 text-center font-medium transition-colors " +
+                                (hoverColumn === column.key
+                                    ? "bg-qt-hover text-qt-text"
+                                    : "text-qt-text-muted")
+                            }
+                        >
+                            <span aria-hidden>{column.shortLabel ?? column.label}</span>
+                        </th>
+                    ))}
+                </tr>
+            </thead>
+            <tbody>
+                {MIDI_CHANNEL_INDICES.map((channel, rowIndex) => {
+                    const chip = midiChannelPaint(channel, theme).chip;
+                    return (
+                        <tr
+                            key={channel}
+                            data-hs-midi-channel-row={channel}
+                            className="transition-colors hover:bg-qt-hover"
+                        >
+                            <th
+                                scope="row"
+                                className="hs-type-caption h-8 pr-1 text-left font-normal tabular-nums text-qt-text"
+                            >
+                                <span className="inline-flex items-center gap-1.5">
+                                    <span
+                                        aria-hidden
+                                        data-hs-midi-channel-chip={channel}
+                                        className="inline-block size-1.5 shrink-0 rounded-[var(--qt-radius-sm)]"
+                                        style={{ background: chip }}
+                                    />
+                                    {channel + 1}
+                                </span>
+                            </th>
+                            {columns.map((column) => {
+                                if (column.mode === "multi") {
+                                    return (
+                                        <td
+                                            key={"cell-" + column.key}
+                                            className="h-8 p-0 text-center align-middle"
+                                            onMouseEnter={() => setHoverColumn(column.key)}
+                                        >
+                                            <ChannelMultiCell
+                                                channel={channel}
+                                                column={column}
+                                                on={cellOn(column, channel)}
+                                                chip={chip}
+                                                tVars={tVars}
+                                                disabled={column.disabled === true}
+                                            />
+                                        </td>
+                                    );
+                                }
+                                if (rowIndex !== 0) return null;
+                                return (
+                                    <td
+                                        key={"write-" + column.key}
+                                        rowSpan={MIDI_CHANNEL_INDICES.length}
+                                        className="h-8 p-0 text-center align-middle"
+                                        onMouseEnter={() => setHoverColumn(column.key)}
+                                    >
+                                        <div
+                                            role="radiogroup"
+                                            aria-label={column.ariaLabel ?? column.label}
+                                            data-hs-midi-channel-radiogroup={column.key}
+                                            className="flex flex-col"
+                                        >
+                                            {MIDI_CHANNEL_INDICES.map((writeChannel) => (
+                                                <div
+                                                    key={writeChannel}
+                                                    className="flex h-8 items-center justify-center"
+                                                >
+                                                    <WriteChannelRadio
+                                                        id={radioGroupId + "-" + writeChannel}
+                                                        channel={writeChannel}
+                                                        column={column}
+                                                        on={cellOn(column, writeChannel)}
+                                                        chip={
+                                                            midiChannelPaint(writeChannel, theme)
+                                                                .chip
+                                                        }
+                                                        tVars={tVars}
+                                                        disabled={column.disabled === true}
+                                                    />
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </td>
+                                );
+                            })}
+                        </tr>
+                    );
+                })}
+            </tbody>
+            <tfoot>
+                <tr>
+                    <th
+                        scope="row"
+                        className="hs-type-caption border-t border-qt-border py-2 pr-1 text-left font-normal text-qt-text-muted"
+                    >
+                        {t("midi_channel_all")}
+                    </th>
+                    {columns.map((column) => (
+                        <td
+                            key={"all-" + column.key}
+                            className="border-t border-qt-border px-1 py-2 text-center align-middle"
+                        >
+                            {column.mode === "multi" ? (
+                                <AllCell column={column} t={t} />
+                            ) : (
+                                <span className="hs-type-caption text-qt-text-muted">-</span>
+                            )}
+                        </td>
+                    ))}
+                </tr>
+            </tfoot>
+        </table>
     );
 }
 
-function ChannelRow({
+/** Backwards-compatible name for the old grid; new code should use MidiChannelTable. */
+export const MidiChannelMatrix = MidiChannelTable;
+
+function ChannelMultiCell({
     channel,
-    columns,
+    column,
+    on,
     chip,
     tVars,
+    disabled,
 }: {
     readonly channel: number;
-    readonly columns: readonly MidiChannelMatrixColumn[];
+    readonly column: MidiChannelMatrixColumn;
+    readonly on: boolean;
     readonly chip: string;
     readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
+    readonly disabled: boolean;
 }) {
     return (
-        <>
-            <span className="flex items-center gap-1 hs-type-caption tabular-nums">
-                {/* 色块 = 通道身份的唯一图例。矩阵是用户"查表"的地方。 */}
-                <span
-                    aria-hidden
-                    data-hs-midi-channel-chip={channel}
-                    className="inline-block size-1.5 shrink-0 rounded-[var(--qt-radius-sm)]"
-                    style={{ background: chip }}
-                />
-                {String(channel + 1)}
-            </span>
-            {columns.map((column) => {
-                const on = cellOn(column, channel);
-                return (
-                    <AppButton
-                        key={column.key}
-                        size="sm"
-                        intent="default"
-                        {...(column.mode === "multi"
-                            ? { "aria-pressed": on }
-                            : { role: "radio", "aria-checked": on })}
-                        aria-label={tVars("midi_channel_cell", {
-                            channel: channel + 1,
-                            column: column.label,
-                        })}
-                        data-hs-midi-channel-button={channel}
-                        data-hs-midi-channel-column={column.key}
-                        data-on={on ? "true" : undefined}
-                        className="relative h-[22px] w-6 overflow-hidden px-0"
-                        style={on ? { borderColor: chip } : undefined}
-                        onClick={() => column.onToggle(channel)}
-                    >
-                        {on ? (
-                            <span
-                                aria-hidden
-                                className="absolute left-0 top-0 h-full w-0.5"
-                                style={{ background: chip }}
-                            />
-                        ) : null}
-                        {column.mode === "multi" ? (
-                            on ? (
-                                <CheckGlyph />
-                            ) : (
-                                String(channel + 1)
-                            )
-                        ) : on ? (
-                            <DotGlyph />
-                        ) : (
-                            <RingGlyph />
-                        )}
-                    </AppButton>
-                );
+        <button
+            type="button"
+            disabled={disabled}
+            aria-pressed={on}
+            aria-label={tVars("midi_channel_cell", {
+                channel: channel + 1,
+                column: column.ariaLabel ?? column.label,
             })}
-        </>
+            data-hs-midi-channel-button={channel}
+            data-hs-midi-channel-column={column.key}
+            data-on={on ? "true" : undefined}
+            className={
+                "mx-auto flex size-7 cursor-pointer items-center justify-center rounded border p-0 transition-colors disabled:cursor-not-allowed disabled:opacity-50 " +
+                (on ? "bg-qt-hover" : "bg-qt-base hover:bg-qt-hover")
+            }
+            style={{ borderColor: on ? chip : "var(--qt-border)" }}
+            onClick={() => {
+                if (!disabled) column.onToggle(channel);
+            }}
+        >
+            <span
+                aria-hidden
+                className={
+                    "flex size-[26px] items-center justify-center rounded " +
+                    (on ? "text-qt-text" : "text-qt-text-muted")
+                }
+                style={on ? { color: chip } : undefined}
+            >
+                {on ? <CheckGlyph /> : <EmptyGlyph />}
+            </span>
+        </button>
+    );
+}
+
+function WriteChannelRadio({
+    id,
+    channel,
+    column,
+    on,
+    chip,
+    tVars,
+    disabled,
+}: {
+    readonly id: string;
+    readonly channel: number;
+    readonly column: MidiChannelMatrixColumn;
+    readonly on: boolean;
+    readonly chip: string;
+    readonly tVars: (key: MessageKey, vars: Record<string, string | number>) => string;
+    readonly disabled: boolean;
+}) {
+    return (
+        <button
+            id={id}
+            type="button"
+            role="radio"
+            disabled={disabled}
+            aria-checked={on}
+            aria-label={tVars("midi_channel_cell", {
+                channel: channel + 1,
+                column: column.ariaLabel ?? column.label,
+            })}
+            data-hs-midi-channel-button={channel}
+            data-hs-midi-channel-column={column.key}
+            data-on={on ? "true" : undefined}
+            className={
+                "flex size-7 cursor-pointer items-center justify-center rounded border p-0 transition-colors disabled:cursor-not-allowed disabled:opacity-50 " +
+                (on ? "bg-qt-hover" : "bg-qt-base hover:bg-qt-hover")
+            }
+            style={{ borderColor: on ? chip : "var(--qt-border)" }}
+            onClick={() => {
+                if (!disabled) column.onToggle(channel);
+            }}
+        >
+            <span aria-hidden style={on ? { color: chip } : undefined}>
+                {on ? <DotGlyph /> : <RingGlyph />}
+            </span>
+        </button>
     );
 }
 
@@ -197,41 +332,35 @@ function AllCell({
     readonly column: MidiChannelMatrixColumn;
     readonly t: (key: MessageKey) => string;
 }) {
-    if (column.mode === "single") {
-        return <span className="hs-type-caption text-center text-qt-text-muted">—</span>;
-    }
-    const all = column.onAll;
-    const none = column.onNone;
     return (
-        <span className="flex items-center justify-center gap-0.5">
+        <span className="flex flex-wrap items-center justify-center gap-1">
             <AppButton
                 size="sm"
                 intent="default"
-                aria-label={t("midi_channel_all")}
                 data-hs-midi-channel-all={column.key}
-                className="h-[22px] w-3 px-0"
-                onClick={() => all?.()}
+                className="h-6 px-1.5"
+                disabled={column.disabled === true}
+                onClick={() => column.onAll?.()}
             >
-                <CheckGlyph />
+                {t("midi_channel_select_all")}
             </AppButton>
             <AppButton
                 size="sm"
                 intent="default"
-                aria-label={t("midi_channel_none")}
                 data-hs-midi-channel-none={column.key}
-                className="h-[22px] w-3 px-0"
-                onClick={() => none?.()}
+                className="h-6 px-1.5"
+                disabled={column.disabled === true}
+                onClick={() => column.onNone?.()}
             >
-                <SlashGlyph />
+                {t("midi_channel_select_none")}
             </AppButton>
         </span>
     );
 }
 
 /*
- * 选中态用**几何**表达，不用 `●` / `○` 字符：字符的字形随字体、字号与
- * 回退链变化，同一个"开"在 Windows / macOS / 日文字体下会变成三种大小。
- * 这三个 SVG 只吃 `currentColor`，颜色仍由通道身份色与文字色决定。
+ * Selected state uses geometry instead of dot glyphs: glyph size changes across
+ * fonts. Only currentColor is used, so theme/channel identity still owns colour.
  */
 function CheckGlyph() {
     return (
@@ -243,6 +372,14 @@ function CheckGlyph() {
                 strokeLinecap="round"
                 strokeLinejoin="round"
             />
+        </svg>
+    );
+}
+
+function EmptyGlyph() {
+    return (
+        <svg aria-hidden viewBox="0 0 12 12" width="12" height="12" fill="none">
+            <rect x="2.5" y="2.5" width="7" height="7" rx="1" stroke="currentColor" />
         </svg>
     );
 }
@@ -259,14 +396,6 @@ function RingGlyph() {
     return (
         <svg aria-hidden viewBox="0 0 12 12" width="12" height="12" fill="none">
             <circle cx="6" cy="6" r="2.6" stroke="currentColor" strokeWidth="1.2" />
-        </svg>
-    );
-}
-
-function SlashGlyph() {
-    return (
-        <svg aria-hidden viewBox="0 0 12 12" width="12" height="12" fill="none">
-            <path d="M3 9 9 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
     );
 }

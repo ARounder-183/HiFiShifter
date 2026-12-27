@@ -19,6 +19,7 @@ import { getActiveSurface, resolveSurfaceFromTarget } from "../uiFocus/focusSurf
 import { resolveToolScope } from "../session/toolMode";
 import { consumeHoldRepeatKeyDown } from "./holdRepeat";
 import { isShortcutSuppressed } from "../../ui/shortcutScope";
+import { exitMenuKeyboardMode, isMenuKeyboardMode } from "../../ui/menuKeyboardMode";
 import { midiEditorOwnsEscape } from "../../components/layout/midiEditor/midiEditorActiveRoot";
 import {
     matchesKeybinding,
@@ -318,6 +319,35 @@ export function useKeybindings(handler: KeybindingActionHandler): void {
             if (isShortcutSuppressed()) return;
 
             const key = normalizeEventKey(e);
+            // ── 菜单键盘模式 ─────────────────────────────────────────────
+            // 普通模式里裸 Space/Enter 永远归传输/编辑。自动恢复焦点若碰巧落在
+            // 菜单触发器上，也不能把下一发射击变成「打开文件菜单」——只有用户
+            // 明确进入菜单模式（Windows 标准 Alt 点按；见 menuKeyboardMode.ts）
+            // 才允许菜单接管这些键和方向键。
+            if (isMenuKeyboardMode()) {
+                if (key === "escape" && !hasOpenPopupSurface()) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    exitMenuKeyboardMode();
+                    return;
+                }
+                if (
+                    key === "arrowup" ||
+                    key === "arrowdown" ||
+                    key === "arrowleft" ||
+                    key === "arrowright" ||
+                    key === "home" ||
+                    key === "end" ||
+                    key === "enter" ||
+                    key === "space" ||
+                    key === "tab"
+                ) {
+                    return;
+                }
+                if (key === "alt") return;
+                // 其它键说明用户已经离开菜单意图：退出模式后照常派发全局动作。
+                exitMenuKeyboardMode({ restoreFocus: false });
+            }
             // 让路判定需要的全部按键事实，在这一层就地收齐。
             //
             // 【为什么带 `code` 而不是归一化后的 `key`】`code` 是**与键盘布局无关的
