@@ -164,6 +164,7 @@ export function buildPitchMidiExportRequest(
     outputPath: string,
     segmentationMode: PitchMidiSegmentationMode,
     exportSlidesAsPitchBend = false,
+    moveExportRegionToStart = false,
 ): PitchMidiExportRequest {
     return {
         outputPath,
@@ -174,6 +175,7 @@ export function buildPitchMidiExportRequest(
         projectScaleNotes: draft.projectScaleNotes,
         segmentationMode,
         exportSlidesAsPitchBend,
+        moveExportRegionToStart,
     };
 }
 

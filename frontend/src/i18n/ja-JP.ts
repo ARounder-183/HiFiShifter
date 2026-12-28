@@ -3299,6 +3299,7 @@ export const jaJP = {
     pitch_midi_export_segmentation_auto: "スマート分割（推奨）",
     pitch_midi_export_segmentation_legacy: "従来の曲線分割",
     pitch_midi_export_slides_as_pitch_bend: "スライドをピッチベンドとして書き出す",
+    pitch_midi_export_move_region_to_start: "書き出し範囲を MIDI 先頭に移動",
     pitch_midi_export_output_path: "出力ファイル",
     pitch_midi_export_path_placeholder: ".mid または .midi ファイルを選択",
     pitch_midi_export_choose_path: "選択...",

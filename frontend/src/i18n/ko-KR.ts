@@ -3265,6 +3265,7 @@ export const koKR = {
     pitch_midi_export_segmentation_auto: "스마트 분할(권장)",
     pitch_midi_export_segmentation_legacy: "기존 곡선 분할",
     pitch_midi_export_slides_as_pitch_bend: "슬라이드를 피치 벤드 휠로 내보내기",
+    pitch_midi_export_move_region_to_start: "내보내기 영역을 MIDI 시작으로 이동",
     pitch_midi_export_output_path: "출력 파일",
     pitch_midi_export_path_placeholder: ".mid 또는 .midi 파일 선택",
     pitch_midi_export_choose_path: "선택...",

@@ -1027,6 +1027,11 @@ pub struct UiSettings {
     /// 默认关闭；用户勾选后持久化，下一次打开弹窗沿用。
     #[serde(default)]
     pub pitch_midi_export_slides_as_pitch_bend: bool,
+    /// 音高线导出 MIDI：是否把导出区域移到 MIDI 开头（默认关闭）。
+    ///
+    /// 默认关闭时音符位于工程绝对时间位置；勾选后以导出区域最早起点为 0。
+    #[serde(default)]
+    pub pitch_midi_export_move_region_to_start: bool,
     /// 音高线导出 MIDI：上次选择的输出路径。
     ///
     /// 只是下一次打开时的预填值，不参与工程保存；为空表示没有记忆。
@@ -2267,6 +2272,7 @@ impl Default for UiSettings {
             midi_import_tempo_map_key_signature: false,
             pitch_midi_export_segmentation_mode: default_pitch_midi_export_segmentation_mode(),
             pitch_midi_export_slides_as_pitch_bend: false,
+            pitch_midi_export_move_region_to_start: false,
             pitch_midi_export_output_path: None,
             ort_ep: default_ort_ep(),
             ort_device_key: None,
@@ -2343,7 +2349,7 @@ impl UiSettings {
     /// 规范化音高线导出 MIDI 的持久化选项。
     ///
     /// 分段模式只接受 `auto` / `legacy`；输出路径去掉首尾空白，空串等同于
-    /// 没有记忆。滑音开关是布尔值，不需要清洗。
+    /// 没有记忆。滑音 / 区域开关是布尔值，不需要清洗。
     pub fn normalize_pitch_midi_export(&mut self) {
         if !["auto", "legacy"].contains(&self.pitch_midi_export_segmentation_mode.as_str()) {
             self.pitch_midi_export_segmentation_mode =
@@ -2986,6 +2992,7 @@ mod tests {
         let defaults = UiSettings::default();
         assert_eq!(defaults.pitch_midi_export_segmentation_mode, "auto");
         assert!(!defaults.pitch_midi_export_slides_as_pitch_bend);
+        assert!(!defaults.pitch_midi_export_move_region_to_start);
         assert!(defaults.pitch_midi_export_output_path.is_none());
 
         // 旧配置没有这些字段时必须补默认，不能把整份 UiSettings 读坏。
@@ -2995,11 +3002,13 @@ mod tests {
         .expect("旧配置必须能读");
         assert_eq!(legacy.pitch_midi_export_segmentation_mode, "auto");
         assert!(!legacy.pitch_midi_export_slides_as_pitch_bend);
+        assert!(!legacy.pitch_midi_export_move_region_to_start);
         assert!(legacy.pitch_midi_export_output_path.is_none());
 
         let parsed: UiSettings = serde_json::from_value(serde_json::json!({
             "pitchMidiExportSegmentationMode": "legacy",
             "pitchMidiExportSlidesAsPitchBend": true,
+            "pitchMidiExportMoveRegionToStart": true,
             "pitchMidiExportOutputPath": "  /tmp/take.mid  "
         }))
         .expect("音高导出偏好必须能读");
@@ -3007,6 +3016,7 @@ mod tests {
         parsed.normalize_pitch_midi_export();
         assert_eq!(parsed.pitch_midi_export_segmentation_mode, "legacy");
         assert!(parsed.pitch_midi_export_slides_as_pitch_bend);
+        assert!(parsed.pitch_midi_export_move_region_to_start);
         assert_eq!(
             parsed.pitch_midi_export_output_path.as_deref(),
             Some("/tmp/take.mid")
@@ -3019,6 +3029,10 @@ mod tests {
         );
         assert_eq!(
             encoded["pitchMidiExportSlidesAsPitchBend"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            encoded["pitchMidiExportMoveRegionToStart"],
             serde_json::json!(true)
         );
         assert_eq!(

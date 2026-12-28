@@ -134,6 +134,15 @@ function buttonWithText(
     }) as HTMLButtonElement | undefined;
 }
 
+function checkboxWithLabel(text: string): HTMLButtonElement | undefined {
+    const label = [...document.body.querySelectorAll("label")].find(
+        (node) => (node.textContent ?? "").trim() === text,
+    );
+    const id = label?.getAttribute("for");
+    if (!id) return undefined;
+    return (document.getElementById(id) as HTMLButtonElement | null) ?? undefined;
+}
+
 async function click(element: Element | undefined) {
     expect(element).toBeDefined();
     await act(async () => {
@@ -223,6 +232,7 @@ test("requires a path and sends the selected segmentation mode", async () => {
             outputPath: "/tmp/out.mid",
             segmentationMode: "legacy",
             tracks: draft.tracks,
+            moveExportRegionToStart: false,
         }),
     );
     expect(document.body.textContent).toContain("Exported 3 notes · GAME 2 · classic 1");
@@ -251,7 +261,7 @@ test("keeps the dialog open after export and exports again with changed options"
     expect(buttonWithText(en.pitch_midi_export_export)).toBeDefined();
     expect(buttonWithText(en.pitch_midi_export_open_folder)).toBeDefined();
 
-    const checkbox = document.body.querySelector<HTMLButtonElement>('button[role="checkbox"]');
+    const checkbox = checkboxWithLabel(en.pitch_midi_export_slides_as_pitch_bend);
     await click(checkbox ?? undefined);
     await click(buttonWithText(en.pitch_midi_export_export));
     await flush();
@@ -264,7 +274,7 @@ test("keeps the dialog open after export and exports again with changed options"
 
 test("slide export is off by default and is sent when enabled", async () => {
     await mount();
-    const checkbox = document.body.querySelector<HTMLButtonElement>('button[role="checkbox"]');
+    const checkbox = checkboxWithLabel(en.pitch_midi_export_slides_as_pitch_bend);
     expect(checkbox).not.toBeNull();
     expect(checkbox?.getAttribute("aria-checked")).toBe("false");
 
@@ -288,6 +298,38 @@ test("slide export is off by default and is sent when enabled", async () => {
 
     expect(mocks.exportPitchToMidi).toHaveBeenCalledWith(
         expect.objectContaining({ exportSlidesAsPitchBend: true }),
+    );
+});
+
+test("move region to start is off by default and is sent when enabled", async () => {
+    await mount();
+    const move = checkboxWithLabel(en.pitch_midi_export_move_region_to_start);
+    expect(move).not.toBeNull();
+    expect(move?.getAttribute("aria-checked")).toBe("false");
+
+    await click(move ?? undefined);
+    expect(move?.getAttribute("aria-checked")).toBe("true");
+    expect(mocks.saveUiSettings).toHaveBeenCalledWith({
+        pitchMidiExportMoveRegionToStart: true,
+    });
+
+    await click(buttonWithText(en.pitch_midi_export_choose_path));
+    mocks.exportPitchToMidi.mockResolvedValue({
+        ok: true,
+        outputPath: "/tmp/out.mid",
+        noteCount: 1,
+        gameNoteCount: 0,
+        legacyNoteCount: 1,
+        gameWindowCount: 0,
+        fallbackRangeCount: 1,
+        warnings: [],
+        elapsedMs: 1,
+    });
+    await click(buttonWithText(en.pitch_midi_export_export));
+    await flush();
+
+    expect(mocks.exportPitchToMidi).toHaveBeenCalledWith(
+        expect.objectContaining({ moveExportRegionToStart: true }),
     );
 });
 
@@ -321,6 +363,7 @@ test("restores persisted options and remembers every change", async () => {
     mocks.getUiSettings.mockResolvedValue({
         pitchMidiExportSegmentationMode: "legacy",
         pitchMidiExportSlidesAsPitchBend: true,
+        pitchMidiExportMoveRegionToStart: true,
         pitchMidiExportOutputPath: "/tmp/persisted.mid",
     });
     await mount();
@@ -329,8 +372,10 @@ test("restores persisted options and remembers every change", async () => {
         (node) => (node.textContent ?? "").trim() === en.pitch_midi_export_segmentation_legacy,
     );
     expect(legacy?.getAttribute("aria-checked")).toBe("true");
-    const checkbox = document.body.querySelector<HTMLButtonElement>('button[role="checkbox"]');
+    const checkbox = checkboxWithLabel(en.pitch_midi_export_slides_as_pitch_bend);
     expect(checkbox?.getAttribute("aria-checked")).toBe("true");
+    const moveCheckbox = checkboxWithLabel(en.pitch_midi_export_move_region_to_start);
+    expect(moveCheckbox?.getAttribute("aria-checked")).toBe("true");
     const pathInput = [...document.body.querySelectorAll("input")].find(
         (input) => input.value === "/tmp/persisted.mid",
     );
@@ -351,6 +396,11 @@ test("restores persisted options and remembers every change", async () => {
         pitchMidiExportSlidesAsPitchBend: false,
     });
 
+    await click(moveCheckbox ?? undefined);
+    expect(mocks.saveUiSettings).toHaveBeenCalledWith({
+        pitchMidiExportMoveRegionToStart: false,
+    });
+
     await click(buttonWithText(en.pitch_midi_export_choose_path));
     expect(mocks.saveUiSettings).toHaveBeenCalledWith({
         pitchMidiExportOutputPath: "/tmp/out.mid",
@@ -361,6 +411,7 @@ test("does not reset persisted choices when the dialog is reopened", async () =>
     mocks.getUiSettings.mockResolvedValue({
         pitchMidiExportSegmentationMode: "legacy",
         pitchMidiExportSlidesAsPitchBend: true,
+        pitchMidiExportMoveRegionToStart: true,
         pitchMidiExportOutputPath: "/tmp/persisted.mid",
     });
     await mount();
@@ -372,8 +423,10 @@ test("does not reset persisted choices when the dialog is reopened", async () =>
         (node) => (node.textContent ?? "").trim() === en.pitch_midi_export_segmentation_legacy,
     );
     expect(legacy?.getAttribute("aria-checked")).toBe("true");
-    const checkbox = document.body.querySelector<HTMLButtonElement>('button[role="checkbox"]');
+    const checkbox = checkboxWithLabel(en.pitch_midi_export_slides_as_pitch_bend);
     expect(checkbox?.getAttribute("aria-checked")).toBe("true");
+    const moveCheckbox = checkboxWithLabel(en.pitch_midi_export_move_region_to_start);
+    expect(moveCheckbox?.getAttribute("aria-checked")).toBe("true");
     const pathInput = [...document.body.querySelectorAll("input")].find(
         (input) => input.value === "/tmp/persisted.mid",
     );
@@ -384,6 +437,7 @@ test("reloads the latest settings when reopened", async () => {
     mocks.getUiSettings.mockResolvedValue({
         pitchMidiExportSegmentationMode: "legacy",
         pitchMidiExportSlidesAsPitchBend: true,
+        pitchMidiExportMoveRegionToStart: true,
         pitchMidiExportOutputPath: "/tmp/one.mid",
     });
     await mount();
@@ -392,6 +446,7 @@ test("reloads the latest settings when reopened", async () => {
     mocks.getUiSettings.mockResolvedValue({
         pitchMidiExportSegmentationMode: "auto",
         pitchMidiExportSlidesAsPitchBend: false,
+        pitchMidiExportMoveRegionToStart: false,
         pitchMidiExportOutputPath: "",
     });
     await renderDialog(true);
@@ -400,8 +455,10 @@ test("reloads the latest settings when reopened", async () => {
         (node) => (node.textContent ?? "").trim() === en.pitch_midi_export_segmentation_auto,
     );
     expect(auto?.getAttribute("aria-checked")).toBe("true");
-    const checkbox = document.body.querySelector<HTMLButtonElement>('button[role="checkbox"]');
+    const checkbox = checkboxWithLabel(en.pitch_midi_export_slides_as_pitch_bend);
     expect(checkbox?.getAttribute("aria-checked")).toBe("false");
+    const moveCheckbox = checkboxWithLabel(en.pitch_midi_export_move_region_to_start);
+    expect(moveCheckbox?.getAttribute("aria-checked")).toBe("false");
     const pathInput = [...document.body.querySelectorAll("input")].find(
         (input) => input.value === "/tmp/one.mid",
     );

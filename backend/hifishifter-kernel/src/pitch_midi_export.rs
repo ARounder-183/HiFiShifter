@@ -1776,6 +1776,7 @@ mod tests {
                 project_scale_notes: vec![],
                 segmentation_mode: mode,
                 export_slides_as_pitch_bend: false,
+                move_export_region_to_start: false,
             };
         let legacy = crate::midi_export::export_pitch_to_midi(
             &timeline,
@@ -1827,6 +1828,7 @@ mod tests {
                 project_scale_notes: vec![],
                 segmentation_mode: PitchMidiSegmentationMode::Legacy,
                 export_slides_as_pitch_bend,
+                move_export_region_to_start: false,
             }
         };
         let plain = crate::midi_export::export_pitch_to_midi(

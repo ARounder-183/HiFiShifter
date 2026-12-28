@@ -543,6 +543,7 @@ const mockUiSettings: Record<string, unknown> = {
     midiImportTempoMapKeySignature: false,
     pitchMidiExportSegmentationMode: "auto",
     pitchMidiExportSlidesAsPitchBend: false,
+    pitchMidiExportMoveRegionToStart: false,
     pitchMidiExportOutputPath: null,
 };
 
@@ -1794,6 +1795,7 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
                 tracks?: Array<Record<string, unknown>>;
                 segmentationMode?: string;
                 exportSlidesAsPitchBend?: boolean;
+                moveExportRegionToStart?: boolean;
             };
             const tracks = Array.isArray(request.tracks) ? request.tracks : [];
             const holder = window as unknown as {
@@ -1805,6 +1807,7 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
                     outputPath: String(request.outputPath ?? ""),
                     segmentationMode: request.segmentationMode === "legacy" ? "legacy" : "auto",
                     exportSlidesAsPitchBend: request.exportSlidesAsPitchBend === true,
+                    moveExportRegionToStart: request.moveExportRegionToStart === true,
                     trackCount: tracks.length,
                 },
             ];

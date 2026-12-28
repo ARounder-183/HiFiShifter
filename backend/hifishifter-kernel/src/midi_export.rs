@@ -379,6 +379,13 @@ pub struct MidiExportRequest {
     /// 关闭时导出不写任何 PitchBend，也不写 Pitch Bend Sensitivity RPN。
     #[serde(default, alias = "exportSlidesAsPitchBend")]
     pub export_slides_as_pitch_bend: bool,
+    /// 是否把导出区域整体平移到 MIDI 时间轴 0 点（默认关闭）。
+    ///
+    /// 关闭时保持现有语义：音符位于工程绝对时间位置。开启时以所有导出范围的
+    /// 最早起点为 0，并把区域内生效的 Tempo Map 重定基到该起点（见
+    /// `region_tempo_map`）。
+    #[serde(default, alias = "moveExportRegionToStart")]
+    pub move_export_region_to_start: bool,
 }
 
 // ── 内部结构 ──────────────────────────────────────────────────────────────────
@@ -1000,6 +1007,98 @@ impl TempoTickConverter {
     }
 }
 
+/// 导出区域（所有 track 条目的并集）的 `[start, end]`（秒）。
+///
+/// 多个条目（多选 clip / 多个选区段）共用同一条 MIDI 时间轴：最早起点是
+/// 整个 MIDI 的 0 点，最晚终点用于截断区域外的 Tempo Map 变化点。
+fn export_region_window(tracks: &[MidiExportTrackEntry]) -> Option<(f64, f64)> {
+    let mut start = f64::INFINITY;
+    let mut end = f64::NEG_INFINITY;
+    for entry in tracks {
+        if entry.start_sec.is_finite() && entry.end_sec.is_finite() {
+            start = start.min(entry.start_sec.max(0.0));
+            end = end.max(entry.end_sec);
+        }
+    }
+    (start.is_finite() && end.is_finite() && end > start).then_some((start, end))
+}
+
+fn scale_data_is_effective(scale: &crate::state::TempoScaleData) -> bool {
+    scale.key.is_some() || scale.notes.as_ref().is_some_and(|notes| !notes.is_empty())
+}
+
+/// 取 anchor（含）之前最近一个真正生效的音阶覆盖。
+fn effective_scale_at(
+    map: &[crate::state::TempoPointData],
+    anchor: Option<usize>,
+) -> Option<crate::state::TempoScaleData> {
+    let anchor = anchor?;
+    map[..=anchor]
+        .iter()
+        .rev()
+        .filter_map(|point| point.scale.as_ref())
+        .find(|scale| scale_data_is_effective(scale))
+        .cloned()
+}
+
+/// 把整份 Tempo Map 截取到 `[start_sec, end_sec)` 并平移到 0。
+///
+/// 【为什么不能只把音符减掉 start】HiFiShifter 的 Tempo Map 点是**时间锚定**
+/// （绝对秒），MIDI 的时间轴却是 tick：音符位移后，如果还沿用工程原点起算的
+/// 积分，tick 位置与 BPM 变速点全部对不上。这里按区域起点重建一份局部时间基准：
+/// - 0 点写入区域起点「生效」的 BPM / 拍号 / 音阶（不一定有显式变化点）；
+/// - 区域内的显式变化点按 `position_sec - start_sec` 平移保留；
+/// - 区域外（含正好在终点）的点不再写出，避免把整段工程尾部的速度点拖进来。
+///
+/// 返回 `None` 表示没有可用的 Tempo Map（调用方继续走无 map 的常量 BPM 路径）。
+fn region_tempo_map(
+    timeline: &TimelineState,
+    start_sec: f64,
+    end_sec: f64,
+    fallback_bpm: f64,
+    fallback_beats_per_bar: u32,
+) -> Option<Vec<crate::state::TempoPointData>> {
+    let map = timeline.tempo_map.as_deref()?;
+    if map.is_empty() {
+        return None;
+    }
+    let start_sec = start_sec.max(0.0);
+    let anchor = map
+        .iter()
+        .rposition(|point| point.position_sec <= start_sec + 1e-9);
+    let (num, den) = match anchor {
+        Some(index) => TimelineState::effective_time_signature_at(map, index),
+        None => (fallback_beats_per_bar.clamp(1, 32), 4),
+    };
+    let raw_bpm = anchor.map(|index| map[index].bpm).unwrap_or(fallback_bpm);
+    let bpm = if raw_bpm.is_finite() {
+        raw_bpm.clamp(10.0, 960.0)
+    } else {
+        fallback_bpm.clamp(10.0, 960.0)
+    };
+    let mut points = vec![crate::state::TempoPointData {
+        id: "region_tp_0".to_string(),
+        position_sec: 0.0,
+        bpm,
+        numerator: Some(num),
+        denominator: Some(den),
+        scale: effective_scale_at(map, anchor),
+    }];
+    for point in map {
+        if point.position_sec <= start_sec + 1e-9 {
+            continue;
+        }
+        if point.position_sec >= end_sec - 1e-9 {
+            break;
+        }
+        let mut shifted = point.clone();
+        shifted.id = format!("region_tp_{}", points.len());
+        shifted.position_sec = (point.position_sec - start_sec).max(0.0);
+        points.push(shifted);
+    }
+    Some(points)
+}
+
 /// 由 Tempo Map 构建 Conductor 轨道（变速/变拍/变调全部写入 meta 事件）。
 fn make_conductor_track(
     timeline: &crate::state::TimelineState,
@@ -1479,7 +1578,7 @@ pub fn export_pitch_to_midi(
         Ok(run) => run,
         Err(error) => return serde_json::json!({"ok": false, "error": error}),
     };
-    let timeline = timeline.clone();
+    let mut timeline = timeline.clone();
     let computed = match crate::pitch_midi_export::compute_pitch_midi_candidates(
         &timeline,
         &request.tracks,
@@ -1491,6 +1590,25 @@ pub fn export_pitch_to_midi(
             return serde_json::json!({"ok": false, "error": error});
         }
     };
+
+    // 「把导出区域移到 MIDI 开头」：只改写本次导出的时间基准，不改工程数据。
+    // Tempo Map 是时间锚定的（绝对秒）；必须连同区域内的变化点一起重定基，
+    // 否则音符移了、tick 与 BPM 变速点仍按工程原点积分，时序会全部错位。
+    let mut shift_sec = 0.0;
+    if request.move_export_region_to_start {
+        if let Some((region_start, region_end)) = export_region_window(&request.tracks) {
+            shift_sec = region_start;
+            if timeline.tempo_map.is_some() {
+                timeline.tempo_map = region_tempo_map(
+                    &timeline,
+                    region_start,
+                    region_end,
+                    request.bpm,
+                    request.beats_per_bar,
+                );
+            }
+        }
+    }
 
     let channels = assign_channels(request.tracks.len());
     let mut midi_tracks: Vec<Vec<TrackEvent<'static>>> =
@@ -1522,7 +1640,7 @@ pub fn export_pitch_to_midi(
                 events.extend(emit_note_events(
                     &track_candidates.candidates,
                     track_candidates.frame_period_ms,
-                    track_candidates.origin_sec,
+                    track_candidates.origin_sec - shift_sec,
                     channel,
                     &tick_converter,
                     request.export_slides_as_pitch_bend,
@@ -2040,6 +2158,7 @@ mod tests {
             super::PitchMidiSegmentationMode::Auto
         );
         assert!(!request.export_slides_as_pitch_bend);
+        assert!(!request.move_export_region_to_start);
         let explicit: super::MidiExportRequest = serde_json::from_value(serde_json::json!({
             "outputPath": "out.mid",
             "tracks": [],
@@ -2048,7 +2167,8 @@ mod tests {
             "baseScale": "C",
             "projectScaleNotes": [],
             "segmentationMode": "legacy",
-            "exportSlidesAsPitchBend": true
+            "exportSlidesAsPitchBend": true,
+            "moveExportRegionToStart": true
         }))
         .unwrap();
         assert_eq!(
@@ -2056,5 +2176,210 @@ mod tests {
             super::PitchMidiSegmentationMode::Legacy
         );
         assert!(explicit.export_slides_as_pitch_bend);
+        assert!(explicit.move_export_region_to_start);
+    }
+
+    #[test]
+    fn export_region_window_spans_all_track_entries() {
+        let entry = |start_sec, end_sec| super::MidiExportTrackEntry {
+            track_id: "t".into(),
+            root_track_id: "t".into(),
+            name: "Lead".into(),
+            start_sec,
+            end_sec,
+            clip_id: None,
+        };
+        assert_eq!(
+            super::export_region_window(&[entry(2.0, 3.0), entry(0.5, 1.0)]),
+            Some((0.5, 3.0))
+        );
+        assert_eq!(super::export_region_window(&[]), None);
+        assert_eq!(super::export_region_window(&[entry(1.0, 1.0)]), None);
+    }
+
+    fn shift_timeline_with_pitch() -> (TimelineState, String) {
+        let mut timeline = TimelineState::default();
+        let root = timeline.tracks[0].id.clone();
+        timeline.ensure_params_for_root(&root);
+        if let Some(params) = timeline.params_by_root_track.get_mut(&root) {
+            params.pitch_orig = vec![60.0; 800];
+            params.pitch_edit = vec![0.0; 800];
+        }
+        (timeline, root)
+    }
+
+    fn parse_shift_fixture(
+        path: &std::path::Path,
+    ) -> (
+        Vec<(u64, u32)>,
+        Vec<(u64, u8, u8)>,
+        Vec<(u64, i8, bool)>,
+        Vec<(usize, u64, u8)>,
+        Vec<(usize, u64, u8)>,
+    ) {
+        let bytes = std::fs::read(path).expect("read midi");
+        let smf = midly::Smf::parse(&bytes).expect("parse midi");
+        let mut tempos = Vec::new();
+        let mut time_signatures = Vec::new();
+        let mut key_signatures = Vec::new();
+        let mut notes = Vec::new();
+        let mut note_offs = Vec::new();
+        for (index, track) in smf.tracks.iter().enumerate() {
+            let mut tick = 0u64;
+            for event in track {
+                tick += event.delta.as_int() as u64;
+                match &event.kind {
+                    midly::TrackEventKind::Meta(midly::MetaMessage::Tempo(us)) => {
+                        tempos.push((tick, us.as_int()));
+                    }
+                    midly::TrackEventKind::Meta(midly::MetaMessage::TimeSignature(
+                        numerator,
+                        denominator,
+                        ..,
+                    )) => {
+                        time_signatures.push((tick, *numerator, *denominator));
+                    }
+                    midly::TrackEventKind::Meta(midly::MetaMessage::KeySignature(sf, minor)) => {
+                        key_signatures.push((tick, *sf, *minor));
+                    }
+                    midly::TrackEventKind::Midi {
+                        message: midly::MidiMessage::NoteOn { key, vel },
+                        ..
+                    } if vel.as_int() > 0 => {
+                        notes.push((index, tick, key.as_int()));
+                    }
+                    midly::TrackEventKind::Midi {
+                        message: midly::MidiMessage::NoteOff { key, .. },
+                        ..
+                    } => {
+                        note_offs.push((index, tick, key.as_int()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (tempos, time_signatures, key_signatures, notes, note_offs)
+    }
+
+    #[test]
+    fn move_region_to_start_rebases_notes_and_the_region_tempo_map() {
+        let (timeline, root) = shift_timeline_with_pitch();
+        let mut timeline = timeline;
+        timeline.tempo_map = Some(vec![
+            TempoPointData {
+                id: "p0".into(),
+                position_sec: 0.0,
+                bpm: 120.0,
+                numerator: Some(4),
+                denominator: Some(4),
+                scale: None,
+            },
+            TempoPointData {
+                id: "p1".into(),
+                position_sec: 0.5,
+                bpm: 60.0,
+                numerator: Some(3),
+                denominator: Some(4),
+                scale: Some(crate::state::TempoScaleData {
+                    key: Some("G".into()),
+                    name: None,
+                    notes: None,
+                }),
+            },
+            TempoPointData {
+                id: "p2".into(),
+                position_sec: 1.5,
+                bpm: 240.0,
+                numerator: Some(5),
+                denominator: Some(8),
+                scale: None,
+            },
+            TempoPointData {
+                id: "p3".into(),
+                position_sec: 2.5,
+                bpm: 180.0,
+                numerator: Some(4),
+                denominator: Some(4),
+                scale: None,
+            },
+        ]);
+        let dir = std::env::temp_dir().join(format!("hfs-pitch-midi-shift-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make_request =
+            |file: &str, move_export_region_to_start: bool| super::MidiExportRequest {
+                output_path: dir.join(file).to_string_lossy().to_string(),
+                tracks: vec![super::MidiExportTrackEntry {
+                    track_id: root.clone(),
+                    root_track_id: root.clone(),
+                    name: "Lead".into(),
+                    start_sec: 1.0,
+                    end_sec: 2.0,
+                    clip_id: None,
+                }],
+                bpm: 120.0,
+                beats_per_bar: 4,
+                base_scale: "C".into(),
+                project_scale_notes: vec![],
+                segmentation_mode: super::PitchMidiSegmentationMode::Legacy,
+                export_slides_as_pitch_bend: false,
+                move_export_region_to_start,
+            };
+
+        let shifted = super::export_pitch_to_midi(&timeline, make_request("shifted.mid", true));
+        assert_eq!(shifted["ok"], true, "{shifted}");
+        let (tempos, time_signatures, key_signatures, notes, note_offs) =
+            parse_shift_fixture(&dir.join("shifted.mid"));
+        // 区域起点生效的 60 BPM / 3/4 / G 大调成为 tick 0 的初始状态；
+        // 1.5s 的 240 BPM / 5/8 平移到 0.5s，按 60 BPM 积分到 tick 240。
+        assert_eq!(tempos, vec![(0, 1_000_000), (240, 250_000)]);
+        assert_eq!(time_signatures, vec![(0, 3, 2), (240, 5, 3)]);
+        assert_eq!(key_signatures, vec![(0, 1, false)]);
+        // 区域外的 2.5s 变化点（180 BPM）不写出。
+        assert_eq!(notes, vec![(1, 0, 60)]);
+        // 1.0s 的收尾按新基准积分：0.5s @60BPM → 240 tick，再 0.5s @240BPM → +960。
+        assert_eq!(note_offs, vec![(1, 1200, 60)]);
+
+        let absolute = super::export_pitch_to_midi(&timeline, make_request("absolute.mid", false));
+        assert_eq!(absolute["ok"], true, "{absolute}");
+        let (tempos, _, _, notes, note_offs) = parse_shift_fixture(&dir.join("absolute.mid"));
+        // 关闭选项：保持工程绝对时间 —— 1.0s 处是 720 tick，完整 Tempo Map 照旧。
+        assert_eq!(notes, vec![(1, 720, 60)]);
+        assert_eq!(note_offs, vec![(1, 1920, 60)]);
+        assert_eq!(tempos.len(), 4);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn move_region_to_start_without_tempo_map_starts_from_zero_at_fallback_bpm() {
+        let (mut timeline, root) = shift_timeline_with_pitch();
+        timeline.tempo_map = None;
+        let dir =
+            std::env::temp_dir().join(format!("hfs-pitch-midi-shift-nomap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let request = super::MidiExportRequest {
+            output_path: dir.join("shifted.mid").to_string_lossy().to_string(),
+            tracks: vec![super::MidiExportTrackEntry {
+                track_id: root.clone(),
+                root_track_id: root,
+                name: "Lead".into(),
+                start_sec: 1.0,
+                end_sec: 1.5,
+                clip_id: None,
+            }],
+            bpm: 120.0,
+            beats_per_bar: 4,
+            base_scale: "C".into(),
+            project_scale_notes: vec![],
+            segmentation_mode: super::PitchMidiSegmentationMode::Legacy,
+            export_slides_as_pitch_bend: false,
+            move_export_region_to_start: true,
+        };
+        let result = super::export_pitch_to_midi(&timeline, request);
+        assert_eq!(result["ok"], true, "{result}");
+        let (tempos, _, _, notes, note_offs) = parse_shift_fixture(&dir.join("shifted.mid"));
+        assert_eq!(tempos, vec![(0, 500_000)]);
+        assert_eq!(notes, vec![(1, 0, 60)]);
+        assert_eq!(note_offs, vec![(1, 480, 60)]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

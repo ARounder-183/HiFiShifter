@@ -3292,6 +3292,7 @@ export const enUS = {
     pitch_midi_export_segmentation_auto: "Smart segmentation (recommended)",
     pitch_midi_export_segmentation_legacy: "Classic curve segmentation",
     pitch_midi_export_slides_as_pitch_bend: "Export slides as pitch bend",
+    pitch_midi_export_move_region_to_start: "Move export region to MIDI start",
     pitch_midi_export_output_path: "Output file",
     pitch_midi_export_path_placeholder: "Choose a .mid or .midi file",
     pitch_midi_export_choose_path: "Choose...",

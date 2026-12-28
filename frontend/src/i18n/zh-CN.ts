@@ -3175,6 +3175,7 @@ export const zhCN = {
     pitch_midi_export_segmentation_auto: "智能分段（推荐）",
     pitch_midi_export_segmentation_legacy: "经典曲线分段",
     pitch_midi_export_slides_as_pitch_bend: "将滑音导出为弯音轮",
+    pitch_midi_export_move_region_to_start: "将导出区域移至 MIDI 开头",
     pitch_midi_export_output_path: "输出文件",
     pitch_midi_export_path_placeholder: "选择 .mid 或 .midi 文件",
     pitch_midi_export_choose_path: "选择...",

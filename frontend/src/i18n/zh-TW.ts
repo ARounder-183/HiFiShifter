@@ -3179,6 +3179,7 @@ export const zhTW = {
     pitch_midi_export_segmentation_auto: "智慧分段（建議）",
     pitch_midi_export_segmentation_legacy: "經典曲線分段",
     pitch_midi_export_slides_as_pitch_bend: "將滑音匯出為彎音輪",
+    pitch_midi_export_move_region_to_start: "將匯出區域移至 MIDI 開頭",
     pitch_midi_export_output_path: "輸出檔案",
     pitch_midi_export_path_placeholder: "選擇 .mid 或 .midi 檔案",
     pitch_midi_export_choose_path: "選擇...",

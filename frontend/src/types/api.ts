@@ -802,6 +802,8 @@ export interface PitchMidiExportRequest {
     segmentationMode?: PitchMidiSegmentationMode;
     /** 将连续滑音导出为弯音轮；缺省不启用，且不输出任何弯音轮事件。 */
     exportSlidesAsPitchBend?: boolean;
+    /** 将导出区域移到 MIDI 时间轴 0 点；缺省关闭，保持工程绝对时间位置。 */
+    moveExportRegionToStart?: boolean;
 }
 
 export interface PitchMidiExportWarningPayload {

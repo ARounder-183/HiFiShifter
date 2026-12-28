@@ -126,6 +126,7 @@ describe("pitchMidiExportDraft", () => {
             outputPath: "/tmp/out.mid",
             segmentationMode: "legacy",
             exportSlidesAsPitchBend: false,
+            moveExportRegionToStart: false,
             bpm: 128,
             beatsPerBar: 3,
             baseScale: "D",
@@ -134,6 +135,10 @@ describe("pitchMidiExportDraft", () => {
         expect(
             buildPitchMidiExportRequest(draft!, "/tmp/out.mid", "auto", true)
                 .exportSlidesAsPitchBend,
+        ).toBe(true);
+        expect(
+            buildPitchMidiExportRequest(draft!, "/tmp/out.mid", "auto", false, true)
+                .moveExportRegionToStart,
         ).toBe(true);
     });
 

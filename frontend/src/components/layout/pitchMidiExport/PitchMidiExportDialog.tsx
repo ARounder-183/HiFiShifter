@@ -53,6 +53,7 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
     const settingsTouchedRef = useRef(false);
     const [mode, setMode] = useState<PitchMidiSegmentationMode>("auto");
     const [exportSlidesAsPitchBend, setExportSlidesAsPitchBend] = useState(false);
+    const [moveRegionToStart, setMoveRegionToStart] = useState(false);
     const [outputPath, setOutputPath] = useState("");
     const [submitting, setSubmitting] = useState(false);
     const [progress, setProgress] = useState<PitchMidiExportProgressPayload | null>(null);
@@ -72,6 +73,7 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
                 if (cancelled || settingsTouchedRef.current) return;
                 setMode(settings?.pitchMidiExportSegmentationMode === "legacy" ? "legacy" : "auto");
                 setExportSlidesAsPitchBend(Boolean(settings?.pitchMidiExportSlidesAsPitchBend));
+                setMoveRegionToStart(Boolean(settings?.pitchMidiExportMoveRegionToStart));
                 setOutputPath(settings?.pitchMidiExportOutputPath?.trim() ?? "");
             })
             .catch(() => {
@@ -114,6 +116,7 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
     function persistOption(patch: {
         pitchMidiExportSegmentationMode?: PitchMidiSegmentationMode;
         pitchMidiExportSlidesAsPitchBend?: boolean;
+        pitchMidiExportMoveRegionToStart?: boolean;
         pitchMidiExportOutputPath?: string | null;
     }) {
         settingsTouchedRef.current = true;
@@ -128,6 +131,11 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
     function changeExportSlidesAsPitchBend(next: boolean) {
         setExportSlidesAsPitchBend(next);
         persistOption({ pitchMidiExportSlidesAsPitchBend: next });
+    }
+
+    function changeMoveRegionToStart(next: boolean) {
+        setMoveRegionToStart(next);
+        persistOption({ pitchMidiExportMoveRegionToStart: next });
     }
 
     function persistOutputPath(value: string) {
@@ -169,6 +177,7 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
                     outputPath.trim(),
                     mode,
                     exportSlidesAsPitchBend,
+                    moveRegionToStart,
                 ),
             );
             if (closeAfterResponseRef.current) {
@@ -318,6 +327,13 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
                     label={t("pitch_midi_export_slides_as_pitch_bend")}
                     checked={exportSlidesAsPitchBend}
                     onCheckedChange={changeExportSlidesAsPitchBend}
+                    disabled={submitting}
+                />
+                <AppSwitchRow
+                    control="checkbox"
+                    label={t("pitch_midi_export_move_region_to_start")}
+                    checked={moveRegionToStart}
+                    onCheckedChange={changeMoveRegionToStart}
                     disabled={submitting}
                 />
                 <AppField label={t("pitch_midi_export_output_path")} htmlFor={pathInputId}>

@@ -278,6 +278,8 @@ export interface UiSettings {
     pitchMidiExportSegmentationMode?: PitchMidiSegmentationMode;
     /** 音高线导出 MIDI：是否把滑音导出为弯音轮（默认关闭）。 */
     pitchMidiExportSlidesAsPitchBend?: boolean;
+    /** 音高线导出 MIDI：是否把导出区域移到 MIDI 开头（默认关闭）。 */
+    pitchMidiExportMoveRegionToStart?: boolean;
     /** 音高线导出 MIDI：上次选择的输出路径（预填下次弹窗）。 */
     pitchMidiExportOutputPath?: string | null;
     ortEp?: string;
