@@ -3261,26 +3261,10 @@ export const koKR = {
     midi_split_tracks_failed: "MIDI 트랙 분할에 실패했습니다",
     midi_preview_failed: "MIDI 모니터링 전환에 실패했습니다",
     pitch_midi_export_title: "피치를 MIDI로 내보내기",
-    pitch_midi_export_desc:
-        "오디오가 있는 구간은 GAME으로 음표 경계를 정하고, 나머지 구간은 기존 곡선 분할을 사용합니다.",
-    pitch_midi_export_scope_clips: "클립 {clips}개 · 트랙 {tracks}개",
-    pitch_midi_export_scope_selection: "선택 범위 {ranges}개",
     pitch_midi_export_segmentation: "음표 분할",
     pitch_midi_export_segmentation_auto: "스마트 분할(권장)",
     pitch_midi_export_segmentation_legacy: "기존 곡선 분할",
-    pitch_midi_export_segmentation_auto_hint:
-        "오디오가 있는 구간은 GAME으로 음표 경계를 정하고, 오디오가 없는 구간은 기존 곡선 분할로 돌아갑니다.",
     pitch_midi_export_slides_as_pitch_bend: "슬라이드를 피치 벤드 휠로 내보내기",
-    pitch_midi_export_slides_as_pitch_bend_hint:
-        "연속된 슬라이드를 여러 노트로 나누지 않고 한 노트 안의 피치 벤드로 내보냅니다. 끄면 피치 벤드 데이터를 전혀 내보내지 않습니다.",
-    pitch_midi_export_preview_loading: "오디오 범위를 계산하는 중...",
-    pitch_midi_export_preview_failed: "미리보기를 사용할 수 없습니다: {error}",
-    pitch_midi_export_coverage_summary:
-        "오디오 범위 {covered} s · GAME 창 {windows}개 · 오디오 없음 {uncovered} s(기존 분할)",
-    pitch_midi_export_track_coverage: "{name}: 범위 {covered} s · 창 {windows}개",
-    pitch_midi_export_game_unavailable:
-        "GAME 모델을 찾지 못했습니다. 모두 기존 곡선 분할을 사용합니다.",
-    pitch_midi_export_no_audio: "오디오 범위가 없어 기존 곡선 분할을 사용합니다.",
     pitch_midi_export_output_path: "출력 파일",
     pitch_midi_export_path_placeholder: ".mid 또는 .midi 파일 선택",
     pitch_midi_export_choose_path: "선택...",
@@ -3294,5 +3278,4 @@ export const koKR = {
     pitch_midi_export_failed: "내보내기 실패: {error}",
     pitch_midi_export_warnings: "경고",
     pitch_midi_export_open_folder: "폴더 열기",
-    pitch_midi_export_done: "완료",
 } as const;

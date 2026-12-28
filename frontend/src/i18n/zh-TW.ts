@@ -3175,24 +3175,10 @@ export const zhTW = {
     midi_split_tracks_failed: "依軌道拆分 MIDI 失敗",
     midi_preview_failed: "MIDI 監聽切換失敗",
     pitch_midi_export_title: "匯出音高為 MIDI",
-    pitch_midi_export_desc: "有音訊覆蓋的區段以 GAME 判斷音符邊界；其餘區段使用經典音高曲線分段。",
-    pitch_midi_export_scope_clips: "{clips} 個片段 · {tracks} 條軌道",
-    pitch_midi_export_scope_selection: "選取範圍 {ranges} 段",
     pitch_midi_export_segmentation: "音符分段",
     pitch_midi_export_segmentation_auto: "智慧分段（建議）",
     pitch_midi_export_segmentation_legacy: "經典曲線分段",
-    pitch_midi_export_segmentation_auto_hint:
-        "有音訊的區段由 GAME 判斷音符邊界；沒有音訊的區段自動回退至經典曲線分段。",
     pitch_midi_export_slides_as_pitch_bend: "將滑音匯出為彎音輪",
-    pitch_midi_export_slides_as_pitch_bend_hint:
-        "開啟後，連續滑音會盡量保留在一個音符內並以彎音輪表示，而不是拆成多個音符；關閉時不會寫入任何彎音輪參數。",
-    pitch_midi_export_preview_loading: "正在計算音訊覆蓋...",
-    pitch_midi_export_preview_failed: "無法預覽：{error}",
-    pitch_midi_export_coverage_summary:
-        "音訊覆蓋 {covered} s · {windows} 個 GAME 視窗 · 無音訊 {uncovered} s（回退經典分段）",
-    pitch_midi_export_track_coverage: "{name}：覆蓋 {covered} s · {windows} 個視窗",
-    pitch_midi_export_game_unavailable: "找不到 GAME 模型，將全部使用經典曲線分段。",
-    pitch_midi_export_no_audio: "沒有音訊覆蓋，將使用經典曲線分段。",
     pitch_midi_export_output_path: "輸出檔案",
     pitch_midi_export_path_placeholder: "選擇 .mid 或 .midi 檔案",
     pitch_midi_export_choose_path: "選擇...",
@@ -3206,5 +3192,4 @@ export const zhTW = {
     pitch_midi_export_failed: "匯出失敗：{error}",
     pitch_midi_export_warnings: "警告",
     pitch_midi_export_open_folder: "開啟所在資料夾",
-    pitch_midi_export_done: "完成",
 } as const;

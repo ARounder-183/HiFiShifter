@@ -3295,26 +3295,10 @@ export const jaJP = {
     midi_split_tracks_failed: "MIDI のトラック分割に失敗しました",
     midi_preview_failed: "MIDI モニタリングを切り替えられませんでした",
     pitch_midi_export_title: "ピッチを MIDI として書き出す",
-    pitch_midi_export_desc:
-        "音声がある区間は GAME の音符境界を使い、それ以外は従来のピッチ曲線分割を使います。",
-    pitch_midi_export_scope_clips: "{clips} 個のクリップ · {tracks} 本のトラック",
-    pitch_midi_export_scope_selection: "選択範囲 {ranges} 個",
     pitch_midi_export_segmentation: "音符の分割",
     pitch_midi_export_segmentation_auto: "スマート分割（推奨）",
     pitch_midi_export_segmentation_legacy: "従来の曲線分割",
-    pitch_midi_export_segmentation_auto_hint:
-        "音声のある区間は GAME で音符境界を判定し、音声のない区間は従来の曲線分割に戻ります。",
     pitch_midi_export_slides_as_pitch_bend: "スライドをピッチベンドとして書き出す",
-    pitch_midi_export_slides_as_pitch_bend_hint:
-        "連続するスライドを複数の音符に分割せず、1 つの音符内のピッチベンドとして書き出します。オフのときはピッチベンドを一切書き出しません。",
-    pitch_midi_export_preview_loading: "音声のカバレッジを計算中...",
-    pitch_midi_export_preview_failed: "プレビューできません：{error}",
-    pitch_midi_export_coverage_summary:
-        "音声カバレッジ {covered} s · GAME {windows} ウィンドウ · 音声なし {uncovered} s（従来の分割へ）",
-    pitch_midi_export_track_coverage: "{name}：カバレッジ {covered} s · {windows} ウィンドウ",
-    pitch_midi_export_game_unavailable:
-        "GAME モデルが見つかりません。すべて従来の曲線分割を使います。",
-    pitch_midi_export_no_audio: "音声のカバレッジがないため、従来の曲線分割を使います。",
     pitch_midi_export_output_path: "出力ファイル",
     pitch_midi_export_path_placeholder: ".mid または .midi ファイルを選択",
     pitch_midi_export_choose_path: "選択...",
@@ -3328,5 +3312,4 @@ export const jaJP = {
     pitch_midi_export_failed: "書き出しに失敗しました：{error}",
     pitch_midi_export_warnings: "警告",
     pitch_midi_export_open_folder: "フォルダーを開く",
-    pitch_midi_export_done: "完了",
 } as const;

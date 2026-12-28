@@ -190,9 +190,8 @@ afterEach(async () => {
     document.body.innerHTML = "";
 });
 
-test("dialog previews, requires a path, and sends the selected segmentation mode", async () => {
+test("requires a path and sends the selected segmentation mode", async () => {
     await mount();
-    expect(mocks.previewPitchMidiExport).toHaveBeenCalledWith(draft.tracks);
 
     const exportLabel = en.pitch_midi_export_export;
     expect(buttonWithText(exportLabel)?.disabled).toBe(true);
@@ -227,6 +226,40 @@ test("dialog previews, requires a path, and sends the selected segmentation mode
         }),
     );
     expect(document.body.textContent).toContain("Exported 3 notes · GAME 2 · classic 1");
+});
+
+test("keeps the dialog open after export and exports again with changed options", async () => {
+    await mount();
+    await click(buttonWithText(en.pitch_midi_export_choose_path));
+    mocks.exportPitchToMidi.mockResolvedValue({
+        ok: true,
+        outputPath: "/tmp/out.mid",
+        noteCount: 3,
+        gameNoteCount: 2,
+        legacyNoteCount: 1,
+        gameWindowCount: 1,
+        fallbackRangeCount: 0,
+        warnings: [],
+        elapsedMs: 5,
+    });
+
+    await click(buttonWithText(en.pitch_midi_export_export));
+    await flush();
+
+    // 导出完成后弹窗不关闭：主按钮仍是「导出」，可以直接改选项再导一次。
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(buttonWithText(en.pitch_midi_export_export)).toBeDefined();
+    expect(buttonWithText(en.pitch_midi_export_open_folder)).toBeDefined();
+
+    const checkbox = document.body.querySelector<HTMLButtonElement>('button[role="checkbox"]');
+    await click(checkbox ?? undefined);
+    await click(buttonWithText(en.pitch_midi_export_export));
+    await flush();
+
+    expect(mocks.exportPitchToMidi).toHaveBeenCalledTimes(2);
+    expect(mocks.exportPitchToMidi).toHaveBeenLastCalledWith(
+        expect.objectContaining({ exportSlidesAsPitchBend: true }),
+    );
 });
 
 test("slide export is off by default and is sent when enabled", async () => {

@@ -3288,26 +3288,10 @@ export const enUS = {
     midi_split_tracks_failed: "Could not split MIDI by track",
     midi_preview_failed: "Could not toggle MIDI monitoring",
     pitch_midi_export_title: "Export Pitch as MIDI",
-    pitch_midi_export_desc:
-        "GAME note boundaries are used where audio is available; other ranges use classic pitch-curve segmentation.",
-    pitch_midi_export_scope_clips: "{clips} clips · {tracks} tracks",
-    pitch_midi_export_scope_selection: "{ranges} selection ranges",
     pitch_midi_export_segmentation: "Note segmentation",
     pitch_midi_export_segmentation_auto: "Smart segmentation (recommended)",
     pitch_midi_export_segmentation_legacy: "Classic curve segmentation",
-    pitch_midi_export_segmentation_auto_hint:
-        "Audio-covered ranges use GAME to decide note boundaries. Ranges without audio fall back to the classic pitch curve.",
     pitch_midi_export_slides_as_pitch_bend: "Export slides as pitch bend",
-    pitch_midi_export_slides_as_pitch_bend_hint:
-        "Keep continuous pitch slides inside one note as pitch bend instead of splitting them into separate notes. When off, no pitch bend data is written.",
-    pitch_midi_export_preview_loading: "Calculating audio coverage...",
-    pitch_midi_export_preview_failed: "Preview unavailable: {error}",
-    pitch_midi_export_coverage_summary:
-        "Audio coverage {covered} s · {windows} GAME windows · no audio {uncovered} s (classic fallback)",
-    pitch_midi_export_track_coverage: "{name}: {covered} s covered · {windows} windows",
-    pitch_midi_export_game_unavailable:
-        "GAME model not found; classic curve segmentation will be used everywhere.",
-    pitch_midi_export_no_audio: "No audio coverage; classic curve segmentation will be used.",
     pitch_midi_export_output_path: "Output file",
     pitch_midi_export_path_placeholder: "Choose a .mid or .midi file",
     pitch_midi_export_choose_path: "Choose...",
@@ -3321,5 +3305,4 @@ export const enUS = {
     pitch_midi_export_failed: "Export failed: {error}",
     pitch_midi_export_warnings: "Warnings",
     pitch_midi_export_open_folder: "Open folder",
-    pitch_midi_export_done: "Done",
 } as const;

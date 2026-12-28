@@ -5,7 +5,6 @@ import { coreApi } from "../../../services/api/core";
 import { paramsApi } from "../../../services/api/params";
 import { settingsApi } from "../../../services/api/settings";
 import type {
-    PitchMidiExportPreviewPayload,
     PitchMidiExportProgressPayload,
     PitchMidiExportResultPayload,
     PitchMidiSegmentationMode,
@@ -15,11 +14,7 @@ import { AppDialog } from "../../../ui/Dialog";
 import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
 import { announce, announceError } from "../../../a11y/announcerStore";
 import { ProgressBar } from "../../ProgressBar";
-import {
-    buildPitchMidiExportRequest,
-    formatPitchMidiExportClock,
-    type PitchMidiExportDraft,
-} from "./pitchMidiExportDraft";
+import { buildPitchMidiExportRequest, type PitchMidiExportDraft } from "./pitchMidiExportDraft";
 
 interface PitchMidiExportDialogProps {
     open: boolean;
@@ -46,9 +41,9 @@ function stageKey(stage: string): MessageKey {
 }
 
 /**
- * 三个音高线导出入口共用的预览 + 导出对话框。
+ * 三个音高线导出入口共用的导出对话框。
  *
- * 打开时只调 preview（不跑 GAME/FCPE）；点导出后才进入带进度与取消的后端任务。
+ * 导出成功后弹窗保持打开，改完选项可以直接再次导出（与音频导出弹窗一致）。
  * 关闭时若仍在导出，先发取消并等本次 invoke 回执再关，避免留下后台任务。
  */
 export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiExportDialogProps) {
@@ -58,9 +53,6 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
     const settingsTouchedRef = useRef(false);
     const [mode, setMode] = useState<PitchMidiSegmentationMode>("auto");
     const [exportSlidesAsPitchBend, setExportSlidesAsPitchBend] = useState(false);
-    const [preview, setPreview] = useState<PitchMidiExportPreviewPayload | null>(null);
-    const [previewLoading, setPreviewLoading] = useState(false);
-    const [previewError, setPreviewError] = useState<string | null>(null);
     const [outputPath, setOutputPath] = useState("");
     const [submitting, setSubmitting] = useState(false);
     const [progress, setProgress] = useState<PitchMidiExportProgressPayload | null>(null);
@@ -85,27 +77,12 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
             .catch(() => {
                 // 读不到设置时保持当前值（首次打开即出厂默认），不影响本次导出。
             });
-        setPreview(null);
-        setPreviewError(null);
-        setPreviewLoading(true);
         setSubmitting(false);
         setProgress(null);
         setResult(null);
         setErrorText("");
         setLastOutputPath("");
         closeAfterResponseRef.current = false;
-        void paramsApi
-            .previewPitchMidiExport(draft.tracks)
-            .then((payload) => {
-                if (cancelled) return;
-                setPreview(payload);
-                setPreviewLoading(false);
-            })
-            .catch((error) => {
-                if (cancelled) return;
-                setPreviewError(detailOf(error));
-                setPreviewLoading(false);
-            });
         return () => {
             cancelled = true;
         };
@@ -235,17 +212,6 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
         }
     }
 
-    const scope =
-        draft?.source === "param-selection"
-            ? tVars("pitch_midi_export_scope_selection", { ranges: draft.summary.rangeCount })
-            : tVars("pitch_midi_export_scope_clips", {
-                  clips: draft?.summary.rangeCount ?? 0,
-                  tracks: draft?.summary.trackCount ?? 0,
-              });
-    const rangeText =
-        draft && draft.summary.rangeCount > 0
-            ? `${formatPitchMidiExportClock(draft.summary.startSec)} – ${formatPitchMidiExportClock(draft.summary.endSec)}`
-            : "";
     const canExport = Boolean(outputPath.trim()) && !submitting;
     const stage = progress?.stage || "planning";
     const progressLabel = t(stageKey(stage));
@@ -261,92 +227,38 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
               })}`
             : "";
 
-    const previewBlock =
-        mode === "auto" ? (
-            <div className="flex flex-col gap-1 rounded border border-qt-border bg-qt-window p-2">
-                {previewLoading ? (
-                    <span className="hs-type-body">{t("pitch_midi_export_preview_loading")}</span>
-                ) : previewError ? (
-                    <span className="hs-type-body" style={{ color: "var(--qt-danger-text)" }}>
-                        {tVars("pitch_midi_export_preview_failed", { error: previewError })}
-                    </span>
-                ) : preview ? (
-                    <>
-                        {!preview.gameAvailable ? (
-                            <span className="hs-type-body">
-                                {t("pitch_midi_export_game_unavailable")}
-                            </span>
-                        ) : null}
-                        {preview.audioCoveredSec <= 0 ? (
-                            <span className="hs-type-body">{t("pitch_midi_export_no_audio")}</span>
-                        ) : (
-                            <span className="hs-type-body">
-                                {tVars("pitch_midi_export_coverage_summary", {
-                                    covered: preview.audioCoveredSec.toFixed(1),
-                                    windows: preview.gameWindowCount,
-                                    uncovered: preview.audioUncoveredSec.toFixed(1),
-                                })}
-                            </span>
-                        )}
-                        {preview.tracks.length > 1 ? (
-                            <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-                                {preview.tracks.map((track, index) => (
-                                    <li key={`${track.name}-${index}`} className="hs-type-caption">
-                                        {tVars("pitch_midi_export_track_coverage", {
-                                            name: track.name,
-                                            covered: track.audioCoveredSec.toFixed(1),
-                                            windows: track.gameWindowCount,
-                                        })}
-                                    </li>
-                                ))}
-                            </ul>
-                        ) : null}
-                    </>
-                ) : null}
-            </div>
-        ) : null;
-
-    const actions = result?.ok
-        ? [
-              ...(lastOutputPath
-                  ? [
-                        {
-                            id: "open-folder",
-                            label: t("pitch_midi_export_open_folder"),
-                            autoClose: false,
-                            onClick: () => {
-                                void coreApi
-                                    .revealExportPaths([lastOutputPath])
-                                    .catch(() => undefined);
-                            },
-                        },
-                    ]
-                  : []),
-              {
-                  id: "done",
-                  label: t("pitch_midi_export_done"),
-                  intent: "primary" as const,
-                  onClick: () => onOpenChange(false),
-              },
-          ]
-        : [
-              {
-                  id: "cancel",
-                  label: t("cancel"),
-                  autoClose: false,
-                  onClick: requestClose,
-              },
-              {
-                  id: "export",
-                  label: t("pitch_midi_export_export"),
-                  intent: "primary" as const,
-                  autoClose: false,
-                  disabled: !canExport,
-                  onClick: () => {
-                      void submit();
+    // 导出后弹窗保持打开：用户可以直接改选项再点一次「导出」，不必关掉重开。
+    // 与音频导出弹窗一致 —— 「打开文件夹」在产出路径存在时出现，主按钮始终是「导出」。
+    const actions = [
+        ...(lastOutputPath && !submitting
+            ? [
+                  {
+                      id: "open-folder",
+                      label: t("pitch_midi_export_open_folder"),
+                      autoClose: false,
+                      onClick: () => {
+                          void coreApi.revealExportPaths([lastOutputPath]).catch(() => undefined);
+                      },
                   },
-              },
-          ];
+              ]
+            : []),
+        {
+            id: "cancel",
+            label: t("cancel"),
+            autoClose: false,
+            onClick: requestClose,
+        },
+        {
+            id: "export",
+            label: t("pitch_midi_export_export"),
+            intent: "primary" as const,
+            autoClose: false,
+            disabled: !canExport,
+            onClick: () => {
+                void submit();
+            },
+        },
+    ];
 
     const summary = result?.ok ? (
         <div className="flex flex-col gap-1 rounded border border-qt-border bg-qt-window p-2">
@@ -380,17 +292,10 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
                 else requestClose();
             }}
             title={t("pitch_midi_export_title")}
-            description={t("pitch_midi_export_desc")}
             size="lg"
             actions={actions}
         >
             <AppForm labelWidth="auto">
-                <div className="flex flex-col gap-1">
-                    <span className="hs-type-body">
-                        {scope}
-                        {rangeText ? ` · ${rangeText}` : ""}
-                    </span>
-                </div>
                 <AppField label={t("pitch_midi_export_segmentation")}>
                     <div className="flex w-full flex-col gap-1">
                         <AppSegmentedControl<PitchMidiSegmentationMode>
@@ -406,22 +311,15 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
                             ]}
                             className="w-full"
                         />
-                        {mode === "auto" ? (
-                            <span className="hs-type-caption">
-                                {t("pitch_midi_export_segmentation_auto_hint")}
-                            </span>
-                        ) : null}
                     </div>
                 </AppField>
                 <AppSwitchRow
                     control="checkbox"
                     label={t("pitch_midi_export_slides_as_pitch_bend")}
-                    hint={t("pitch_midi_export_slides_as_pitch_bend_hint")}
                     checked={exportSlidesAsPitchBend}
                     onCheckedChange={changeExportSlidesAsPitchBend}
                     disabled={submitting}
                 />
-                {previewBlock}
                 <AppField label={t("pitch_midi_export_output_path")} htmlFor={pathInputId}>
                     <div className="flex min-w-0 flex-1 gap-2">
                         <AppTextField
