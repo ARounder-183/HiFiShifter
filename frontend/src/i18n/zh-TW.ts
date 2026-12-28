@@ -3183,6 +3183,9 @@ export const zhTW = {
     pitch_midi_export_segmentation_legacy: "經典曲線分段",
     pitch_midi_export_segmentation_auto_hint:
         "有音訊的區段由 GAME 判斷音符邊界；沒有音訊的區段自動回退至經典曲線分段。",
+    pitch_midi_export_slides_as_pitch_bend: "將滑音匯出為彎音輪",
+    pitch_midi_export_slides_as_pitch_bend_hint:
+        "開啟後，連續滑音會盡量保留在一個音符內並以彎音輪表示，而不是拆成多個音符。",
     pitch_midi_export_preview_loading: "正在計算音訊覆蓋...",
     pitch_midi_export_preview_failed: "無法預覽：{error}",
     pitch_midi_export_coverage_summary:

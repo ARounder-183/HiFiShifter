@@ -1790,6 +1790,7 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
                 outputPath?: string;
                 tracks?: Array<Record<string, unknown>>;
                 segmentationMode?: string;
+                exportSlidesAsPitchBend?: boolean;
             };
             const tracks = Array.isArray(request.tracks) ? request.tracks : [];
             const holder = window as unknown as {
@@ -1800,6 +1801,7 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
                 {
                     outputPath: String(request.outputPath ?? ""),
                     segmentationMode: request.segmentationMode === "legacy" ? "legacy" : "auto",
+                    exportSlidesAsPitchBend: request.exportSlidesAsPitchBend === true,
                     trackCount: tracks.length,
                 },
             ];

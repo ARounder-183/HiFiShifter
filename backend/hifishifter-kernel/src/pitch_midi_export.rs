@@ -759,6 +759,7 @@ fn assemble_track_candidates(
     units: &[AudioUnit],
     outcomes: &[GameUnitOutcome],
     mode: PitchMidiSegmentationMode,
+    export_slides_as_pitch_bend: bool,
 ) -> PitchMidiTrackCandidates {
     let fp = read.frame_period_ms.max(1e-6);
     let values = &read.values;
@@ -826,7 +827,12 @@ fn assemble_track_candidates(
         {
             fallback_range_count += 1;
         }
-        let legacy = midi_export::collect_legacy_candidates(run, fp, run_start);
+        let legacy = midi_export::collect_legacy_candidates_with_options(
+            run,
+            fp,
+            run_start,
+            export_slides_as_pitch_bend,
+        );
         legacy_note_count += legacy.len();
         candidates.extend(legacy);
     }
@@ -837,10 +843,12 @@ fn assemble_track_candidates(
             .then(a.end_idx.cmp(&b.end_idx))
     });
     let (_, clamped) = midi_export::pitch_bend_range_semitones(&candidates);
+    // 默认只有 GAME 候选能超过 1 半音跨度；开启滑音弯音后 legacy 候选也可以。
     let bend_range_clamped = clamped
-        && candidates
-            .iter()
-            .any(|candidate| candidate.origin == CandidateOrigin::Game);
+        && (export_slides_as_pitch_bend
+            || candidates
+                .iter()
+                .any(|candidate| candidate.origin == CandidateOrigin::Game));
 
     PitchMidiTrackCandidates {
         has_pitch,
@@ -859,6 +867,7 @@ pub(crate) fn compute_pitch_midi_candidates(
     timeline: &TimelineState,
     entries: &[MidiExportTrackEntry],
     mode: PitchMidiSegmentationMode,
+    export_slides_as_pitch_bend: bool,
 ) -> Result<PitchMidiExportCandidates, String> {
     let mut planned: Vec<Option<PlannedTrack>> = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
@@ -921,8 +930,15 @@ pub(crate) fn compute_pitch_midi_candidates(
             .and_then(|resolution| resolution.outcomes.get(index))
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        let result =
-            assemble_track_candidates(timeline, entry, &plan.read, &plan.units, outcomes, mode);
+        let result = assemble_track_candidates(
+            timeline,
+            entry,
+            &plan.read,
+            &plan.units,
+            outcomes,
+            mode,
+            export_slides_as_pitch_bend,
+        );
         if result.bend_range_clamped {
             push_warning(
                 &mut warnings,
@@ -1261,6 +1277,7 @@ mod tests {
             &units,
             &[GameUnitOutcome::Game(vec![(0.2, 0.7)])],
             PitchMidiSegmentationMode::Auto,
+            false,
         );
         assert_eq!(result.game_note_count, 1);
         assert_eq!(result.legacy_note_count, 0);
@@ -1302,6 +1319,7 @@ mod tests {
             &units,
             &[GameUnitOutcome::Game(vec![(0.01, 0.03)])],
             PitchMidiSegmentationMode::Auto,
+            false,
         );
         assert_eq!(result.game_note_count, 1);
         assert_eq!(result.legacy_note_count, 0);
@@ -1340,6 +1358,7 @@ mod tests {
             &units,
             &[GameUnitOutcome::Game(vec![(0.1, 0.4)])],
             PitchMidiSegmentationMode::Auto,
+            false,
         );
         assert_eq!(result.game_note_count, 1);
         assert_eq!(result.legacy_note_count, 1);
@@ -1388,6 +1407,7 @@ mod tests {
             &units,
             &[GameUnitOutcome::Fallback],
             PitchMidiSegmentationMode::Auto,
+            false,
         );
         assert_eq!(result.game_note_count, 0);
         assert_eq!(result.legacy_note_count, 1);
@@ -1403,10 +1423,54 @@ mod tests {
             &units,
             &[GameUnitOutcome::Game(vec![(0.1, 0.9)])],
             PitchMidiSegmentationMode::Legacy,
+            false,
         );
         assert_eq!(explicit_legacy.game_note_count, 0);
         assert_eq!(explicit_legacy.legacy_note_count, 1);
         assert_eq!(explicit_legacy.fallback_range_count, 0);
+    }
+
+    #[test]
+    fn slide_bend_option_reaches_legacy_candidate_assembly() {
+        let (timeline, root) = root_timeline();
+        let track_entry = entry(&root, "Lead", 0.0, 1.0, None);
+        let mut values = vec![60.0f32; 20];
+        values.extend((1..=200).map(|i| 60.0 + i as f32 * 0.04));
+        values.extend(std::iter::repeat_n(68.0, 20));
+        let read = PitchCurveRead {
+            values,
+            frame_period_ms: 5.0,
+            origin_sec: 0.0,
+            basis: PitchBasis::TrackCurve,
+        };
+        let split = assemble_track_candidates(
+            &timeline,
+            &track_entry,
+            &read,
+            &[],
+            &[],
+            PitchMidiSegmentationMode::Legacy,
+            false,
+        );
+        let merged = assemble_track_candidates(
+            &timeline,
+            &track_entry,
+            &read,
+            &[],
+            &[],
+            PitchMidiSegmentationMode::Legacy,
+            true,
+        );
+        assert!(split.candidates.len() > merged.candidates.len());
+        assert_eq!(merged.candidates.len(), 2);
+        assert!(merged
+            .candidates
+            .iter()
+            .all(|candidate| candidate.origin == CandidateOrigin::Legacy));
+        assert_eq!(
+            midi_export::pitch_bend_range_semitones(&merged.candidates).0,
+            4
+        );
     }
 
     fn resolve_ok_analyzer() -> impl FnMut(
@@ -1711,6 +1775,7 @@ mod tests {
                 base_scale: "C".to_string(),
                 project_scale_notes: vec![],
                 segmentation_mode: mode,
+                export_slides_as_pitch_bend: false,
             };
         let legacy = crate::midi_export::export_pitch_to_midi(
             &timeline,
@@ -1734,6 +1799,51 @@ mod tests {
             std::fs::read(&auto_path).unwrap()
         );
         assert_eq!(serde_json::to_value(&timeline).unwrap(), before);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn export_request_option_turns_a_slide_into_pitch_bend() {
+        let (mut timeline, root) = root_timeline();
+        let mut values = vec![60.0f32; 20];
+        values.extend((1..=200).map(|i| 60.0 + i as f32 * 0.04));
+        values.extend(std::iter::repeat_n(68.0, 20));
+        let params = timeline
+            .params_by_root_track
+            .get_mut(&root)
+            .expect("params");
+        params.pitch_orig = values;
+        params.pitch_edit = vec![0.0; 240];
+
+        let dir = std::env::temp_dir().join(format!("hfs-pitch-midi-slide-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make_request = |path: &Path, export_slides_as_pitch_bend: bool| {
+            crate::midi_export::MidiExportRequest {
+                output_path: path.to_string_lossy().to_string(),
+                tracks: vec![entry(&root, "Lead", 0.0, 1.2, None)],
+                bpm: 120.0,
+                beats_per_bar: 4,
+                base_scale: "C".to_string(),
+                project_scale_notes: vec![],
+                segmentation_mode: PitchMidiSegmentationMode::Legacy,
+                export_slides_as_pitch_bend,
+            }
+        };
+        let plain = crate::midi_export::export_pitch_to_midi(
+            &timeline,
+            make_request(&dir.join("plain.mid"), false),
+        );
+        let slide = crate::midi_export::export_pitch_to_midi(
+            &timeline,
+            make_request(&dir.join("slide.mid"), true),
+        );
+        assert_eq!(plain["ok"], true, "{plain}");
+        assert_eq!(slide["ok"], true, "{slide}");
+        assert!(
+            plain["noteCount"].as_u64().unwrap() > slide["noteCount"].as_u64().unwrap(),
+            "slide option must reduce the note count: plain={plain} slide={slide}"
+        );
+        assert_eq!(slide["legacyNoteCount"], slide["noteCount"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

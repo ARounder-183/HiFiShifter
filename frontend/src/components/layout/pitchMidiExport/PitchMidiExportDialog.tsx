@@ -11,7 +11,7 @@ import type {
 } from "../../../types/api";
 import { AppButton, AppSegmentedControl, AppTextField } from "../../../ui";
 import { AppDialog } from "../../../ui/Dialog";
-import { AppField, AppForm } from "../../../ui/Field";
+import { AppField, AppForm, AppSwitchRow } from "../../../ui/Field";
 import { announce, announceError } from "../../../a11y/announcerStore";
 import { ProgressBar } from "../../ProgressBar";
 import {
@@ -55,6 +55,7 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
     const pathInputId = useId();
     const closeAfterResponseRef = useRef(false);
     const [mode, setMode] = useState<PitchMidiSegmentationMode>("auto");
+    const [exportSlidesAsPitchBend, setExportSlidesAsPitchBend] = useState(false);
     const [preview, setPreview] = useState<PitchMidiExportPreviewPayload | null>(null);
     const [previewLoading, setPreviewLoading] = useState(false);
     const [previewError, setPreviewError] = useState<string | null>(null);
@@ -69,6 +70,7 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
         if (!open || !draft) return;
         let cancelled = false;
         setMode("auto");
+        setExportSlidesAsPitchBend(false);
         setPreview(null);
         setPreviewError(null);
         setPreviewLoading(true);
@@ -146,7 +148,12 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
         closeAfterResponseRef.current = false;
         try {
             const response = await paramsApi.exportPitchToMidi(
-                buildPitchMidiExportRequest(draft, outputPath.trim(), mode),
+                buildPitchMidiExportRequest(
+                    draft,
+                    outputPath.trim(),
+                    mode,
+                    exportSlidesAsPitchBend,
+                ),
             );
             if (closeAfterResponseRef.current) {
                 closeAfterResponseRef.current = false;
@@ -365,6 +372,14 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
                         ) : null}
                     </div>
                 </AppField>
+                <AppSwitchRow
+                    control="checkbox"
+                    label={t("pitch_midi_export_slides_as_pitch_bend")}
+                    hint={t("pitch_midi_export_slides_as_pitch_bend_hint")}
+                    checked={exportSlidesAsPitchBend}
+                    onCheckedChange={setExportSlidesAsPitchBend}
+                    disabled={submitting}
+                />
                 {previewBlock}
                 <AppField label={t("pitch_midi_export_output_path")} htmlFor={pathInputId}>
                     <div className="flex min-w-0 flex-1 gap-2">

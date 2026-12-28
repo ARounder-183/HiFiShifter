@@ -3304,6 +3304,9 @@ export const jaJP = {
     pitch_midi_export_segmentation_legacy: "従来の曲線分割",
     pitch_midi_export_segmentation_auto_hint:
         "音声のある区間は GAME で音符境界を判定し、音声のない区間は従来の曲線分割に戻ります。",
+    pitch_midi_export_slides_as_pitch_bend: "スライドをピッチベンドとして書き出す",
+    pitch_midi_export_slides_as_pitch_bend_hint:
+        "連続するスライドを複数の音符に分割せず、1 つの音符内のピッチベンドとして書き出します。",
     pitch_midi_export_preview_loading: "音声のカバレッジを計算中...",
     pitch_midi_export_preview_failed: "プレビューできません：{error}",
     pitch_midi_export_coverage_summary:

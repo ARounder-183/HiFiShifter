@@ -800,6 +800,8 @@ export interface PitchMidiExportRequest {
     baseScale: string;
     projectScaleNotes: number[];
     segmentationMode?: PitchMidiSegmentationMode;
+    /** 将连续滑音导出为弯音轮；缺省不启用。 */
+    exportSlidesAsPitchBend?: boolean;
 }
 
 export interface PitchMidiExportWarningPayload {

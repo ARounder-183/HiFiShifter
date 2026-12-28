@@ -207,6 +207,35 @@ test("dialog previews, requires a path, and sends the selected segmentation mode
     expect(document.body.textContent).toContain("Exported 3 notes · GAME 2 · classic 1");
 });
 
+test("slide export is off by default and is sent when enabled", async () => {
+    await mount();
+    const checkbox = document.body.querySelector<HTMLButtonElement>('button[role="checkbox"]');
+    expect(checkbox).not.toBeNull();
+    expect(checkbox?.getAttribute("aria-checked")).toBe("false");
+
+    await click(checkbox ?? undefined);
+    expect(checkbox?.getAttribute("aria-checked")).toBe("true");
+
+    await click(buttonWithText(en.pitch_midi_export_choose_path));
+    mocks.exportPitchToMidi.mockResolvedValue({
+        ok: true,
+        outputPath: "/tmp/out.mid",
+        noteCount: 1,
+        gameNoteCount: 0,
+        legacyNoteCount: 1,
+        gameWindowCount: 0,
+        fallbackRangeCount: 1,
+        warnings: [],
+        elapsedMs: 1,
+    });
+    await click(buttonWithText(en.pitch_midi_export_export));
+    await flush();
+
+    expect(mocks.exportPitchToMidi).toHaveBeenCalledWith(
+        expect.objectContaining({ exportSlidesAsPitchBend: true }),
+    );
+});
+
 test("closing during export cancels and waits for the response before closing", async () => {
     await mount();
     await click(buttonWithText(en.pitch_midi_export_choose_path));

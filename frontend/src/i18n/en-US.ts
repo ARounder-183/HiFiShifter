@@ -3297,6 +3297,9 @@ export const enUS = {
     pitch_midi_export_segmentation_legacy: "Classic curve segmentation",
     pitch_midi_export_segmentation_auto_hint:
         "Audio-covered ranges use GAME to decide note boundaries. Ranges without audio fall back to the classic pitch curve.",
+    pitch_midi_export_slides_as_pitch_bend: "Export slides as pitch bend",
+    pitch_midi_export_slides_as_pitch_bend_hint:
+        "Keep continuous pitch slides inside one note as pitch bend instead of splitting them into separate notes.",
     pitch_midi_export_preview_loading: "Calculating audio coverage...",
     pitch_midi_export_preview_failed: "Preview unavailable: {error}",
     pitch_midi_export_coverage_summary:

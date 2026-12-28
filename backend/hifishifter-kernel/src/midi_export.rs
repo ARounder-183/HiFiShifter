@@ -375,6 +375,9 @@ pub struct MidiExportRequest {
     pub project_scale_notes: Vec<u8>,
     #[serde(default, alias = "segmentationMode")]
     pub segmentation_mode: PitchMidiSegmentationMode,
+    /// 是否把连续滑音保留在一个音符里、用弯音轮表示（默认关闭，保持经典分段）。
+    #[serde(default, alias = "exportSlidesAsPitchBend")]
+    pub export_slides_as_pitch_bend: bool,
 }
 
 // ── 内部结构 ──────────────────────────────────────────────────────────────────
@@ -467,6 +470,10 @@ fn cents_to_bend_raw(cents_diff: f32, range_cents: f32) -> u16 {
 ///
 /// 这是"滑音合并"的粒度，**不是**弯音轮量程（后者见 `PITCH_BEND_RANGE_CENTS`，
 /// 是 ±200 分 = ±2 半音）。两者曾被注释混为一谈，读的时候容易误解。
+///
+/// 请求开启 `export_slides_as_pitch_bend` 时这条限制不生效：连续滑音留在
+/// 同一个候选内，用弯音轮跟随整条曲线（量程由 `pitch_bend_range_semitones`
+/// 按候选的实际跨度计算）。
 const MAX_NOTE_SPAN_SEMITONES: f32 = 1.0;
 /// 最小音符时长（毫秒），短于此值的音符会被丢弃。
 ///
@@ -547,10 +554,25 @@ pub(crate) fn candidate_for_range(
 ///
 /// `start_index` 是传入切片在整条导出曲线中的起始下标；候选下标会加回它。
 /// 传入的切片本身就是硬边界：平滑与扫描都只在这段切片里进行。
+#[cfg(test)]
 pub(crate) fn collect_legacy_candidates(
     pitch_values: &[f32],
     frame_period_ms: f64,
     start_index: usize,
+) -> Vec<NoteCandidate> {
+    collect_legacy_candidates_with_options(pitch_values, frame_period_ms, start_index, false)
+}
+
+/// 同上，但可选择把连续滑音保留在一个候选内（`export_slides_as_pitch_bend`）。
+///
+/// 开启后不再按 [`MAX_NOTE_SPAN_SEMITONES`] 切断候选：跨多个半音的连续滑音成为
+/// 同一个音符，音高变化交给 `pitch_bend_range_semitones` / `emit_note_events`
+/// 的弯音轮表达。稳定半音处的切分保持不变，因此滑音终点仍会开始下一个音符。
+pub(crate) fn collect_legacy_candidates_with_options(
+    pitch_values: &[f32],
+    frame_period_ms: f64,
+    start_index: usize,
+    export_slides_as_pitch_bend: bool,
 ) -> Vec<NoteCandidate> {
     if pitch_values.is_empty() {
         return Vec::new();
@@ -584,11 +606,11 @@ pub(crate) fn collect_legacy_candidates(
                 break;
             }
 
-            // 检查音高跨度
+            // 检查音高跨度。开启「滑音导出为弯音轮」后不在这里切断：
+            // 连续滑音留在同一个候选里，由弯音轮跟随整条曲线。
             let new_min = cand_min.min(cur);
             let new_max = cand_max.max(cur);
-            if new_max - new_min > MAX_NOTE_SPAN_SEMITONES {
-                // 跨度超过弯音轮范围 → 结束候选
+            if !export_slides_as_pitch_bend && new_max - new_min > MAX_NOTE_SPAN_SEMITONES {
                 break;
             }
 
@@ -1399,6 +1421,7 @@ pub fn export_pitch_to_midi(
         &timeline,
         &request.tracks,
         request.segmentation_mode,
+        request.export_slides_as_pitch_bend,
     ) {
         Ok(computed) => computed,
         Err(error) => {
@@ -1781,6 +1804,29 @@ mod tests {
     }
 
     #[test]
+    fn slide_bend_option_keeps_a_wide_glide_in_one_candidate() {
+        use super::{collect_legacy_candidates, collect_legacy_candidates_with_options};
+        let mut values = vec![60.0f32; 20];
+        values.extend((1..=200).map(|i| 60.0 + i as f32 * 0.04));
+        values.extend(std::iter::repeat_n(68.0, 20));
+
+        let split = collect_legacy_candidates(&values, 5.0, 0);
+        assert!(
+            split.len() > 2,
+            "default segmentation splits the glide into {} candidates",
+            split.len()
+        );
+
+        let merged = collect_legacy_candidates_with_options(&values, 5.0, 0, true);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].start_idx, 0);
+        assert_eq!(merged[0].end_idx, merged[1].start_idx);
+        assert!(merged[1].start_idx >= 200);
+        assert!(merged[0].max_pitch - merged[0].min_pitch > 7.0);
+        assert_eq!(super::pitch_bend_range_semitones(&merged), (4, false));
+    }
+
+    #[test]
     fn characterization_golden_fixtures() {
         let pattern = [60.0f32, 60.1, 60.2, 60.1, 60.0, 59.9, 59.8, 59.9];
         let mut two_notes = vec![60.0f32; 30];
@@ -1846,6 +1892,7 @@ mod tests {
             request.segmentation_mode,
             super::PitchMidiSegmentationMode::Auto
         );
+        assert!(!request.export_slides_as_pitch_bend);
         let explicit: super::MidiExportRequest = serde_json::from_value(serde_json::json!({
             "outputPath": "out.mid",
             "tracks": [],
@@ -1853,12 +1900,14 @@ mod tests {
             "beatsPerBar": 4,
             "baseScale": "C",
             "projectScaleNotes": [],
-            "segmentationMode": "legacy"
+            "segmentationMode": "legacy",
+            "exportSlidesAsPitchBend": true
         }))
         .unwrap();
         assert_eq!(
             explicit.segmentation_mode,
             super::PitchMidiSegmentationMode::Legacy
         );
+        assert!(explicit.export_slides_as_pitch_bend);
     }
 }

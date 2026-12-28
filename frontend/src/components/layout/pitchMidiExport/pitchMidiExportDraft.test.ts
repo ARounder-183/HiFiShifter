@@ -125,11 +125,16 @@ describe("pitchMidiExportDraft", () => {
         expect(request).toMatchObject({
             outputPath: "/tmp/out.mid",
             segmentationMode: "legacy",
+            exportSlidesAsPitchBend: false,
             bpm: 128,
             beatsPerBar: 3,
             baseScale: "D",
         });
         expect(request.tracks).toEqual(draft!.tracks);
+        expect(
+            buildPitchMidiExportRequest(draft!, "/tmp/out.mid", "auto", true)
+                .exportSlidesAsPitchBend,
+        ).toBe(true);
     });
 
     test("summary clock is stable and clamped", () => {
