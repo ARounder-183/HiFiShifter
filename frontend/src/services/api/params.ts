@@ -1,5 +1,9 @@
 import type {
     ParamFramesPayload,
+    PitchMidiExportPreviewPayload,
+    PitchMidiExportRequest,
+    PitchMidiExportResultPayload,
+    PitchMidiExportTrack,
     ProcessorParamDescriptor,
     StaticParamValuePayload,
     TimelineResult,
@@ -738,19 +742,10 @@ export const paramsApi = {
             trackIndices,
         ),
 
-    exportPitchToMidi: (request: {
-        outputPath: string;
-        tracks: Array<{
-            trackId: string;
-            rootTrackId: string;
-            name: string;
-            startSec: number;
-            endSec: number;
-            clipId?: string;
-        }>;
-        bpm: number;
-        beatsPerBar: number;
-        baseScale: string;
-        projectScaleNotes: number[];
-    }) => invoke<{ ok: boolean; error?: string }>("export_pitch_to_midi", request),
+    exportPitchToMidi: (request: PitchMidiExportRequest) =>
+        invoke<PitchMidiExportResultPayload>("export_pitch_to_midi", request),
+
+    /** 只读预览：返回音频覆盖 / GAME 窗口预计，不跑 FCPE 或 GAME。 */
+    previewPitchMidiExport: (tracks: PitchMidiExportTrack[]) =>
+        invoke<PitchMidiExportPreviewPayload>("preview_pitch_midi_export", { tracks }),
 };

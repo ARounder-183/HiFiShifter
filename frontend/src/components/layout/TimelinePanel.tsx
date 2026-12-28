@@ -86,6 +86,8 @@ import { AppTooltipBubble } from "../AppTooltip";
 import { formatPitchDragCents } from "./timeline/clipPitchDrag";
 import { QuickClipExportDialog } from "./QuickClipExportDialog";
 import { SilenceDetectionDialog } from "./timeline/SilenceDetectionDialog";
+import { PitchMidiExportDialog } from "./pitchMidiExport/PitchMidiExportDialog";
+import type { PitchMidiExportDraft } from "./pitchMidiExport/pitchMidiExportDraft";
 import { MidiTrackSelectDialog } from "./MidiTrackSelectDialog";
 import { openMidiEditor } from "../../features/midiEditor/openMidiEditor";
 import { store } from "../../app/store";
@@ -159,6 +161,8 @@ export const TimelinePanel: React.FC = () => {
         clipIds: string[];
     }>({ open: false, clipIds: [] });
     const [silenceDialogIds, setSilenceDialogIds] = React.useState<string[] | null>(null);
+    const [pitchMidiExportDraft, setPitchMidiExportDraft] =
+        React.useState<PitchMidiExportDraft | null>(null);
 
     const [replaceMidiDialog, setReplaceMidiDialog] = React.useState<{
         open: boolean;
@@ -656,6 +660,7 @@ export const TimelinePanel: React.FC = () => {
         splitMidiDialog,
         setSplitMidiDialog,
         t,
+        setPitchMidiExportDraft,
     });
     const pitchReference = useTimelinePitchReference({ dispatch, sessionRef, t, tVars });
     const { tauriDraggedPathRef, tauriLastDropPathRef, tauriDropHandledAtRef } =
@@ -2042,6 +2047,13 @@ export const TimelinePanel: React.FC = () => {
                                 open ? prev : { open: false, clipIds: [] },
                             )
                         }
+                    />
+                    <PitchMidiExportDialog
+                        open={pitchMidiExportDraft !== null}
+                        draft={pitchMidiExportDraft}
+                        onOpenChange={(open) => {
+                            if (!open) setPitchMidiExportDraft(null);
+                        }}
                     />
 
                     <MidiTrackSelectDialog

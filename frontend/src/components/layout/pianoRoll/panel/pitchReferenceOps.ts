@@ -18,16 +18,17 @@ import {
     addTrackRemote,
 } from "../../../../features/session/sessionSlice";
 import { paramsApi } from "../../../../services/api/params";
-import { coreApi } from "../../../../services/api/core";
 import type { ParamFramesPayload } from "../../../../types/api";
-import { SCALE_NOTES } from "../../../../utils/musicalScales";
-import { frameRangeEnd, selectionToFrameRanges } from "../paramSelection";
+import { selectionToFrameRanges } from "../paramSelection";
 import { isDynParam } from "../paramRanges";
-import { framesToTime } from "../utils";
 import { extractVibratoPreset } from "../../../../features/vibrato/vibratoExtract";
 import type { VibratoPreset } from "../../../../features/vibrato/vibratoTypes";
 import { upsertVibratoPreset } from "../../../../features/session/sessionSlice";
 import { VIBRATO_APPLY_PREVIEW_FRAMES } from "./panelHelpers";
+import {
+    buildPitchMidiExportDraftFromSelection,
+    type PitchMidiExportDraft,
+} from "../../pitchMidiExport/pitchMidiExportDraft";
 
 import type { ModelDeps } from "./modelDeps";
 
@@ -259,48 +260,26 @@ export async function handleExportMidiFromEditor(
         ModelDeps,
         "paramView" | "rootTrackId" | "s" | "selectAllParamRange" | "selectionRef"
     >,
-): Promise<void> {
+): Promise<PitchMidiExportDraft | null> {
     const { paramView, rootTrackId, s, selectAllParamRange, selectionRef } = deps;
 
-    if (!rootTrackId) return;
+    if (!rootTrackId) return null;
     // 无选区时先隐式全选（作用域 = 整条参数曲线），与菜单里其它以选区为
     // 作用域的操作一致。
     if (!selectionRef.current || selectionRef.current.length === 0) {
         selectAllParamRange();
     }
     const sel = selectionRef.current;
-    if (!sel || sel.length === 0) return;
+    if (!sel || sel.length === 0) return null;
 
-    const saveResult = await coreApi.pickMidiOutputPath();
-    if (!saveResult.ok || saveResult.canceled || !saveResult.path) return;
-
-    const selectedTrack = s.tracks.find((t) => t.id === s.selectedTrackId);
-    const trackName = selectedTrack?.name ?? "Track";
-    const scaleNotes =
-        SCALE_NOTES[(s.project?.baseScale as keyof typeof SCALE_NOTES) ?? "C"] ?? SCALE_NOTES.C;
-
-    await paramsApi.exportPitchToMidi({
-        outputPath: saveResult.path,
-        tracks: sel.map((range) => {
-            // 半开帧区间 → 秒（右端是最后一帧的右缘）。
-            const fp = paramView?.framePeriodMs ?? 5;
-            const startSec = framesToTime(range.startFrame, fp);
-            const endSec = Math.max(startSec + 0.01, framesToTime(frameRangeEnd(range), fp));
-            return {
-                trackId: s.selectedTrackId ?? rootTrackId,
-                rootTrackId,
-                name: trackName,
-                startSec,
-                endSec,
-            };
-        }),
-        bpm: s.bpm,
-        beatsPerBar: s.project?.beatsPerBar ?? 4,
-        baseScale: s.project?.baseScale ?? "C",
-        projectScaleNotes: scaleNotes,
-    });
+    return buildPitchMidiExportDraftFromSelection(
+        s,
+        sel,
+        paramView?.framePeriodMs ?? 5,
+        rootTrackId,
+        s.selectedTrackId ?? null,
+    );
 }
-
 export async function loadVibratoApplyOriginal(
     deps: Pick<ModelDeps, "editParam" | "paramView" | "rootTrackId" | "selectionRef">,
 ): Promise<{ values: number[]; framePeriodMs: number } | null> {

@@ -198,6 +198,8 @@ const COMMAND_TIMEOUT_MS: Readonly<Record<string, number>> = {
     run_vocoder_benchmark: 15 * 60_000,
     // GAME is a progress-reporting slow-lane job; leave ordinary reads at 30 s.
     analyze_clip_syllables: 15 * 60_000,
+    // GAME 音高线导出也是进度可见的慢车道任务。
+    export_pitch_to_midi: 15 * 60_000,
     // 导出诊断包要读模型摘要 + 打包日志，大工程上远超 30 s。
     export_diagnostics: 5 * 60_000,
     // 导出族（插件里经 canExportAudio 放行）走的是与播放同一条渲染数学，

@@ -772,6 +772,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
             };
 
         case "export_pitch_to_midi":
+        case "preview_pitch_midi_export":
             return { request: args[0] };
 
         case "get_waveform_mipmap_binary":
@@ -1378,6 +1379,8 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     "get_onnx_status",
     "get_pitch_analysis_progress",
     "get_syllable_analysis_progress",
+    "get_pitch_midi_export_progress",
+    "cancel_pitch_midi_export",
     "get_playback_state",
     "get_recording_apps",
     "get_recording_devices",

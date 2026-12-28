@@ -15,7 +15,10 @@ import { clipHasMidiTake, resolveActiveMidiTake } from "../../../../utils/takeCo
 import { resolveMidiClipSourcePath } from "../../../../features/midiEditor/pitchSourceTarget";
 import { notifyPanel } from "../../../../utils/appNoticeBus";
 import type { MessageKey } from "../../../../i18n/messages";
-import { SCALE_NOTES } from "../../../../utils/musicalScales";
+import {
+    buildPitchMidiExportDraftFromClips,
+    type PitchMidiExportDraft,
+} from "../../pitchMidiExport/pitchMidiExportDraft";
 import type { TimelineSessionSlice } from "./useTimelineState";
 import type { AppDispatch } from "../../../../app/store";
 import React from "react";
@@ -31,6 +34,7 @@ type Deps = {
     splitMidiDialog: ReplaceMidiDialog;
     setSplitMidiDialog: React.Dispatch<React.SetStateAction<ReplaceMidiDialog>>;
     t: (key: MessageKey) => string;
+    setPitchMidiExportDraft: React.Dispatch<React.SetStateAction<PitchMidiExportDraft | null>>;
 };
 
 export function useTimelineMidiActions({
@@ -42,6 +46,7 @@ export function useTimelineMidiActions({
     splitMidiDialog,
     setSplitMidiDialog,
     t,
+    setPitchMidiExportDraft,
 }: Deps) {
     // ── Replace MIDI ──
     const handleReplaceMidiImport = React.useCallback(
@@ -200,26 +205,13 @@ export function useTimelineMidiActions({
 
     const handleExportMidi = React.useCallback(
         async (clipIds: string[]) => {
-            const saveResult = await coreApi.pickMidiOutputPath();
-            if (!saveResult.ok || saveResult.canceled || !saveResult.path) return;
-
             const s = sessionRef.current;
             const single = clipIds.length === 1 ? s.clips.find((c) => c.id === clipIds[0]) : null;
             // 【插件里也要能导出】MIDI Take 的导出是纯数据变换（读音符 → 写 .mid），
-            // 不碰宿主任何写接口；此前按 `!isPluginMode()` 整段跳过，于是插件里点
-            // 「导出 MIDI」会落到"音高曲线导出"那条路，而 MIDI Take 没有可压平的
-            // 曲线 —— 结果是一个空文件或一条错误。
-            /*
-             * 【判据是"这条 Clip 里有没有 MIDI Take"】混合 Take 的 Clip 在 active 是
-             * 音频时，旧判据会落到"按音高曲线导出"那条路 —— 用户点的是「导出 MIDI」，
-             * 拿到的却是一段曲线（或者空文件）。
-             *
-             * 【为什么要先切 active】内核的 `export_midi_take` 读的是 Clip 上的
-             * MIDI Take（= active 的那一条），没有"按 takeId 导出"的入口。因此这里
-             * 先把要导出的 MIDI Take 切成 active —— 与用户手动切一次完全同一条路径，
-             * 同样是一条可撤销的编辑。
-             */
+            // 不碰宿主任何写接口，因此保留直接导出，不进入音高线导出弹窗。
             if (single && clipHasMidiTake(single)) {
+                const saveResult = await coreApi.pickMidiOutputPath();
+                if (!saveResult.ok || saveResult.canceled || !saveResult.path) return;
                 const midiTake = resolveActiveMidiTake(single);
                 if (midiTake && single.activeTakeId !== midiTake.id) {
                     await dispatch(
@@ -229,60 +221,12 @@ export function useTimelineMidiActions({
                 await paramsApi.exportMidiTake(single.id, saveResult.path);
                 return;
             }
-            const clipsMap = new Map(s.clips.map((c) => [c.id, c]));
-            const trackMap = new Map(s.tracks.map((t) => [t.id, t]));
 
-            const entries: Array<{
-                trackId: string;
-                rootTrackId: string;
-                name: string;
-                startSec: number;
-                endSec: number;
-                clipId?: string;
-            }> = [];
-            const seenComposeRoots = new Set<string>();
-
-            for (const id of clipIds) {
-                const clip = clipsMap.get(id);
-                if (!clip) continue;
-                const rootId = resolveRootTrackId(s.tracks, clip.trackId);
-                if (!rootId) continue;
-                const rootTrack = trackMap.get(rootId);
-                const isComposeEnabled = rootTrack?.composeEnabled ?? false;
-
-                if (isComposeEnabled) {
-                    // Compose 轨道：按 rootTrackId 去重（共享 track 级音高数据）
-                    if (seenComposeRoots.has(rootId)) continue;
-                    seenComposeRoots.add(rootId);
-                }
-
-                const track = trackMap.get(clip.trackId);
-                entries.push({
-                    trackId: clip.trackId,
-                    rootTrackId: rootId,
-                    name: track?.name ?? clip.name,
-                    startSec: clip.startSec,
-                    endSec: clip.startSec + clip.lengthSec,
-                    ...(isComposeEnabled ? {} : { clipId: clip.id }),
-                });
-            }
-
-            if (entries.length === 0) return;
-
-            const scaleNotes =
-                SCALE_NOTES[(s.project?.baseScale as keyof typeof SCALE_NOTES) ?? "C"] ??
-                SCALE_NOTES.C;
-
-            await paramsApi.exportPitchToMidi({
-                outputPath: saveResult.path,
-                tracks: entries,
-                bpm: s.bpm,
-                beatsPerBar: s.project?.beatsPerBar ?? 4,
-                baseScale: s.project?.baseScale ?? "C",
-                projectScaleNotes: scaleNotes,
-            });
+            const draft = buildPitchMidiExportDraftFromClips(s, clipIds);
+            if (!draft) return;
+            setPitchMidiExportDraft(draft);
         },
-        [dispatch, sessionRef],
+        [dispatch, sessionRef, setPitchMidiExportDraft],
     );
 
     return {

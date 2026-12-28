@@ -780,6 +780,76 @@ export interface SyllableAnalysisProgressPayload {
     totalClips?: number;
 }
 
+/** 音高线导出的分段策略；旧请求缺省时后端按 auto 处理。 */
+export type PitchMidiSegmentationMode = "auto" | "legacy";
+
+export interface PitchMidiExportTrack {
+    trackId: string;
+    rootTrackId: string;
+    name: string;
+    startSec: number;
+    endSec: number;
+    clipId?: string;
+}
+
+export interface PitchMidiExportRequest {
+    outputPath: string;
+    tracks: PitchMidiExportTrack[];
+    bpm: number;
+    beatsPerBar: number;
+    baseScale: string;
+    projectScaleNotes: number[];
+    segmentationMode?: PitchMidiSegmentationMode;
+}
+
+export interface PitchMidiExportWarningPayload {
+    code: string;
+    message: string;
+}
+
+export interface PitchMidiExportProgressPayload {
+    active: boolean;
+    stage: string;
+    completedWindows: number;
+    totalWindows: number;
+    message?: string | null;
+}
+
+export interface PitchMidiExportPreviewTrackPayload {
+    name: string;
+    startSec: number;
+    endSec: number;
+    audioCoveredSec: number;
+    audioUncoveredSec: number;
+    gameWindowCount: number;
+}
+
+export interface PitchMidiExportPreviewPayload {
+    ok: boolean;
+    gameAvailable: boolean;
+    gameUnavailableReason?: string | null;
+    totalSec: number;
+    audioCoveredSec: number;
+    audioUncoveredSec: number;
+    gameWindowCount: number;
+    gameUnitCount: number;
+    legacyUnitCount: number;
+    tracks: PitchMidiExportPreviewTrackPayload[];
+}
+
+export interface PitchMidiExportResultPayload {
+    ok: boolean;
+    error?: string;
+    outputPath?: string;
+    noteCount?: number;
+    gameNoteCount?: number;
+    legacyNoteCount?: number;
+    gameWindowCount?: number;
+    fallbackRangeCount?: number;
+    warnings?: PitchMidiExportWarningPayload[];
+    elapsedMs?: number;
+}
+
 export interface OnnxStatusResult {
     compiled: boolean;
     available: boolean;

@@ -59,6 +59,7 @@ import {
 import type { ParamBlockSelectionAnchor } from "../paramBlockSelectionGesture";
 import type { ParamBlockCommandContext } from "../paramBlockCommandMenu";
 import { isBlockSelectionActive, isRangeToolActive } from "../../../../features/session/toolMode";
+import type { PitchMidiExportDraft } from "../../pitchMidiExport/pitchMidiExportDraft";
 import { usePianoRollData } from "../usePianoRollData";
 import { useParamBlockDragHandoff } from "../useParamBlockDragHandoff";
 import { HISTORY_JUMP_EVENT } from "../../../../features/session/historyJump";
@@ -2859,6 +2860,10 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         emitWindowEvent("main", "hifi:openEditDialog", { dialog });
     }, []);
 
+    const [pitchMidiExportDraft, setPitchMidiExportDraft] = useState<PitchMidiExportDraft | null>(
+        null,
+    );
+
     // 以选区为作用域的动作（提取/套用颤音、另存为音高参考、导出 MIDI）整块在
     // `usePianoRollSelectionActions` 里（见该文件头）。调用点留在原位：这几个回调的
     // 引用身份决定 `vibratoApplyTarget` 是否稳定。
@@ -2873,6 +2878,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
             s,
             selectAllParamRange,
             selectionRef,
+            setPitchMidiExportDraft,
             t,
         });
 
@@ -4900,9 +4906,11 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         multiTrackMerge,
         noteBpmMode,
         openEditDialog,
+        pitchMidiExportDraft,
         paramEditorMidiDragOver,
         setCtxMenu,
         setMidiDialogOpen,
+        setPitchMidiExportDraft,
         setVibratoDialogOpen,
         specifiedBpm,
         // —— 内部依赖（不经视图，供 `editOperations.ts` 的命令分发取用）——

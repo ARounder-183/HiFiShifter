@@ -33,6 +33,7 @@ type PianoRollSelectionActionsInputs = Pick<
     | "s"
     | "selectAllParamRange"
     | "selectionRef"
+    | "setPitchMidiExportDraft"
     | "t"
 >;
 
@@ -53,6 +54,7 @@ export function usePianoRollSelectionActions({
     s,
     selectAllParamRange,
     selectionRef,
+    setPitchMidiExportDraft,
     t,
 }: PianoRollSelectionActionsInputs) {
     /**
@@ -152,17 +154,16 @@ export function usePianoRollSelectionActions({
      * 「导出 MIDI」：每个选区段作为一条独立的导出条目
      * （后端按 track 条目逐条导出，断层因此不会被填上音符）。
      */
-    const handleExportMidiFromEditor = useCallback(
-        () =>
-            handleExportMidiFromEditorImpl({
-                paramView,
-                rootTrackId,
-                s,
-                selectAllParamRange,
-                selectionRef,
-            }),
-        [rootTrackId, selectionRef, paramView, s, selectAllParamRange],
-    );
+    const handleExportMidiFromEditor = useCallback(async () => {
+        const draft = await handleExportMidiFromEditorImpl({
+            paramView,
+            rootTrackId,
+            s,
+            selectAllParamRange,
+            selectionRef,
+        });
+        if (draft) setPitchMidiExportDraft(draft);
+    }, [rootTrackId, selectionRef, paramView, s, selectAllParamRange, setPitchMidiExportDraft]);
     return {
         vibratoApplyTarget,
         handleSaveAsPitchRef,

@@ -206,6 +206,7 @@ describe("command timeouts", () => {
 
     it("allows a single progress-reporting GAME job to finish without timing out the batch", () => {
         expect(commandTimeoutMs("analyze_clip_syllables")).toBe(15 * 60_000);
+        expect(commandTimeoutMs("export_pitch_to_midi")).toBe(15 * 60_000);
         expect(commandTimeoutMs("get_syllable_analysis_progress")).toBe(DEFAULT_COMMAND_TIMEOUT_MS);
     });
 

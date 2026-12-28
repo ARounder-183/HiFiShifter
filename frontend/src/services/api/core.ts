@@ -5,6 +5,7 @@ import type {
     ModelConfigResult,
     OnnxDiagnosticResult,
     OnnxStatusResult,
+    PitchMidiExportProgressPayload,
     PitchProgressPayload,
     SyllableAnalysisProgressPayload,
     PlaybackStateResult,
@@ -392,6 +393,10 @@ export const coreApi = {
 
     getSyllableAnalysisProgress: () =>
         invoke<SyllableAnalysisProgressPayload | null>("get_syllable_analysis_progress"),
+
+    getPitchMidiExportProgress: () =>
+        invoke<PitchMidiExportProgressPayload>("get_pitch_midi_export_progress"),
+    cancelPitchMidiExport: () => invoke<{ ok: boolean }>("cancel_pitch_midi_export"),
 
     // ONNX status and diagnostics
     getOnnxStatus: () => invoke<OnnxStatusResult>("get_onnx_status"),
