@@ -3181,7 +3181,7 @@ export const zhCN = {
         "有音频的区段由 GAME 判断音符边界；没有音频的区段自动回退到经典曲线分段。",
     pitch_midi_export_slides_as_pitch_bend: "将滑音导出为弯音轮",
     pitch_midi_export_slides_as_pitch_bend_hint:
-        "开启后，连续滑音会尽量保留在一个音符内并用弯音轮表示，而不是拆成多个音符。",
+        "开启后，连续滑音会尽量保留在一个音符内并用弯音轮表示，而不是拆成多个音符；关闭时不会写入任何弯音轮参数。",
     pitch_midi_export_preview_loading: "正在计算音频覆盖...",
     pitch_midi_export_preview_failed: "预览不可用：{error}",
     pitch_midi_export_coverage_summary:

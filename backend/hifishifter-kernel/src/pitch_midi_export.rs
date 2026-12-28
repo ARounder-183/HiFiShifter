@@ -799,17 +799,14 @@ fn assemble_track_candidates(
     let index_ranges =
         index_ranges_from_intervals(&game_intervals, read.origin_sec, fp, value_count);
     let mut candidates: Vec<NoteCandidate> = Vec::new();
-    let mut game_note_count = 0usize;
     for (start_index, end_index) in index_ranges {
         if let Some(candidate) =
             midi_export::candidate_for_range(values, start_index, end_index, CandidateOrigin::Game)
         {
-            game_note_count += 1;
             candidates.push(candidate);
         }
     }
 
-    let mut legacy_note_count = 0usize;
     let mut fallback_range_count = 0usize;
     let mut cursor = 0usize;
     while cursor < value_count {
@@ -833,7 +830,6 @@ fn assemble_track_candidates(
             run_start,
             export_slides_as_pitch_bend,
         );
-        legacy_note_count += legacy.len();
         candidates.extend(legacy);
     }
 
@@ -842,13 +838,17 @@ fn assemble_track_candidates(
             .cmp(&b.start_idx)
             .then(a.end_idx.cmp(&b.end_idx))
     });
+    let game_note_count = candidates
+        .iter()
+        .filter(|candidate| candidate.origin == CandidateOrigin::Game)
+        .count();
+    let legacy_note_count = candidates
+        .iter()
+        .filter(|candidate| candidate.origin == CandidateOrigin::Legacy)
+        .count();
     let (_, clamped) = midi_export::pitch_bend_range_semitones(&candidates);
-    // 默认只有 GAME 候选能超过 1 半音跨度；开启滑音弯音后 legacy 候选也可以。
-    let bend_range_clamped = clamped
-        && (export_slides_as_pitch_bend
-            || candidates
-                .iter()
-                .any(|candidate| candidate.origin == CandidateOrigin::Game));
+    // 未开启「将滑音导出为弯音轮」时完全不输出弯音轮，也就不需要量程提示。
+    let bend_range_clamped = export_slides_as_pitch_bend && clamped;
 
     PitchMidiTrackCandidates {
         has_pitch,
@@ -1839,6 +1839,35 @@ mod tests {
         );
         assert_eq!(plain["ok"], true, "{plain}");
         assert_eq!(slide["ok"], true, "{slide}");
+        let count_pitch_bend_events = |path: &Path| -> (usize, usize) {
+            let bytes = std::fs::read(path).expect("read midi");
+            let smf = midly::Smf::parse(&bytes).expect("parse midi");
+            let mut pitch_bends = 0usize;
+            let mut controllers = 0usize;
+            for track in &smf.tracks {
+                for event in track {
+                    if let midly::TrackEventKind::Midi { message, .. } = &event.kind {
+                        match message {
+                            midly::MidiMessage::PitchBend { .. } => pitch_bends += 1,
+                            midly::MidiMessage::Controller { .. } => controllers += 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            (pitch_bends, controllers)
+        };
+        assert_eq!(
+            count_pitch_bend_events(&dir.join("plain.mid")),
+            (0, 0),
+            "disabled slide option must not write any pitch bend data"
+        );
+        let (slide_bends, slide_controllers) = count_pitch_bend_events(&dir.join("slide.mid"));
+        assert!(
+            slide_bends > 0,
+            "enabled slide option must write pitch bends"
+        );
+        assert_eq!(slide_controllers, 4, "enabled option writes one RPN block");
         assert!(
             plain["noteCount"].as_u64().unwrap() > slide["noteCount"].as_u64().unwrap(),
             "slide option must reduce the note count: plain={plain} slide={slide}"
@@ -1860,7 +1889,7 @@ mod tests {
         assert_eq!(semitones, 3);
         assert!(!clamped);
         let converter = midi_export::TempoTickConverter::new(&TimelineState::default(), 120.0);
-        let events = midi_export::emit_note_events(&[wide], 5.0, 0.0, 0, &converter);
+        let events = midi_export::emit_note_events(&[wide], 5.0, 0.0, 0, &converter, true);
         let cc6 = events
             .iter()
             .find_map(|event| match &event.kind {

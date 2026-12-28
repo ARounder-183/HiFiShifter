@@ -3272,7 +3272,7 @@ export const koKR = {
         "오디오가 있는 구간은 GAME으로 음표 경계를 정하고, 오디오가 없는 구간은 기존 곡선 분할로 돌아갑니다.",
     pitch_midi_export_slides_as_pitch_bend: "슬라이드를 피치 벤드 휠로 내보내기",
     pitch_midi_export_slides_as_pitch_bend_hint:
-        "연속된 슬라이드를 여러 노트로 나누지 않고 한 노트 안의 피치 벤드로 내보냅니다.",
+        "연속된 슬라이드를 여러 노트로 나누지 않고 한 노트 안의 피치 벤드로 내보냅니다. 끄면 피치 벤드 데이터를 전혀 내보내지 않습니다.",
     pitch_midi_export_preview_loading: "오디오 범위를 계산하는 중...",
     pitch_midi_export_preview_failed: "미리보기를 사용할 수 없습니다: {error}",
     pitch_midi_export_coverage_summary:

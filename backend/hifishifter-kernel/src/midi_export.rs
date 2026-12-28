@@ -375,7 +375,8 @@ pub struct MidiExportRequest {
     pub project_scale_notes: Vec<u8>,
     #[serde(default, alias = "segmentationMode")]
     pub segmentation_mode: PitchMidiSegmentationMode,
-    /// 是否把连续滑音保留在一个音符里、用弯音轮表示（默认关闭，保持经典分段）。
+    /// 是否用弯音轮表示音高曲线（含连续滑音，默认关闭）。
+    /// 关闭时导出不写任何 PitchBend，也不写 Pitch Bend Sensitivity RPN。
     #[serde(default, alias = "exportSlidesAsPitchBend")]
     pub export_slides_as_pitch_bend: bool,
 }
@@ -687,12 +688,16 @@ pub(crate) fn pitch_bend_range_semitones(candidates: &[NoteCandidate]) -> (u8, b
 }
 
 /// 将候选音符转成 MIDI 轨道事件（Program、RPN、NoteOn/Off、逐帧弯音）。
+///
+/// `emit_pitch_bend` 为 `false` 时只输出音符事件：不写 PitchBend，也不写
+/// Pitch Bend Sensitivity 的 RPN。导出选项未启用时，调用方必须传 `false`。
 pub(crate) fn emit_note_events(
     candidates: &[NoteCandidate],
     frame_period_ms: f64,
     start_sec: f64,
     channel: u8,
     tick_converter: &TempoTickConverter,
+    emit_pitch_bend: bool,
 ) -> Vec<TrackEvent<'static>> {
     let fp = frame_period_ms.max(1e-6);
     let mut events: Vec<(u64, TrackEvent<'static>)> = Vec::new();
@@ -711,14 +716,15 @@ pub(crate) fn emit_note_events(
         },
     ));
 
-    let has_pitch_bend = candidates.iter().any(|candidate| {
-        let span = candidate.max_pitch - candidate.min_pitch;
-        span > 0.01
-            || candidate
-                .pitches
-                .iter()
-                .any(|&p| p > 0.0 && (p - p.round()).abs() * 100.0 > 0.5)
-    });
+    let has_pitch_bend = emit_pitch_bend
+        && candidates.iter().any(|candidate| {
+            let span = candidate.max_pitch - candidate.min_pitch;
+            span > 0.01
+                || candidate
+                    .pitches
+                    .iter()
+                    .any(|&p| p > 0.0 && (p - p.round()).abs() * 100.0 > 0.5)
+        });
     let (bend_semitones, _) = pitch_bend_range_semitones(candidates);
     let bend_range_cents = bend_semitones as f32 * 100.0;
 
@@ -1462,6 +1468,7 @@ pub fn export_pitch_to_midi(
                     track_candidates.origin_sec,
                     channel,
                     &tick_converter,
+                    request.export_slides_as_pitch_bend,
                 ));
             }
         }
@@ -1774,7 +1781,9 @@ mod tests {
         let timeline = TimelineState::default();
         let converter = TempoTickConverter::new(&timeline, 120.0);
         let candidates = super::collect_legacy_candidates(values, 5.0, 0);
-        let events = super::emit_note_events(&candidates, 5.0, 0.0, 0, &converter);
+        // 这些 golden 冻结的是「开启弯音轮」路径的完整事件流；默认关闭路径
+        // 不写 PitchBend/RPN，由 emit_note_events_without_pitch_bend_writes_only_notes 覆盖。
+        let events = super::emit_note_events(&candidates, 5.0, 0.0, 0, &converter, true);
         event_snapshot(&events)
     }
 
@@ -1824,6 +1833,53 @@ mod tests {
         assert!(merged[1].start_idx >= 200);
         assert!(merged[0].max_pitch - merged[0].min_pitch > 7.0);
         assert_eq!(super::pitch_bend_range_semitones(&merged), (4, false));
+    }
+
+    #[test]
+    fn emit_note_events_without_pitch_bend_writes_only_notes() {
+        let wide = super::candidate_for_range(
+            &[60.0, 61.0, 62.0, 63.0, 64.0, 65.0, 66.0],
+            0,
+            7,
+            super::CandidateOrigin::Game,
+        )
+        .expect("wide candidate");
+        let converter = TempoTickConverter::new(&TimelineState::default(), 120.0);
+        let disabled = super::emit_note_events(&[wide.clone()], 5.0, 0.0, 0, &converter, false);
+        assert!(disabled.iter().any(|event| matches!(
+            event.kind,
+            midly::TrackEventKind::Midi {
+                message: midly::MidiMessage::NoteOn { .. },
+                ..
+            }
+        )));
+        assert!(
+            disabled.iter().all(|event| !matches!(
+                event.kind,
+                midly::TrackEventKind::Midi {
+                    message: midly::MidiMessage::PitchBend { .. }
+                        | midly::MidiMessage::Controller { .. },
+                    ..
+                }
+            )),
+            "disabled pitch bend must not emit PitchBend or RPN controllers"
+        );
+
+        let enabled = super::emit_note_events(&[wide], 5.0, 0.0, 0, &converter, true);
+        assert!(enabled.iter().any(|event| matches!(
+            event.kind,
+            midly::TrackEventKind::Midi {
+                message: midly::MidiMessage::PitchBend { .. },
+                ..
+            }
+        )));
+        assert!(enabled.iter().any(|event| matches!(
+            event.kind,
+            midly::TrackEventKind::Midi {
+                message: midly::MidiMessage::Controller { .. },
+                ..
+            }
+        )));
     }
 
     #[test]
