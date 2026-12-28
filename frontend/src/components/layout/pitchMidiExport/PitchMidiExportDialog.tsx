@@ -3,6 +3,7 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import type { MessageKey } from "../../../i18n/messages";
 import { coreApi } from "../../../services/api/core";
 import { paramsApi } from "../../../services/api/params";
+import { settingsApi } from "../../../services/api/settings";
 import type {
     PitchMidiExportPreviewPayload,
     PitchMidiExportProgressPayload,
@@ -54,6 +55,7 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
     const { t, tVars } = useI18n();
     const pathInputId = useId();
     const closeAfterResponseRef = useRef(false);
+    const settingsTouchedRef = useRef(false);
     const [mode, setMode] = useState<PitchMidiSegmentationMode>("auto");
     const [exportSlidesAsPitchBend, setExportSlidesAsPitchBend] = useState(false);
     const [preview, setPreview] = useState<PitchMidiExportPreviewPayload | null>(null);
@@ -69,12 +71,23 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
     useEffect(() => {
         if (!open || !draft) return;
         let cancelled = false;
-        setMode("auto");
-        setExportSlidesAsPitchBend(false);
+        settingsTouchedRef.current = false;
+        // 每次打开都重新读取设置：两个挂载点（时间轴 / 参数编辑器）各有自己的
+        // 弹窗实例，不能在启动时各缓存一份，否则在另一入口改过的选项这里会过期。
+        void settingsApi
+            .getUiSettings()
+            .then((settings) => {
+                if (cancelled || settingsTouchedRef.current) return;
+                setMode(settings?.pitchMidiExportSegmentationMode === "legacy" ? "legacy" : "auto");
+                setExportSlidesAsPitchBend(Boolean(settings?.pitchMidiExportSlidesAsPitchBend));
+                setOutputPath(settings?.pitchMidiExportOutputPath?.trim() ?? "");
+            })
+            .catch(() => {
+                // 读不到设置时保持当前值（首次打开即出厂默认），不影响本次导出。
+            });
         setPreview(null);
         setPreviewError(null);
         setPreviewLoading(true);
-        setOutputPath("");
         setSubmitting(false);
         setProgress(null);
         setResult(null);
@@ -121,10 +134,36 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
         };
     }, [submitting]);
 
+    function persistOption(patch: {
+        pitchMidiExportSegmentationMode?: PitchMidiSegmentationMode;
+        pitchMidiExportSlidesAsPitchBend?: boolean;
+        pitchMidiExportOutputPath?: string | null;
+    }) {
+        settingsTouchedRef.current = true;
+        void settingsApi.saveUiSettings(patch).catch(() => undefined);
+    }
+
+    function changeMode(next: PitchMidiSegmentationMode) {
+        setMode(next);
+        persistOption({ pitchMidiExportSegmentationMode: next });
+    }
+
+    function changeExportSlidesAsPitchBend(next: boolean) {
+        setExportSlidesAsPitchBend(next);
+        persistOption({ pitchMidiExportSlidesAsPitchBend: next });
+    }
+
+    function persistOutputPath(value: string) {
+        persistOption({ pitchMidiExportOutputPath: value.trim() || null });
+    }
+
     async function pickOutputPath() {
         try {
             const picked = await coreApi.pickMidiOutputPath();
-            if (picked.ok && !picked.canceled && picked.path) setOutputPath(picked.path);
+            if (picked.ok && !picked.canceled && picked.path) {
+                setOutputPath(picked.path);
+                persistOutputPath(picked.path);
+            }
         } catch (error) {
             setErrorText(tVars("pitch_midi_export_failed", { error: detailOf(error) }));
         }
@@ -174,7 +213,9 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
                 return;
             }
             setResult(response);
-            setLastOutputPath(response.outputPath ?? outputPath.trim());
+            const finalOutputPath = response.outputPath ?? outputPath.trim();
+            setLastOutputPath(finalOutputPath);
+            persistOutputPath(finalOutputPath);
             setSubmitting(false);
             const count = response.noteCount ?? 0;
             const game = response.gameNoteCount ?? 0;
@@ -354,7 +395,7 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
                     <div className="flex w-full flex-col gap-1">
                         <AppSegmentedControl<PitchMidiSegmentationMode>
                             value={mode}
-                            onChange={setMode}
+                            onChange={changeMode}
                             ariaLabel={t("pitch_midi_export_segmentation")}
                             options={[
                                 { value: "auto", label: t("pitch_midi_export_segmentation_auto") },
@@ -377,7 +418,7 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
                     label={t("pitch_midi_export_slides_as_pitch_bend")}
                     hint={t("pitch_midi_export_slides_as_pitch_bend_hint")}
                     checked={exportSlidesAsPitchBend}
-                    onCheckedChange={setExportSlidesAsPitchBend}
+                    onCheckedChange={changeExportSlidesAsPitchBend}
                     disabled={submitting}
                 />
                 {previewBlock}
@@ -388,7 +429,11 @@ export function PitchMidiExportDialog({ open, draft, onOpenChange }: PitchMidiEx
                             id={pathInputId}
                             value={outputPath}
                             placeholder={t("pitch_midi_export_path_placeholder")}
-                            onChange={(event) => setOutputPath(event.target.value)}
+                            onChange={(event) => {
+                                settingsTouchedRef.current = true;
+                                setOutputPath(event.target.value);
+                            }}
+                            onBlur={() => persistOutputPath(outputPath)}
                             disabled={submitting}
                         />
                         <AppButton

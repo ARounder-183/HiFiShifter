@@ -23,6 +23,8 @@ const mocks = vi.hoisted(() => ({
     getPitchMidiExportProgress: vi.fn(),
     cancelPitchMidiExport: vi.fn(),
     revealExportPaths: vi.fn(),
+    getUiSettings: vi.fn(),
+    saveUiSettings: vi.fn(),
 }));
 
 vi.mock("../../../services/api/params", async () => {
@@ -35,6 +37,20 @@ vi.mock("../../../services/api/params", async () => {
             ...actual.paramsApi,
             previewPitchMidiExport: mocks.previewPitchMidiExport,
             exportPitchToMidi: mocks.exportPitchToMidi,
+        },
+    };
+});
+
+vi.mock("../../../services/api/settings", async () => {
+    const actual = await vi.importActual<typeof import("../../../services/api/settings")>(
+        "../../../services/api/settings",
+    );
+    return {
+        ...actual,
+        settingsApi: {
+            ...actual.settingsApi,
+            getUiSettings: mocks.getUiSettings,
+            saveUiSettings: mocks.saveUiSettings,
         },
     };
 });
@@ -126,18 +142,22 @@ async function click(element: Element | undefined) {
     });
 }
 
-async function mount() {
-    onOpenChange = vi.fn<(open: boolean) => void>();
+async function renderDialog(open: boolean) {
     await act(async () => {
         root.render(
             <AppThemeProvider>
                 <I18nProvider>
-                    <PitchMidiExportDialog open draft={draft} onOpenChange={onOpenChange} />
+                    <PitchMidiExportDialog open={open} draft={draft} onOpenChange={onOpenChange} />
                 </I18nProvider>
             </AppThemeProvider>,
         );
     });
     await flush();
+}
+
+async function mount() {
+    onOpenChange = vi.fn<(open: boolean) => void>();
+    await renderDialog(true);
 }
 
 beforeEach(() => {
@@ -158,6 +178,8 @@ beforeEach(() => {
     });
     mocks.cancelPitchMidiExport.mockReset().mockResolvedValue({ ok: true });
     mocks.revealExportPaths.mockReset().mockResolvedValue({ ok: true });
+    mocks.getUiSettings.mockReset().mockResolvedValue({});
+    mocks.saveUiSettings.mockReset().mockResolvedValue({ ok: true });
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -260,4 +282,95 @@ test("closing during export cancels and waits for the response before closing", 
         await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(onOpenChange).toHaveBeenCalledWith(false);
+});
+
+test("restores persisted options and remembers every change", async () => {
+    mocks.getUiSettings.mockResolvedValue({
+        pitchMidiExportSegmentationMode: "legacy",
+        pitchMidiExportSlidesAsPitchBend: true,
+        pitchMidiExportOutputPath: "/tmp/persisted.mid",
+    });
+    await mount();
+
+    const legacy = [...document.body.querySelectorAll('[role="radio"]')].find(
+        (node) => (node.textContent ?? "").trim() === en.pitch_midi_export_segmentation_legacy,
+    );
+    expect(legacy?.getAttribute("aria-checked")).toBe("true");
+    const checkbox = document.body.querySelector<HTMLButtonElement>('button[role="checkbox"]');
+    expect(checkbox?.getAttribute("aria-checked")).toBe("true");
+    const pathInput = [...document.body.querySelectorAll("input")].find(
+        (input) => input.value === "/tmp/persisted.mid",
+    );
+    expect(pathInput).toBeDefined();
+    expect(buttonWithText(en.pitch_midi_export_export)?.disabled).toBe(false);
+
+    await click(
+        [...document.body.querySelectorAll('[role="radio"]')].find(
+            (node) => (node.textContent ?? "").trim() === en.pitch_midi_export_segmentation_auto,
+        ),
+    );
+    expect(mocks.saveUiSettings).toHaveBeenCalledWith({
+        pitchMidiExportSegmentationMode: "auto",
+    });
+
+    await click(checkbox ?? undefined);
+    expect(mocks.saveUiSettings).toHaveBeenCalledWith({
+        pitchMidiExportSlidesAsPitchBend: false,
+    });
+
+    await click(buttonWithText(en.pitch_midi_export_choose_path));
+    expect(mocks.saveUiSettings).toHaveBeenCalledWith({
+        pitchMidiExportOutputPath: "/tmp/out.mid",
+    });
+});
+
+test("does not reset persisted choices when the dialog is reopened", async () => {
+    mocks.getUiSettings.mockResolvedValue({
+        pitchMidiExportSegmentationMode: "legacy",
+        pitchMidiExportSlidesAsPitchBend: true,
+        pitchMidiExportOutputPath: "/tmp/persisted.mid",
+    });
+    await mount();
+
+    await renderDialog(false);
+    await renderDialog(true);
+
+    const legacy = [...document.body.querySelectorAll('[role="radio"]')].find(
+        (node) => (node.textContent ?? "").trim() === en.pitch_midi_export_segmentation_legacy,
+    );
+    expect(legacy?.getAttribute("aria-checked")).toBe("true");
+    const checkbox = document.body.querySelector<HTMLButtonElement>('button[role="checkbox"]');
+    expect(checkbox?.getAttribute("aria-checked")).toBe("true");
+    const pathInput = [...document.body.querySelectorAll("input")].find(
+        (input) => input.value === "/tmp/persisted.mid",
+    );
+    expect(pathInput).toBeDefined();
+});
+
+test("reloads the latest settings when reopened", async () => {
+    mocks.getUiSettings.mockResolvedValue({
+        pitchMidiExportSegmentationMode: "legacy",
+        pitchMidiExportSlidesAsPitchBend: true,
+        pitchMidiExportOutputPath: "/tmp/one.mid",
+    });
+    await mount();
+    await renderDialog(false);
+
+    mocks.getUiSettings.mockResolvedValue({
+        pitchMidiExportSegmentationMode: "auto",
+        pitchMidiExportSlidesAsPitchBend: false,
+        pitchMidiExportOutputPath: "",
+    });
+    await renderDialog(true);
+
+    const auto = [...document.body.querySelectorAll('[role="radio"]')].find(
+        (node) => (node.textContent ?? "").trim() === en.pitch_midi_export_segmentation_auto,
+    );
+    expect(auto?.getAttribute("aria-checked")).toBe("true");
+    const checkbox = document.body.querySelector<HTMLButtonElement>('button[role="checkbox"]');
+    expect(checkbox?.getAttribute("aria-checked")).toBe("false");
+    const pathInput = [...document.body.querySelectorAll("input")].find(
+        (input) => input.value === "/tmp/one.mid",
+    );
+    expect(pathInput).toBeUndefined();
 });

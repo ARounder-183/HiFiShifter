@@ -541,6 +541,9 @@ const mockUiSettings: Record<string, unknown> = {
     midiImportTempoMapTempo: true,
     midiImportTempoMapTimeSignature: true,
     midiImportTempoMapKeySignature: false,
+    pitchMidiExportSegmentationMode: "auto",
+    pitchMidiExportSlidesAsPitchBend: false,
+    pitchMidiExportOutputPath: null,
 };
 
 /** 内存附件（字节以 base64 形式留在模块变量里，仅本次 dev 会话有效）。 */

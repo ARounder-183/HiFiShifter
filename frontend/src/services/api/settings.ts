@@ -9,6 +9,7 @@ import type { TimelineSnapSettings } from "../../features/session/sessionTypes";
 import type { VibratoPreset } from "../../features/vibrato/vibratoTypes";
 import type { AutoScrollMode } from "../../utils/autoFollowScroll";
 import type { RippleScope } from "../../features/session/rippleMode";
+import type { PitchMidiSegmentationMode } from "../../types/api";
 
 export type StretchAlgorithmOption = "linear" | "signalsmith" | "soundtouch";
 
@@ -273,6 +274,12 @@ export interface UiSettings {
     midiImportTempoMapTempo?: boolean;
     midiImportTempoMapTimeSignature?: boolean;
     midiImportTempoMapKeySignature?: boolean;
+    /** 音高线导出 MIDI：上次使用的分段模式（`auto` / `legacy`）。 */
+    pitchMidiExportSegmentationMode?: PitchMidiSegmentationMode;
+    /** 音高线导出 MIDI：是否把滑音导出为弯音轮（默认关闭）。 */
+    pitchMidiExportSlidesAsPitchBend?: boolean;
+    /** 音高线导出 MIDI：上次选择的输出路径（预填下次弹窗）。 */
+    pitchMidiExportOutputPath?: string | null;
     ortEp?: string;
     /** 稳定的 DirectML 适配器标识 `vendor:device`（不是本进程的 DXGI 序号）。 */
     ortDeviceKey?: string | null;
