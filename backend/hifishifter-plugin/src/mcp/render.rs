@@ -5,7 +5,9 @@
 //! the host UI/audio thread. One process-wide permit makes concurrency = 1 and
 //! the request cancellation token is bridged into the kernel's AtomicBool flag.
 
-use super::backend::{call_command, resolve_target};
+use super::backend::{
+    call_command, call_command_with_timeout, command_error_value, resolve_target,
+};
 use super::path_policy;
 use super::{Shared, TargetPermissions};
 use hifishifter_kernel::encode::{
@@ -1594,6 +1596,340 @@ pub(crate) async fn export_midi_value(
     })
 }
 
+// ── pitch-line MIDI export (GAME-backed pitch-curve export) ────────────────
+
+const PITCH_MIDI_EXPORT_COMMAND_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(30 * 60);
+
+struct TempMidiPath {
+    path: PathBuf,
+}
+
+impl Drop for TempMidiPath {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn temporary_pitch_midi_path(parent: &Path) -> Result<TempMidiPath, Failure> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    for _ in 0..32 {
+        let path = parent.join(format!(
+            ".hfs-pitch-midi-{}-{}.mid",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => return Ok(TempMidiPath { path }),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(Failure::new(
+                    McpErrorCode::SaveFailed.as_str(),
+                    error.to_string(),
+                ))
+            }
+        }
+    }
+    Err(Failure::new(
+        McpErrorCode::SaveFailed.as_str(),
+        "could not allocate a temporary MIDI path",
+    ))
+}
+
+fn validate_pitch_midi_tracks(tracks: &[PitchMidiExportTrack]) -> Result<(), Value> {
+    if tracks.is_empty() {
+        return Err(invalid_argument(
+            "tracks",
+            "tracks must contain at least one export range",
+        ));
+    }
+    if tracks.len() > 4096 {
+        return Err(failure(
+            McpErrorCode::McpResourceLimit,
+            "tracks exceeds the item budget (max 4096 ranges)",
+            json!({"field": "tracks", "requested": tracks.len(), "limit": 4096}),
+        ));
+    }
+    for (index, track) in tracks.iter().enumerate() {
+        if track.track_id.trim().is_empty() || track.root_track_id.trim().is_empty() {
+            return Err(invalid_argument(
+                &format!("tracks[{index}]"),
+                "tracks entries need both track_id and root_track_id",
+            ));
+        }
+        if !track.start_sec.is_finite()
+            || !track.end_sec.is_finite()
+            || track.start_sec < 0.0
+            || track.end_sec <= track.start_sec
+        {
+            return Err(invalid_argument(
+                &format!("tracks[{index}]"),
+                "tracks entries must have finite 0 <= start_sec < end_sec",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn pitch_midi_tracks_json(tracks: &[PitchMidiExportTrack]) -> Vec<Value> {
+    tracks
+        .iter()
+        .map(|track| {
+            json!({
+                "trackId": track.track_id,
+                "rootTrackId": track.root_track_id,
+                "name": track.name.clone().unwrap_or_else(|| track.track_id.clone()),
+                "startSec": track.start_sec,
+                "endSec": track.end_sec,
+                "clipId": track.clip_id,
+            })
+        })
+        .collect()
+}
+
+fn pitch_midi_export_error_value(error: &str) -> Value {
+    match error {
+        "cancelled" => cancelled_value(),
+        "pitch_midi_export_busy" => failure(
+            McpErrorCode::McpBusy,
+            "another pitch MIDI export is already running",
+            json!({"retryable": true}),
+        ),
+        "no_pitch_data" => failure(
+            McpErrorCode::PitchUnavailable,
+            "the requested ranges contain no pitch data to export",
+            json!({"retryable": false}),
+        ),
+        other => failure(
+            McpErrorCode::EditorTaskFailed,
+            format!("pitch MIDI export failed: {other}"),
+            json!({"retryable": false}),
+        ),
+    }
+}
+
+pub(crate) async fn preview_pitch_midi_export_value(
+    shared: &Arc<Shared>,
+    session_id: &str,
+    request: PreviewPitchMidiExportRequest,
+) -> Value {
+    let (target, _) = match resolve_target(shared, session_id) {
+        Ok(value) => value,
+        Err(value) => return value,
+    };
+    if let Err(value) = validate_pitch_midi_tracks(&request.tracks) {
+        return value;
+    }
+    let args = json!({ "tracks": pitch_midi_tracks_json(&request.tracks) });
+    let preview = match call_command(&target.session, "preview_pitch_midi_export", args) {
+        Ok(value) => value,
+        Err(error) => return command_error_value("hfs_preview_pitch_midi_export", error),
+    };
+    let tracks: Vec<Value> = preview
+        .get("tracks")
+        .and_then(Value::as_array)
+        .map(|tracks| {
+            tracks
+                .iter()
+                .map(|track| {
+                    json!({
+                        "name": track.get("name").cloned().unwrap_or(Value::Null),
+                        "start_sec": track.get("startSec").cloned().unwrap_or(Value::Null),
+                        "end_sec": track.get("endSec").cloned().unwrap_or(Value::Null),
+                        "audio_covered_sec": track.get("audioCoveredSec").cloned().unwrap_or(Value::Null),
+                        "audio_uncovered_sec": track.get("audioUncoveredSec").cloned().unwrap_or(Value::Null),
+                        "game_window_count": track.get("gameWindowCount").cloned().unwrap_or(Value::Null),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "ok": true,
+        "surface": "plugin",
+        "snapshot_revision": target.session.mcp_revision(),
+        "game_available": preview.get("gameAvailable").cloned().unwrap_or(json!(false)),
+        "game_unavailable_reason": preview.get("gameUnavailableReason").cloned().unwrap_or(Value::Null),
+        "total_sec": preview.get("totalSec").cloned().unwrap_or(json!(0.0)),
+        "audio_covered_sec": preview.get("audioCoveredSec").cloned().unwrap_or(json!(0.0)),
+        "audio_uncovered_sec": preview.get("audioUncoveredSec").cloned().unwrap_or(json!(0.0)),
+        "game_window_count": preview.get("gameWindowCount").cloned().unwrap_or(json!(0)),
+        "game_unit_count": preview.get("gameUnitCount").cloned().unwrap_or(json!(0)),
+        "legacy_unit_count": preview.get("legacyUnitCount").cloned().unwrap_or(json!(0)),
+        "tracks": tracks,
+    })
+}
+
+pub(crate) async fn export_pitch_midi_value(
+    shared: &Arc<Shared>,
+    session_id: &str,
+    cancel: CancellationToken,
+    request: ExportPitchMidiRequest,
+) -> Value {
+    let (target, _) = match resolve_target(shared, session_id) {
+        Ok(value) => value,
+        Err(value) => return value,
+    };
+    let permissions = shared.permissions(&target.target_id);
+    let overwrite = request.overwrite.unwrap_or(false);
+    let output = match path_policy::ensure_allowed_output(
+        &permissions,
+        &request.output_path,
+        "output_path",
+        overwrite,
+    ) {
+        Ok(path) => path,
+        Err(error) => return from_policy(error),
+    };
+    let extension_ok = output
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi"));
+    if !extension_ok {
+        return invalid_argument(
+            "output_path",
+            "output_path must be an absolute .mid or .midi path",
+        );
+    }
+    let current = target.session.mcp_revision();
+    if let Some(expected) = request.expected_revision.as_deref() {
+        if expected != current {
+            return revision_conflict(expected, &current);
+        }
+    }
+    if let Err(value) = validate_pitch_midi_tracks(&request.tracks) {
+        return value;
+    }
+    let timeline = match call_command(&target.session, "get_timeline_state_lite", json!({})) {
+        Ok(value) => value,
+        Err(error) => return command_error_value("hfs_export_pitch_midi", error),
+    };
+    let bpm = timeline.get("bpm").and_then(Value::as_f64).unwrap_or(120.0);
+    let meta = match call_command(&target.session, "get_project_meta", json!({})) {
+        Ok(value) => value,
+        Err(error) => return command_error_value("hfs_export_pitch_midi", error),
+    };
+    let base_scale = meta
+        .get("base_scale")
+        .and_then(Value::as_str)
+        .unwrap_or("C")
+        .to_string();
+    let beats_per_bar = meta
+        .get("beats_per_bar")
+        .and_then(Value::as_u64)
+        .unwrap_or(4) as u32;
+    let project_scale_notes =
+        hifishifter_kernel::state::scale_notes_for_key(&base_scale).unwrap_or_default();
+    let parent = match output.parent() {
+        Some(parent) => parent,
+        None => return invalid_argument("output_path", "output_path has no parent directory"),
+    };
+    let temp = match temporary_pitch_midi_path(parent) {
+        Ok(temp) => temp,
+        Err(error) => return from_policy(error),
+    };
+    let args = json!({
+        "outputPath": path_policy::path_string(&temp.path),
+        "tracks": pitch_midi_tracks_json(&request.tracks),
+        "bpm": bpm,
+        "beatsPerBar": beats_per_bar,
+        "baseScale": base_scale,
+        "projectScaleNotes": project_scale_notes,
+        "segmentationMode": request.segmentation_mode,
+        "exportSlidesAsPitchBend": request.export_slides_as_pitch_bend,
+        "moveExportRegionToStart": request.move_export_region_to_start,
+    });
+    let session_for_export = target.session.clone();
+    let cancel_watch = cancel.clone();
+    let session_for_cancel = target.session.clone();
+    let watcher = tokio::spawn(async move {
+        cancel_watch.cancelled().await;
+        if let Ok(reply) = session_for_cancel.submit_external("cancel_pitch_midi_export", json!({}))
+        {
+            let _ = reply.recv_timeout(std::time::Duration::from_secs(2));
+        }
+    });
+    let joined = tokio::task::spawn_blocking(move || {
+        call_command_with_timeout(
+            &session_for_export,
+            "export_pitch_to_midi",
+            args,
+            PITCH_MIDI_EXPORT_COMMAND_TIMEOUT,
+        )
+    })
+    .await;
+    watcher.abort();
+    let value = match joined {
+        Ok(Ok(value)) => value,
+        Ok(Err(error)) => {
+            if cancel.is_cancelled() {
+                return cancelled_value();
+            }
+            return failure(
+                McpErrorCode::EditorTaskFailed,
+                format!("pitch MIDI export failed in the plug-in editor: {error}"),
+                json!({"retryable": false}),
+            );
+        }
+        Err(error) => {
+            return failure(
+                McpErrorCode::EditorTaskFailed,
+                format!("pitch MIDI export task failed: {error}"),
+                json!({"retryable": true}),
+            )
+        }
+    };
+    if cancel.is_cancelled() {
+        return cancelled_value();
+    }
+    if value.get("ok").and_then(Value::as_bool) != Some(true) {
+        let error = value
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("pitch_midi_export_failed");
+        return pitch_midi_export_error_value(error);
+    }
+    let bytes = match fs::read(&temp.path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return failure(
+                McpErrorCode::SaveFailed,
+                format!("could not read the exported pitch MIDI: {error}"),
+                json!({"retryable": false}),
+            )
+        }
+    };
+    let (written, total_bytes, sha) = match path_policy::write_bytes_atomic(
+        &permissions,
+        &request.output_path,
+        "output_path",
+        &bytes,
+        overwrite,
+    ) {
+        Ok(value) => value,
+        Err(error) => return from_policy(error),
+    };
+    json!({
+        "ok": true,
+        "surface": "plugin",
+        "snapshot_revision": current,
+        "output_path": path_policy::path_string(&written),
+        "bytes_written": total_bytes,
+        "sha256": sha,
+        "note_count": value.get("noteCount").cloned().unwrap_or(json!(0)),
+        "game_note_count": value.get("gameNoteCount").cloned().unwrap_or(json!(0)),
+        "legacy_note_count": value.get("legacyNoteCount").cloned().unwrap_or(json!(0)),
+        "game_window_count": value.get("gameWindowCount").cloned().unwrap_or(json!(0)),
+        "fallback_range_count": value.get("fallbackRangeCount").cloned().unwrap_or(json!(0)),
+        "warnings": value.get("warnings").cloned().unwrap_or(json!([])),
+        "elapsed_ms": value.get("elapsedMs").cloned().unwrap_or(json!(0)),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2070,6 +2406,80 @@ mod tests {
         ));
         assert_eq!(value["ok"], true, "{value}");
         assert_eq!(value["note_count"], 1);
+        let bytes = fs::read(&output).unwrap();
+        assert!(bytes.starts_with(b"MThd"), "must be a Standard MIDI File");
+        assert_eq!(value["bytes_written"], bytes.len() as u64);
+        model.session().close();
+    }
+
+    #[test]
+    fn export_pitch_midi_writes_a_receipt_and_preview_reports_coverage() {
+        let (model, owner, _identity) = crate::editor::session::tests::fixture();
+        let _lease = crate::editor::routing::RouteLease::new(&owner);
+        let editor = owner.editor_session().unwrap();
+        crate::editor::session::tests::wait_for_source_files(&editor);
+        let (root_id, root_name) = {
+            let mut timeline = editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            let root = timeline
+                .tracks
+                .iter()
+                .find(|track| track.parent_id.is_none())
+                .expect("root track")
+                .id
+                .clone();
+            let name = timeline
+                .tracks
+                .iter()
+                .find(|track| track.id == root)
+                .map(|track| track.name.clone())
+                .unwrap_or_else(|| "Lead".into());
+            timeline.ensure_params_for_root(&root);
+            if let Some(params) = timeline.params_by_root_track.get_mut(&root) {
+                params.pitch_orig = vec![60.0; 200];
+                params.pitch_edit = vec![60.0; 200];
+            }
+            (root, name)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let shared = shared_with_root(model.session().id, dir.path());
+        let runtime = runtime();
+        let track = PitchMidiExportTrack {
+            track_id: root_id.clone(),
+            root_track_id: root_id.clone(),
+            name: Some(root_name),
+            start_sec: 0.0,
+            end_sec: 1.0,
+            clip_id: None,
+        };
+        let preview = runtime.block_on(preview_pitch_midi_export_value(
+            &shared,
+            "mcp-pitch-midi-test",
+            PreviewPitchMidiExportRequest {
+                tracks: vec![track.clone()],
+            },
+        ));
+        assert_eq!(preview["ok"], true, "{preview}");
+        assert_eq!(preview["audio_covered_sec"], 0.0);
+        assert_eq!(preview["legacy_unit_count"], 1);
+        let output = dir.path().join("pitch.mid");
+        let value = runtime.block_on(export_pitch_midi_value(
+            &shared,
+            "mcp-pitch-midi-test",
+            CancellationToken::new(),
+            ExportPitchMidiRequest {
+                tracks: vec![track],
+                output_path: output.to_string_lossy().into_owned(),
+                segmentation_mode: PitchMidiSegmentationMode::Auto,
+                export_slides_as_pitch_bend: false,
+                move_export_region_to_start: false,
+                overwrite: None,
+                expected_revision: None,
+            },
+        ));
+        assert_eq!(value["ok"], true, "{value}");
+        assert!(value["note_count"].as_u64().unwrap() >= 1, "{value}");
         let bytes = fs::read(&output).unwrap();
         assert!(bytes.starts_with(b"MThd"), "must be a Standard MIDI File");
         assert_eq!(value["bytes_written"], bytes.len() as u64);

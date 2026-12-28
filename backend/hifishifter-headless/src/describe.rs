@@ -820,7 +820,7 @@ mod tests {
             .iter()
             .any(|item| item == "flow-library"));
         let tools = value["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 27);
+        assert_eq!(tools.len(), 29);
         assert!(tools.iter().any(|tool| tool["name"] == "hfs_validate"));
         assert!(tools.iter().all(|tool| tool.get("input_schema").is_none()));
         let hash = value["tool_schema_sha256"].as_str().unwrap();

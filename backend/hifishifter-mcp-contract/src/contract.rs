@@ -1994,6 +1994,8 @@ pub enum EditorRequest {
     VoicebankReview(VoicebankReviewRequest),
     Guide(GuideRequest),
     ExportMidi(ExportMidiRequest),
+    ExportPitchMidi(ExportPitchMidiRequest),
+    PreviewPitchMidiExport(PreviewPitchMidiExportRequest),
     Project(ProjectRequest),
     ListTargets(ListTargetsRequest),
     UseTarget(UseTargetRequest),
@@ -2026,6 +2028,8 @@ impl EditorRequest {
             Self::VoicebankReview(_) => "hfs_voicebank_review",
             Self::Guide(_) => "hfs_get_guide",
             Self::ExportMidi(_) => "hfs_export_midi",
+            Self::ExportPitchMidi(_) => "hfs_export_pitch_midi",
+            Self::PreviewPitchMidiExport(_) => "hfs_preview_pitch_midi_export",
             Self::Project(_) => "hfs_project",
             Self::ListTargets(_) => "hfs_list_targets",
             Self::UseTarget(_) => "hfs_use_target",
@@ -2043,7 +2047,9 @@ impl EditorRequest {
             Self::RenderPreview(_)
             | Self::ComparePreview(_)
             | Self::ExportAudio(_)
-            | Self::ExportMidi(_) => "rendering",
+            | Self::ExportMidi(_)
+            | Self::ExportPitchMidi(_)
+            | Self::PreviewPitchMidiExport(_) => "rendering",
             Self::Wait(_) => "waiting",
             Self::View(_) | Self::Transport(_) => "controlling",
             _ => "connected",
@@ -2076,7 +2082,8 @@ pub struct GuideRequest {
     pub format: Option<String>,
 }
 
-/// Export one MIDI take (or selected notes) as a Standard MIDI File.
+/// Export one MIDI take (or selected notes) as a Standard MIDI File. Pitch-line
+/// export is a different tool/request (hfs_export_pitch_midi / ExportPitchMidiRequest).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportMidiRequest {
@@ -2092,6 +2099,77 @@ pub struct ExportMidiRequest {
     pub overwrite: Option<bool>,
     #[serde(default)]
     pub expected_revision: Option<String>,
+}
+
+/// One project-time range in a pitch-line MIDI export. The shape matches the
+/// App export dialog's track entries; audio coverage and GAME windows are
+/// derived from the timeline snapshot, never supplied by the caller.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PitchMidiExportTrack {
+    /// Track that owns the pitch curve (the selected track for a parameter
+    /// range, or the clip's track for a clip range).
+    pub track_id: String,
+    /// Root track whose parameter curve is exported.
+    pub root_track_id: String,
+    /// Display name for the MIDI track; when omitted the timeline track name
+    /// (or "Track") is used.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Project-absolute range start in seconds (inclusive).
+    pub start_sec: f64,
+    /// Project-absolute range end in seconds (exclusive).
+    pub end_sec: f64,
+    /// Clip used as the pitch-curve fallback for non-Compose tracks.
+    #[serde(default)]
+    pub clip_id: Option<String>,
+}
+
+/// Pitch-line MIDI export segmentation strategy. Defaults to smart (GAME)
+/// segmentation; `legacy` is the explicit classic curve-only escape hatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PitchMidiSegmentationMode {
+    #[default]
+    Auto,
+    Legacy,
+}
+
+/// Export edited pitch curves (not a MIDI take) to a Standard MIDI File.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportPitchMidiRequest {
+    /// One entry per exported range; at least one entry is required.
+    pub tracks: Vec<PitchMidiExportTrack>,
+    /// Absolute .mid/.midi output path inside an authorized file root.
+    pub output_path: String,
+    /// `auto` (default) uses GAME note boundaries where audio is available and
+    /// falls back to classic curve segmentation elsewhere; `legacy` never
+    /// reads audio.
+    #[serde(default)]
+    pub segmentation_mode: PitchMidiSegmentationMode,
+    /// Keep continuous pitch slides inside one note and write them as pitch
+    /// bend. Off by default: no pitch bend data (including the sensitivity
+    /// RPN) is written at all.
+    #[serde(default)]
+    pub export_slides_as_pitch_bend: bool,
+    /// Rebase the exported range to tick 0 and rebase the tempo map inside it.
+    /// Off by default: notes stay at their absolute project positions.
+    #[serde(default)]
+    pub move_export_region_to_start: bool,
+    #[serde(default)]
+    pub overwrite: Option<bool>,
+    #[serde(default)]
+    pub expected_revision: Option<String>,
+}
+
+/// Read-only pitch-line MIDI export preview: audio coverage and the number of
+/// GAME windows, without reading audio or running inference.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewPitchMidiExportRequest {
+    /// One entry per range to preview.
+    pub tracks: Vec<PitchMidiExportTrack>,
 }
 
 /// Project lifecycle request. Unlike `hfs_save_project` (a non-destructive

@@ -1573,17 +1573,30 @@ pub fn export_pitch_to_midi(
     timeline: &TimelineState,
     request: MidiExportRequest,
 ) -> serde_json::Value {
+    export_pitch_to_midi_with_cancel(timeline, request, &|| false)
+}
+
+/// [`export_pitch_to_midi`] with an extra host-provided cancellation probe.
+/// The App dialog uses only the process-global flag; the MCP/CLI surfaces pass
+/// their request cancellation flag here so a cancelled request stops the GAME
+/// inference instead of waiting for the whole export to finish.
+pub fn export_pitch_to_midi_with_cancel(
+    timeline: &TimelineState,
+    request: MidiExportRequest,
+    external_cancel: &dyn Fn() -> bool,
+) -> serde_json::Value {
     let started = std::time::Instant::now();
     let _export_run = match crate::pitch_midi_export::begin_pitch_midi_export() {
         Ok(run) => run,
         Err(error) => return serde_json::json!({"ok": false, "error": error}),
     };
     let mut timeline = timeline.clone();
-    let computed = match crate::pitch_midi_export::compute_pitch_midi_candidates(
+    let computed = match crate::pitch_midi_export::compute_pitch_midi_candidates_with_cancel(
         &timeline,
         &request.tracks,
         request.segmentation_mode,
         request.export_slides_as_pitch_bend,
+        external_cancel,
     ) {
         Ok(computed) => computed,
         Err(error) => {

@@ -285,6 +285,13 @@ fn tool_availability(kind: TargetKind, transport_control: bool, local_history: b
         "hfs_export_midi": supported(json!({
             "permission_for_files": ["file_roots", "allow_overwrite"],
             "note": "Exports one MIDI take (optionally selected note_indices) to an authorized .mid/.midi path."
+        })),
+        "hfs_export_pitch_midi": supported(json!({
+            "permission_for_files": ["file_roots", "allow_overwrite"],
+            "note": "Exports edited pitch curves (pitch-line, not a MIDI take) with GAME-backed smart segmentation; read-only for the project."
+        })),
+        "hfs_preview_pitch_midi_export": supported(json!({
+            "note": "Read-only preview of pitch-line MIDI export coverage and GAME window count; no audio read or inference."
         }))
     })
 }
@@ -437,17 +444,28 @@ pub(crate) fn call_command(
     command: &str,
     args: Value,
 ) -> Result<Value, String> {
+    call_command_with_timeout(session, command, args, COMMAND_TIMEOUT)
+}
+
+/// Same as [`call_command`] with an explicit wait budget. Long-running slow-lane
+/// exports (pitch-line MIDI with GAME inference) outlive the default 15 s.
+pub(crate) fn call_command_with_timeout(
+    session: &crate::editor::session::EditorSession,
+    command: &str,
+    args: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
     let reply = session.submit_external(command, args)?;
-    let response = reply.recv_timeout(COMMAND_TIMEOUT).map_err(|_| {
+    let response = reply.recv_timeout(timeout).map_err(|_| {
         format!(
             "plugin command {command} did not reply within {} ms",
-            COMMAND_TIMEOUT.as_millis()
+            timeout.as_millis()
         )
     })?;
     unwrap_command_response(response)
 }
 
-fn command_error_value(tool: &str, error: String) -> Value {
+pub(crate) fn command_error_value(tool: &str, error: String) -> Value {
     failure(
         McpErrorCode::EditorTaskFailed,
         format!("{tool} failed in the plug-in editor: {error}"),
@@ -495,6 +513,12 @@ async fn handle(
         }
         EditorRequest::ExportMidi(request) => {
             super::render::export_midi_value(shared, session_id, request).await
+        }
+        EditorRequest::ExportPitchMidi(request) => {
+            super::render::export_pitch_midi_value(shared, session_id, cancel, request).await
+        }
+        EditorRequest::PreviewPitchMidiExport(request) => {
+            super::render::preview_pitch_midi_export_value(shared, session_id, request).await
         }
         other => unavailable_tool(
             other.tool_name(),
@@ -1588,6 +1612,11 @@ mod tests {
         assert_eq!(availability["hfs_query"]["supported"], true);
         assert_eq!(availability["hfs_list_targets"]["supported"], true);
         assert_eq!(availability["hfs_project"]["supported"], false);
+        assert_eq!(availability["hfs_export_pitch_midi"]["supported"], true);
+        assert_eq!(
+            availability["hfs_preview_pitch_midi_export"]["supported"],
+            true
+        );
     }
 
     #[test]

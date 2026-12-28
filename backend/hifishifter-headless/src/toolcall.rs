@@ -38,6 +38,10 @@ pub fn editor_request_from_tool(tool: &str, args: Value) -> Result<EditorRequest
         "hfs_voicebank_review" => EditorRequest::VoicebankReview(parse(tool, args)?),
         "hfs_get_guide" => EditorRequest::Guide(parse(tool, args)?),
         "hfs_export_midi" => EditorRequest::ExportMidi(parse(tool, args)?),
+        "hfs_export_pitch_midi" => EditorRequest::ExportPitchMidi(parse(tool, args)?),
+        "hfs_preview_pitch_midi_export" => {
+            EditorRequest::PreviewPitchMidiExport(parse(tool, args)?)
+        }
         "hfs_project" => EditorRequest::Project(parse(tool, args)?),
         "hfs_list_targets" => EditorRequest::ListTargets(parse(tool, args)?),
         "hfs_use_target" => EditorRequest::UseTarget(parse(tool, args)?),
@@ -72,6 +76,44 @@ mod tests {
     }
 
     #[test]
+    fn pitch_midi_export_tools_map_to_editor_requests_with_defaults() {
+        let export = editor_request_from_tool(
+            "hfs_export_pitch_midi",
+            serde_json::json!({
+                "tracks": [{
+                    "track_id": "track-1",
+                    "root_track_id": "track-1",
+                    "start_sec": 0.0,
+                    "end_sec": 1.0
+                }],
+                "output_path": "D:/out/pitch.mid"
+            }),
+        )
+        .unwrap();
+        match export {
+            EditorRequest::ExportPitchMidi(request) => {
+                assert_eq!(request.tracks.len(), 1);
+                assert_eq!(
+                    request.segmentation_mode,
+                    hifishifter_mcp::PitchMidiSegmentationMode::Auto
+                );
+                assert!(!request.export_slides_as_pitch_bend);
+                assert!(!request.move_export_region_to_start);
+            }
+            other => panic!("unexpected request: {other:?}"),
+        }
+        let preview = editor_request_from_tool(
+            "hfs_preview_pitch_midi_export",
+            serde_json::json!({"tracks": []}),
+        )
+        .unwrap();
+        assert!(matches!(
+            preview,
+            EditorRequest::PreviewPitchMidiExport(request) if request.tracks.is_empty()
+        ));
+    }
+
+    #[test]
     fn unknown_tool_is_an_error() {
         let error = editor_request_from_tool("hfs_nope", serde_json::json!({})).unwrap_err();
         assert!(error.contains("unknown tool"));
@@ -80,7 +122,7 @@ mod tests {
     #[test]
     fn every_shared_tool_name_is_mapped() {
         let names = tool_names();
-        assert_eq!(names.len(), 27);
+        assert_eq!(names.len(), 29);
         for name in names {
             if let Err(error) = editor_request_from_tool(&name, serde_json::json!({})) {
                 assert!(!error.contains("unknown tool"), "{name}: {error}");

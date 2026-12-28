@@ -7075,7 +7075,7 @@
     "hfs_export_midi": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
-      "description": "Export one MIDI take (or selected notes) as a Standard MIDI File.",
+      "description": "Export one MIDI take (or selected notes) as a Standard MIDI File. Pitch-line\nexport is a different tool/request (hfs_export_pitch_midi / ExportPitchMidiRequest).",
       "properties": {
         "clip_id": {
           "type": "string"
@@ -7124,6 +7124,116 @@
         "output_path"
       ],
       "title": "ExportMidiRequest",
+      "type": "object"
+    },
+    "hfs_export_pitch_midi": {
+      "$defs": {
+        "PitchMidiExportTrack": {
+          "additionalProperties": false,
+          "description": "One project-time range in a pitch-line MIDI export. The shape matches the\nApp export dialog's track entries; audio coverage and GAME windows are\nderived from the timeline snapshot, never supplied by the caller.",
+          "properties": {
+            "clip_id": {
+              "default": null,
+              "description": "Clip used as the pitch-curve fallback for non-Compose tracks.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "end_sec": {
+              "description": "Project-absolute range end in seconds (exclusive).",
+              "format": "double",
+              "type": "number"
+            },
+            "name": {
+              "default": null,
+              "description": "Display name for the MIDI track; when omitted the timeline track name\n(or \"Track\") is used.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "root_track_id": {
+              "description": "Root track whose parameter curve is exported.",
+              "type": "string"
+            },
+            "start_sec": {
+              "description": "Project-absolute range start in seconds (inclusive).",
+              "format": "double",
+              "type": "number"
+            },
+            "track_id": {
+              "description": "Track that owns the pitch curve (the selected track for a parameter\nrange, or the clip's track for a clip range).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "track_id",
+            "root_track_id",
+            "start_sec",
+            "end_sec"
+          ],
+          "type": "object"
+        },
+        "PitchMidiSegmentationMode": {
+          "description": "Pitch-line MIDI export segmentation strategy. Defaults to smart (GAME)\nsegmentation; `legacy` is the explicit classic curve-only escape hatch.",
+          "enum": [
+            "auto",
+            "legacy"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Export edited pitch curves (not a MIDI take) to a Standard MIDI File.",
+      "properties": {
+        "expected_revision": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "export_slides_as_pitch_bend": {
+          "default": false,
+          "description": "Keep continuous pitch slides inside one note and write them as pitch\nbend. Off by default: no pitch bend data (including the sensitivity\nRPN) is written at all.",
+          "type": "boolean"
+        },
+        "move_export_region_to_start": {
+          "default": false,
+          "description": "Rebase the exported range to tick 0 and rebase the tempo map inside it.\nOff by default: notes stay at their absolute project positions.",
+          "type": "boolean"
+        },
+        "output_path": {
+          "description": "Absolute .mid/.midi output path inside an authorized file root.",
+          "type": "string"
+        },
+        "overwrite": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "segmentation_mode": {
+          "$ref": "#/$defs/PitchMidiSegmentationMode",
+          "default": "auto",
+          "description": "`auto` (default) uses GAME note boundaries where audio is available and\nfalls back to classic curve segmentation elsewhere; `legacy` never\nreads audio."
+        },
+        "tracks": {
+          "description": "One entry per exported range; at least one entry is required.",
+          "items": {
+            "$ref": "#/$defs/PitchMidiExportTrack"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tracks",
+        "output_path"
+      ],
+      "title": "ExportPitchMidiRequest",
       "type": "object"
     },
     "hfs_get_context": {
@@ -8483,6 +8593,74 @@
         "units"
       ],
       "title": "PlanSyllablesRequest",
+      "type": "object"
+    },
+    "hfs_preview_pitch_midi_export": {
+      "$defs": {
+        "PitchMidiExportTrack": {
+          "additionalProperties": false,
+          "description": "One project-time range in a pitch-line MIDI export. The shape matches the\nApp export dialog's track entries; audio coverage and GAME windows are\nderived from the timeline snapshot, never supplied by the caller.",
+          "properties": {
+            "clip_id": {
+              "default": null,
+              "description": "Clip used as the pitch-curve fallback for non-Compose tracks.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "end_sec": {
+              "description": "Project-absolute range end in seconds (exclusive).",
+              "format": "double",
+              "type": "number"
+            },
+            "name": {
+              "default": null,
+              "description": "Display name for the MIDI track; when omitted the timeline track name\n(or \"Track\") is used.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "root_track_id": {
+              "description": "Root track whose parameter curve is exported.",
+              "type": "string"
+            },
+            "start_sec": {
+              "description": "Project-absolute range start in seconds (inclusive).",
+              "format": "double",
+              "type": "number"
+            },
+            "track_id": {
+              "description": "Track that owns the pitch curve (the selected track for a parameter\nrange, or the clip's track for a clip range).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "track_id",
+            "root_track_id",
+            "start_sec",
+            "end_sec"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Read-only pitch-line MIDI export preview: audio coverage and the number of\nGAME windows, without reading audio or running inference.",
+      "properties": {
+        "tracks": {
+          "description": "One entry per range to preview.",
+          "items": {
+            "$ref": "#/$defs/PitchMidiExportTrack"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tracks"
+      ],
+      "title": "PreviewPitchMidiExportRequest",
       "type": "object"
     },
     "hfs_project": {

@@ -10,6 +10,7 @@ pub fn request_overwrite(request: &EditorRequest) -> Option<bool> {
         EditorRequest::ExportAudio(r) => r.overwrite,
         EditorRequest::RenderPreview(r) => r.overwrite,
         EditorRequest::ExportMidi(r) => r.overwrite,
+        EditorRequest::ExportPitchMidi(r) => r.overwrite,
         EditorRequest::Project(p) => match &p.action {
             ProjectAction::SaveAs { overwrite, .. } => *overwrite,
             _ => None,
@@ -25,6 +26,7 @@ pub fn set_request_overwrite(request: &mut EditorRequest, value: bool) {
         EditorRequest::ExportAudio(r) => r.overwrite = Some(value),
         EditorRequest::RenderPreview(r) => r.overwrite = Some(value),
         EditorRequest::ExportMidi(r) => r.overwrite = Some(value),
+        EditorRequest::ExportPitchMidi(r) => r.overwrite = Some(value),
         EditorRequest::Project(p) => {
             if let ProjectAction::SaveAs { overwrite, .. } = &mut p.action {
                 *overwrite = Some(value);
@@ -73,6 +75,7 @@ pub fn request_output_paths(request: &EditorRequest) -> Vec<PathBuf> {
             }
         }
         EditorRequest::ExportMidi(r) => push(&mut out, &r.output_path),
+        EditorRequest::ExportPitchMidi(r) => push(&mut out, &r.output_path),
         EditorRequest::Save(r) => push(&mut out, &r.path),
         EditorRequest::Project(p) => {
             if let ProjectAction::SaveAs { path, .. } = &p.action {

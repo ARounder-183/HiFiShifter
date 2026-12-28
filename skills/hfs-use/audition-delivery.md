@@ -20,4 +20,5 @@
 - **工程快照**。用 `hfs_save_project` 传 `expected_revision` 和新的绝对 `.hshp` 路径 `path`。核对 `saved_revision`。快照沿用媒体引用，不复制媒体或撤销历史，也不切换当前工程。
 - **真正保存当前工程**。用 `hfs_project` 的 `save`（已有路径）或 `save_as`（显式授权路径并切换活动工程）；`new`/`open`/`close` 遇到未保存工程会返回 `PROJECT_DIRTY`，必须用户确认后传 `discard_unsaved: true`。
 - **混音或分轨**。用 `hfs_export_audio` 传绝对 `output_path`、`start_sec`、`end_sec`、`track_ids` 和 `expected_revision`，排除参考和重复轨。`format` 可选 `wav`/`mp3`/`flac`（与扩展名一致），`quality` 指定位深/抖动/声道/MP3 码率/FLAC 压缩级别。分轨加 `split_tracks_dir`。核对 `snapshot_revision`、`participating_tracks`、`missing_media`、`split_files`、峰值、削波和末尾是否完整。
+- **音高线 MIDI**。用 `hfs_export_pitch_midi`（先 `hfs_preview_pitch_midi_export` 看覆盖与 GAME 窗口数），传 `tracks[]`（`track_id`/`root_track_id`/`start_sec`/`end_sec`，可选 `clip_id`）与 `output_path`；默认智能分段用 GAME 音符边界，`legacy` 全走经典曲线分段；`export_slides_as_pitch_bend` / `move_export_region_to_start` 默认关闭。返回音符数、GAME/经典计数、`warnings[]` 与 `sha256`。纯数据导出，不修改工程或撤销栈。
 - **随音频交付可迁移工程**。同次导出给 `project_copy_path` 和按需指定的 `collect_media_dir`，核实 `project_copy`、`collected_media` 和实际文件。保留原始素材，不让临时试听文件成为工程依赖。

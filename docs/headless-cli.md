@@ -333,7 +333,9 @@ hifs tool schema <NAME>
 hifs tool call <NAME> [--project PATH] [--request FILE]
 ```
 
-`hifs tool` 是 27 个共享 MCP 工具的逃生口。`hifs tool call` 的 `--request` 是工具参数 JSON（`-` 从 stdin 读），`--project` 先打开该工程（只读根）。
+`hifs tool` 是 29 个共享 MCP 工具的逃生口。`hifs tool call` 的 `--request` 是工具参数 JSON（`-` 从 stdin 读），`--project` 先打开该工程（只读根）。
+
+`hifs tool call hfs_export_pitch_midi --project <PROJECT> --request <FILE>` 与 App「导出为 MIDI」走同一音高线导出内核（默认智能分段，可传 `segmentation_mode: "legacy"`）；先用 `hifs tool call hfs_preview_pitch_midi_export --project <PROJECT> --request <FILE>` 查看音频覆盖与 GAME 窗口数。`hifs batch` 也可以把它们作为步骤执行；与 `hfs_export_midi` 一样，`batch --check` 只做 schema 校验并标 `incomplete`（不会预演推理或写盘）。
 
 `hifs tool call hfs_plan_reference_pitch --project <PROJECT> --request <FILE>` 走同一个只读参考音高规划器，输出 `hifs-reference-pitch-plan/1` 与可直接提交给 `hfs_edit` 的 `write_curve` 操作；需要同会话把 `plan_id` 交给 `hfs_compare_preview` 时用 `hifs mcp` 或 App MCP，不要跨进程假定计划仍存在。
 

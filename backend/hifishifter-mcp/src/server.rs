@@ -558,7 +558,7 @@ impl EditorServer {
     }
 
     #[tool(
-        description = "Export one MIDI take (or selected global note indices) to a .mid file inside an authorized root, atomically. Checks expected_revision, reports bytes/sha256/note range, and never edits the project or undo history.",
+        description = "Export one MIDI take (or selected global note indices) to a .mid file inside an authorized root, atomically. Checks expected_revision, reports bytes/sha256/note range, and never edits the project or undo history. This covers MIDI takes only; use hfs_export_pitch_midi for edited pitch lines.",
         title = "Export MIDI take",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false),
         input_schema = schema_of::<ExportMidiRequest>(),
@@ -567,6 +567,51 @@ impl EditorServer {
     async fn hfs_export_midi(&self, cancel: CancellationToken, args: JsonObject) -> CallToolResult {
         match parse_tool_args::<ExportMidiRequest>("hfs_export_midi", args) {
             Ok(request) => self.call(cancel, EditorRequest::ExportMidi(request)).await,
+            Err(result) => result,
+        }
+    }
+
+    #[tool(
+        description = "Preview a pitch-line MIDI export: for each track range return audio coverage seconds, uncovered seconds and the number of GAME windows. Read-only; reads no audio, runs no inference and writes no file. Use this to decide segmentation_mode before hfs_export_pitch_midi.",
+        title = "Preview pitch-line MIDI export",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false),
+        input_schema = schema_of::<PreviewPitchMidiExportRequest>(),
+        output_schema = output_schema()
+    )]
+    async fn hfs_preview_pitch_midi_export(
+        &self,
+        cancel: CancellationToken,
+        args: JsonObject,
+    ) -> CallToolResult {
+        match parse_tool_args::<PreviewPitchMidiExportRequest>(
+            "hfs_preview_pitch_midi_export",
+            args,
+        ) {
+            Ok(request) => {
+                self.call(cancel, EditorRequest::PreviewPitchMidiExport(request))
+                    .await
+            }
+            Err(result) => result,
+        }
+    }
+
+    #[tool(
+        description = "Export edited pitch curves (pitch-line, not a MIDI take) to a .mid/.midi file inside an authorized root. segmentation_mode=auto (default) uses GAME note boundaries where audio is available and classic curve segmentation elsewhere; legacy never reads audio. Optional export_slides_as_pitch_bend (default false, no pitch bend data when off) and move_export_region_to_start (default false). Read-only for the project: reports note/game/legacy counts, warnings, bytes_written and sha256, and never edits the project, undo history or dirty state. Use hfs_export_midi for MIDI takes.",
+        title = "Export pitch-line MIDI",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false),
+        input_schema = schema_of::<ExportPitchMidiRequest>(),
+        output_schema = output_schema()
+    )]
+    async fn hfs_export_pitch_midi(
+        &self,
+        cancel: CancellationToken,
+        args: JsonObject,
+    ) -> CallToolResult {
+        match parse_tool_args::<ExportPitchMidiRequest>("hfs_export_pitch_midi", args) {
+            Ok(request) => {
+                self.call(cancel, EditorRequest::ExportPitchMidi(request))
+                    .await
+            }
             Err(result) => result,
         }
     }
@@ -647,6 +692,8 @@ pub fn export_contract_schemas() -> serde_json::Value {
             "hfs_voicebank_review": schemars::schema_for!(VoicebankReviewRequest),
             "hfs_get_guide": schemars::schema_for!(GuideRequest),
             "hfs_export_midi": schemars::schema_for!(ExportMidiRequest),
+            "hfs_export_pitch_midi": schemars::schema_for!(ExportPitchMidiRequest),
+            "hfs_preview_pitch_midi_export": schemars::schema_for!(PreviewPitchMidiExportRequest),
             "hfs_project": schemars::schema_for!(ProjectRequest),
             "hfs_list_targets": schemars::schema_for!(ListTargetsRequest),
             "hfs_use_target": schemars::schema_for!(UseTargetRequest),

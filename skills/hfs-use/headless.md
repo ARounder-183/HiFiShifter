@@ -62,6 +62,7 @@
 - `hfs_get_context.surface` 为 `"headless"`；`hfs_transport` / `hfs_editor_view` 返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`。
 - `hfs_wait_ready` 在 headless 同步等待分析收敛；`targets`、`track_ids`、`clip_ids` 是数组，`root_track_id` 是单个字符串。
 - `hifs wait-ready <PROJECT> --target pitch-analysis [--track-id ID] [--timeout-ms N]` 是它的 CLI 一等入口；`hifs query --kind curve` 返回 `analysis_pending: true` 时用它触发并等待分析，再查询（`result.hint` 指向该命令）。
+- 音高线 MIDI 导出（不是 MIDI Take）：`hifs tool call hfs_export_pitch_midi --project <PROJECT> --request <FILE>` 使用与 App「导出为 MIDI」相同的内核（默认智能分段，可传 `segmentation_mode: "legacy"`）；只读预览用 `hifs tool call hfs_preview_pitch_midi_export`。`hifs batch` 支持这两个步骤，`--check` 只做 schema 校验并标 `incomplete`。
 - `initialize.instructions` 指向 `hfs_get_guide(topic="agent")`；`hfs_get_guide(topic="cli")` 是完整手册。
 
 ## 语义边界

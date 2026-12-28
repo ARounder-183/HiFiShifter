@@ -544,6 +544,13 @@ fn midi_contract_documentation() -> Value {
                         "replace": "replace_midi_take: clip_id, optional take_id, expected_content_hash and path; optional track_indices, merge_tracks, note_bpm_mode, specified_bpm, close_leading_gap, name. Keeps the target take's pitch_source and preview settings; a stale hash returns MIDI_CONTENT_CONFLICT and writes nothing.",
                         "export": "hfs_export_midi: clip_id, optional take_id, note_indices (global note indices), expected_revision, output_path (.mid/.midi inside an authorized file root), overwrite. Writes atomically and returns bytes_written, sha256, note_count, start_sec, end_sec, snapshot_revision; never edits the project or undo history."
                     },
+                    "pitch_midi_export": {
+                        "tools": ["hfs_preview_pitch_midi_export", "hfs_export_pitch_midi"],
+                        "note": "Exports edited pitch curves (parameter frames), NOT MIDI takes: use hfs_export_midi for a MIDI take. Both tools are read-only. tracks entries are the same shape as the App export dialog (track_id, root_track_id, optional name, start_sec, end_sec, optional clip_id); audio coverage and GAME windows are derived from the timeline snapshot.",
+                        "preview": "hfs_preview_pitch_midi_export: tracks[] only. Returns total/audio_covered/audio_uncovered seconds, game_window_count, game_unit_count, legacy_unit_count and per-track coverage without reading audio or running inference.",
+                        "export": "hfs_export_pitch_midi: tracks[], output_path (.mid/.midi inside an authorized root), optional segmentation_mode (auto default | legacy), export_slides_as_pitch_bend (default false), move_export_region_to_start (default false), overwrite, expected_revision. Returns note_count, game_note_count, legacy_note_count, game_window_count, fallback_range_count, warnings, bytes_written, sha256, snapshot_revision. Read-only: never edits the project, undo history or dirty state.",
+                        "warnings": ["GAME_MODEL_UNAVAILABLE", "GAME_ANALYSIS_FAILED", "GAME_EMPTY_SEGMENTATION", "GAME_SKIPPED_PITCH_SOURCE", "GAME_PITCH_RANGE_CLAMPED"]
+                    },
                     "preview_and_pitch_source": {
                         "set_midi_preview": "clip_id, enabled, optional take_id, gain_db, timbre (triangle|saw|soft_sine), polyphony, channels; affects GUI audition only, never rendered WAV output",
                         "attach_midi_pitch_source": "clip_id (target audio clip), source_clip_id (MIDI take with pitch_source.enabled), optional take_id, options {channels, flatten, fill_gaps}; one undo step",
@@ -2098,6 +2105,12 @@ pub async fn run(
         }
         EditorRequest::ExportAudio(request) => export::execute_export(host, request, cancel),
         EditorRequest::ExportMidi(request) => export::execute_export_midi(host, request, cancel),
+        EditorRequest::ExportPitchMidi(request) => {
+            export::execute_export_pitch_midi(host, request, cancel)
+        }
+        EditorRequest::PreviewPitchMidiExport(request) => {
+            export::execute_preview_pitch_midi_export(host, request)
+        }
         EditorRequest::Guide(request) => {
             if let Some(format) = request.format.as_deref() {
                 if !format.eq_ignore_ascii_case("markdown") && !format.eq_ignore_ascii_case("md") {

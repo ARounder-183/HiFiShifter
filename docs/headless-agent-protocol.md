@@ -50,7 +50,7 @@
 | `incomplete` | `execute_and_verify` | 是（无已知阻断） | 逐项核对 `unverified_steps`；有输出则 `hifs verify`；全部确认前不得报告成功 |
 | `blocked` | `fix_first` | 否 | 按 `errors[].details.remedies` 修复并重新预演 |
 
-`blocked` 表示已知有步骤会被当前状态或参数拒绝。`incomplete` 表示有步骤没有做语义预演（例如 `hfs_render_preview`、`hfs_export_midi`、报告或未知变量），**不等于 passed**；`action: execute_and_verify` 明确允许尝试执行并规定事后验证义务。`passed` 只表示每一步都得到了同一规划器的计划（含 `assumed` 步骤），不代表运行时不会失败（磁盘满、编码器错误等）。
+`blocked` 表示已知有步骤会被当前状态或参数拒绝。`incomplete` 表示有步骤没有做语义预演（例如 `hfs_render_preview`、`hfs_export_midi`、`hfs_export_pitch_midi`、`hfs_preview_pitch_midi_export`、报告或未知变量），**不等于 passed**；`action: execute_and_verify` 明确允许尝试执行并规定事后验证义务。`passed` 只表示每一步都得到了同一规划器的计划（含 `assumed` 步骤），不代表运行时不会失败（磁盘满、编码器错误等）。
 
 批处理中的 `hfs_edit` 在内存草稿上按顺序复用执行规划器；`hfs_export_audio` 复用执行路径的同一个导出规划器（只做校验与预算，不写盘、不建目录），被接受的步骤在 `plan` 里给出可序列化摘要（`snapshot_revision` / `frames` / `estimated_bytes` / `output_path` 等）；`hfs_wait_ready` 不执行，但把它的 postcondition 记为显式假设（step 的 `assumed: true` 与 `assumptions.targets`）。其它步骤只做 schema 检查并标为未模拟。步骤摘要里的 `checked` / `simulated`（`draft::apply` 语义模拟）、`planned`（规划器接受）与 `assumed`（显式假设）区分这几种情况。
 

@@ -1,7 +1,7 @@
 # HiFiShifter MCP 接口参考（当前实现合集）
 
-> 快照日期：2026-12-20
-> 当前工具数：**27**
+> 快照日期：2026-12-28
+> 当前工具数：**29**
 > 机器可读 Schema：[`docs/schemas/mcp-tools.schema.json`](schemas/mcp-tools.schema.json)
 > 使用流程与设计说明：[`docs/mcp.md`](mcp.md)
 > 语言约定：本页规范正文为简体中文；工具名、字段名、错误码、枚举和 JSON 标识保持英文。
@@ -102,6 +102,8 @@
 | 25 | `hfs_use_target` | 目标 | 将本 MCP 会话绑定到 `target_id`（`null` 解绑）；只影响本会话；目标消失返回 `MCP_TARGET_GONE`，绝不自动改绑 |
 | 26 | [`hfs_validate`](#518-hfs_validate) | 校验 | 只读校验当前工程或显式 `path` 的 `.hshp`，返回 `ok`/`summary`/`findings[]` |
 | 27 | [`hfs_plan_reference_pitch`](#519-hfs_plan_reference_pitch) | 调音 | 生成只读参考音高曲线计划；`contour` 逐帧跟随，`center` 只按中位数对齐并保留目标起伏 |
+| 28 | [`hfs_preview_pitch_midi_export`](#520-hfs_preview_pitch_midi_export) | 导出 | 只读音高线 MIDI 导出预览：音频覆盖秒数、GAME 窗口数与逐条覆盖 |
+| 29 | [`hfs_export_pitch_midi`](#521-hfs_export_pitch_midi) | 导出 | 把编辑后的音高线按范围导出为 `.mid`/`.midi`（GAME 智能分段，可选经典回退），不修改工程 |
 
 ### 3.1 插件版 MCP surface（v1 受控编辑）
 
@@ -116,7 +118,7 @@
 - 宿主拥有的几何/片段/轨道结构/MIDI/工程长度操作（Capture 的几何由捕获存储投影，同样不可写；`set_tempo` 仅在 Capture 可用），以及依赖 App-only 服务的操作，会在写入前整批以 `MCP_HOST_CAPABILITY_UNAVAILABLE` 或 `MCP_UNSUPPORTED_IN_PLUGIN` 拒绝，不会半 apply。失败恢复不推进 revision，成功后 revision 单调推进。`hfs_get_context.tool_availability` 与 `hfs_get_edit_capabilities.edit_operations` 按 target kind 计算且与 `operation_support_failure` 一致。
 - `hfs_editor_view` 只在目标有已附着编辑器视图时可用（否则 `VIEW_UNAVAILABLE`）；读字段不需要写权限，写字段需要 `control_ui`。`hfs_transport` 同样需要 `control_ui`，且宿主必须 advertise `transportControl`（否则 `MCP_HOST_CAPABILITY_UNAVAILABLE`）；支持 `play`、`stop`、`seek`，排队请求通过 `hfs_query(kind=playback)` 回读落点。
 - `hfs_settings` 支持读取有效/项目拉伸设置；`set_project_stretch` 需要 `edit_document` 和 `expected_revision`。`hfs_notebook` 支持读取和带 `edit_document` 的 fenced Agent section upsert/remove（保留人工笔记）；`hfs_history` 在本地历史 target 上支持带来源保护的 undo/redo（Capture 恒为本地历史），默认只撤销/重做 `source: agent` 步骤；DAW 拥有撤销栈时返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`，请使用宿主自己的撤销。
-- 插件支持的渲染/导出：`hfs_render_preview`（≤30 秒 WAV；`include_audio` 只产生 warning，不返回内联音频）、`hfs_export_audio`（`wav`/`mp3`/`flac`，必须显式 `track_ids`，`track_selection` 返回 `MCP_UNSUPPORTED_IN_PLUGIN`；`split_tracks_dir`、`collect_media_dir`、`project_copy_path`、`library_id`/`phrase_ids` 返回 `MCP_UNSUPPORTED_IN_PLUGIN`）和 `hfs_export_midi`（`.mid`/`.midi`，可按 `note_indices` 选择）。范围仅为当前 target 映射的时间线，不是整个 DAW 工程。`hfs_set_workspace` 设置本 MCP 会话输出目录；未配置时在插件私有输出根（每用户本地数据目录下 `mcp-plugin-workspace`）下创建 job 目录。输出必须在当前 target 的 `file_roots` 或该私有根内；`overwrite: true` 还需要 `allow_overwrite: true`，源媒体永不覆盖。预览/导出全进程并发为 1（另一个在跑时 `MCP_BUSY`），随 MCP 请求取消而中止；`expected_revision` 不匹配返回 `REVISION_CONFLICT`。
+- 插件支持的渲染/导出：`hfs_render_preview`（≤30 秒 WAV；`include_audio` 只产生 warning，不返回内联音频）、`hfs_export_audio`（`wav`/`mp3`/`flac`，必须显式 `track_ids`，`track_selection` 返回 `MCP_UNSUPPORTED_IN_PLUGIN`；`split_tracks_dir`、`collect_media_dir`、`project_copy_path`、`library_id`/`phrase_ids` 返回 `MCP_UNSUPPORTED_IN_PLUGIN`）、`hfs_export_midi`（`.mid`/`.midi`，可按 `note_indices` 选择）以及音高线导出的 `hfs_preview_pitch_midi_export` / `hfs_export_pitch_midi`。范围仅为当前 target 映射的时间线，不是整个 DAW 工程。`hfs_set_workspace` 设置本 MCP 会话输出目录；未配置时在插件私有输出根（每用户本地数据目录下 `mcp-plugin-workspace`）下创建 job 目录。输出必须在当前 target 的 `file_roots` 或该私有根内；`overwrite: true` 还需要 `allow_overwrite: true`，源媒体永不覆盖。预览/导出全进程并发为 1（另一个在跑时 `MCP_BUSY`），随 MCP 请求取消而中止；`expected_revision` 不匹配返回 `REVISION_CONFLICT`。
 - 工程生命周期（`hfs_project`、`hfs_save_project`）、voicebank、`hfs_plan_syllables`、`hfs_plan_reference_pitch`、`hfs_plan_arrangement`、`hfs_compare_preview` 等仍为 App-only，在插件里返回 `MCP_UNSUPPORTED_IN_PLUGIN`；宿主能力不足返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`。以 `hfs_get_context.tool_availability` 为准。
 - 新增错误码：`MCP_TARGET_REQUIRED`、`MCP_TARGET_GONE`、`MCP_UNSUPPORTED_IN_PLUGIN`、`MCP_HOST_CAPABILITY_UNAVAILABLE`、`MCP_TARGET_LOCKED`。
 - 插件调用审计按宿主 PID 写入用户数据目录的 `mcp/plugin-calls-<pid>.jsonl`（8 MB 轮转，保留一份 `plugin-calls-<pid>.1.jsonl`，不与 App 的 `calls.jsonl` 共写；只记录 tool/session/结果元数据，不含参数全文、token 或音频）。
@@ -551,6 +553,8 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 
 ### 5.16 `hfs_export_midi`
 
+> 只导出 MIDI Take（及选中的音符）；**编辑后的音高线**导出用 [`hfs_export_pitch_midi`](#521-hfs_export_pitch_midi)（预览用 `hfs_preview_pitch_midi_export`）。
+
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `clip_id` | string | 是 | 目标 MIDI Take 所在 Clip |
@@ -608,6 +612,43 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 返回 `ok`、`schema: "hifs-reference-pitch-plan/1"`、`plan_id`、`plan_kind: "reference_pitch"`、`revision`、`target_track_id`、`reference_track_id`、`mode`、`frame_period_ms`、`window`（请求窗口与帧对齐窗口）、`tolerance_cents`、`stats`、`center_shifts[]`、`segments[]`、`operations[]`、`unchanged_scope`、`acceptance` 与 `audition`（同窗三组 compare 的请求提示）。`stats` 含前后差异（`difference_before`/`difference_after` 的 mean/median/max 绝对值）、容差内帧数、目标/参考/可比有声帧数以及跳过原因；`segments[]` 给每段连续变更的帧范围与首尾值；`operations[]` 是可直接提交给 `hfs_edit.operations` 的 `write_curve`（`param: "pitch"`）列表。只影响窗口内的 pitch 曲线：窗口外帧、其他参数、其他根轨、参考轨与源媒体都不会改变。`center` 的 `center_shifts[]` 列出每段的参考/目标中位数与 `shift_cents`。`audition` 里的候选组带有这个 `plan_id`。
 
 错误：`INVALID_ARGUMENT`（不是根轨、同一轨、窗口无有效音高重叠帧、`tolerance_cents` 越界）；`PARAM_DISABLED`（compose 关闭）；`ANALYSIS_PENDING`（音高分析未完成，先 `hfs_wait_ready`）；`MCP_RESOURCE_LIMIT`（窗口超过 20,000 帧）；`PLAN_STALE`（compare preview 时计划已过期）。
+
+### 5.20 `hfs_preview_pitch_midi_export`
+
+只读音高线 MIDI 导出预览；与 App「导出为 MIDI」弹窗共用同一份内核规划，不读音频、不跑 FCPE/GAME、不写文件。
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `tracks` | `PitchMidiExportTrack[]` | 是 | 一至 4096 条导出范围；字段见下表 |
+
+`PitchMidiExportTrack`：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `track_id` | string | 是 | 持有音高曲线的轨道（参数选区时为所选轨道） |
+| `root_track_id` | string | 是 | 导出曲线的根轨（Compose 根轨组共享音高） |
+| `start_sec` | number | 是 | 工程绝对秒，区间起点（含） |
+| `end_sec` | number | 是 | 工程绝对秒，区间终点（不含），必须大于 `start_sec` |
+| `name` | string | 否 | MIDI 轨道名；省略时用时间线轨道名 |
+| `clip_id` | string | 否 | 非 Compose 轨道作为音高曲线回退的 Clip |
+
+返回：`ok`、`snapshot_revision`、`game_available`、`game_unavailable_reason`、`total_sec`、`audio_covered_sec`、`audio_uncovered_sec`、`game_window_count`、`game_unit_count`、`legacy_unit_count`、`tracks[]`（`name`、`start_sec`、`end_sec`、`audio_covered_sec`、`audio_uncovered_sec`、`game_window_count`）。不修改工程、撤销栈或 dirty 状态。
+
+### 5.21 `hfs_export_pitch_midi`
+
+把**编辑后的音高线**（不是 MIDI Take；MIDI Take 用 `hfs_export_midi`）导出为 `.mid`/`.midi`。与 App 导出弹窗同一内核路径：默认智能分段优先使用 GAME 音符边界，其余区段用经典曲线分段。
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `tracks` | `PitchMidiExportTrack[]` | 是 | 同 `hfs_preview_pitch_midi_export`；一至 4096 条 |
+| `output_path` | string | 是 | 授权根内的绝对 `.mid`/`.midi` 路径 |
+| `segmentation_mode` | string | 否 | `auto`（默认）：有音频覆盖的区段用 GAME 音符边界，其余用经典曲线分段；`legacy`：不读音频，完全走旧曲线扫描 |
+| `export_slides_as_pitch_bend` | boolean | 否 | 默认 `false`；开启后连续滑音保留在一个音符内并用弯音轮表示；关闭时完全不写弯音轮数据（含弯音灵敏度 RPN） |
+| `move_export_region_to_start` | boolean | 否 | 默认 `false`；开启后导出范围从 MIDI tick 0 开始，并把区域内生效的 BPM/拍号/音阶变化重定基到该起点 |
+| `overwrite` | boolean | 否 | 默认 false；覆盖已有目标需 true 且用户已开 `allow_overwrite` |
+| `expected_revision` | string | 否 | 提供时只导出该 revision 的快照，不符返回 `REVISION_CONFLICT` |
+
+返回：`ok`、`snapshot_revision`、`output_path`、`bytes_written`、`sha256`、`note_count`、`game_note_count`、`legacy_note_count`、`game_window_count`、`fallback_range_count`、`warnings[]`（`{code, message}`）、`elapsed_ms`、`segmentation_mode`、`export_slides_as_pitch_bend`、`move_export_region_to_start`。`warnings[].code`：`GAME_MODEL_UNAVAILABLE`、`GAME_ANALYSIS_FAILED`、`GAME_EMPTY_SEGMENTATION`、`GAME_SKIPPED_PITCH_SOURCE`、`GAME_PITCH_RANGE_CLAMPED`。导出是只读操作：不写 `take.syllable_analysis` / `game_block_baseline`，不修改工程、撤销栈或 dirty 状态；文件以原子方式发布。`no_pitch_data` 返回 `PITCH_UNAVAILABLE`；`pitch_midi_export_busy` 返回 `MCP_BUSY`。
 
 ## 6. Voicebank 工具（P0/P1/P2）
 

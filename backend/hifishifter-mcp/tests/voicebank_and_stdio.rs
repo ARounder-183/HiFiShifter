@@ -280,13 +280,15 @@ async fn stdio_bridge_proxies_handshake_and_all_tools_over_loopback_http() {
         .collect();
     assert_eq!(responses.len(), 3);
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 27);
+    assert_eq!(tools.len(), 29);
     for expected in [
         "hfs_list_targets",
         "hfs_use_target",
         "hfs_get_context",
         "hfs_get_guide",
         "hfs_export_midi",
+        "hfs_export_pitch_midi",
+        "hfs_preview_pitch_midi_export",
         "hfs_set_workspace",
         "hfs_get_edit_capabilities",
         "hfs_query",

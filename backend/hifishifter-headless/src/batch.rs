@@ -1171,6 +1171,8 @@ fn tool_preserves_timeline(tool: &str) -> bool {
             | "hfs_list_targets"
             | "hfs_export_audio"
             | "hfs_export_midi"
+            | "hfs_export_pitch_midi"
+            | "hfs_preview_pitch_midi_export"
             | "hfs_render_preview"
             | "hfs_compare_preview"
             | "hfs_wait_ready"
@@ -2427,6 +2429,7 @@ fn resolve_tool_paths(tool: &str, arguments: &mut Value, workspace: &Path) {
             "project_copy_path",
         ],
         "hfs_export_midi" => &["output_path"],
+        "hfs_export_pitch_midi" => &["output_path"],
         "hfs_render_preview" => &["output_wav_path"],
         _ => &[],
     };

@@ -75,6 +75,16 @@
 
 预算：`.mid` 文件 ≤64 MiB、≤256 轨、每文件 ≤200000 音符与 ≤1000000 表情事件；导入/替换还受每批写入预算（4096 音符、4096 表情事件、262144 字节）限制。超限返回 `MCP_RESOURCE_LIMIT`（`details.reason="midi_budget_exceeded"`），在写入前拒绝。
 
+## 音高线导出 MIDI
+
+`hfs_export_midi` 只导出 MIDI Take 的音符；要把**编辑后的音高线**（参数帧）导出成 MIDI，使用独立工具 `hfs_export_pitch_midi`（不是 `hfs_edit` 操作）。两者互不影响。
+
+1. **确定范围**：读 `hfs_query(kind=clips)` / `tracks`，每个 `tracks[]` 项传 `track_id`、`root_track_id`、`start_sec`、`end_sec`（工程绝对秒），可选 `name`、`clip_id`。Compose 根轨按 `root_track_id` 去重（同根轨多段合一条）；非 Compose 轨道带 `clip_id` 作为曲线回退。参数编辑器选区用 `track_id = root_track_id` 且不带 `clip_id`。
+2. **先预览**：`hfs_preview_pitch_midi_export` 只读返回 `game_available`、`audio_covered_sec`、`audio_uncovered_sec`、`game_window_count`、`game_unit_count`、`legacy_unit_count` 与逐条 `tracks[]`。不读音频、不跑推理。没有音频覆盖或模型不可用时 `auto` 会走经典曲线分段。
+3. **导出**：`hfs_export_pitch_midi` 传 `tracks`、`output_path`（授权根内绝对 `.mid`/`.midi`），可选 `segmentation_mode`（`auto` 默认：有音频处用 GAME 音符边界、其余经典分段；`legacy` 不读音频）、`export_slides_as_pitch_bend`（默认 false；关闭时完全不写弯音轮，含灵敏度 RPN）、`move_export_region_to_start`（默认 false；开启时导出从 tick 0 开始并重定基速度图）、`expected_revision`、`overwrite`。返回 `snapshot_revision`、`bytes_written`、`sha256`、`note_count`、`game_note_count`、`legacy_note_count`、`game_window_count`、`fallback_range_count`、`warnings[]`、`elapsed_ms`。
+4. **看警告**：`warnings[].code` 为 `GAME_MODEL_UNAVAILABLE` / `GAME_ANALYSIS_FAILED` / `GAME_EMPTY_SEGMENTATION` / `GAME_SKIPPED_PITCH_SOURCE` / `GAME_PITCH_RANGE_CLAMPED` 时导出仍成功（对应区段回退经典分段）。想强制旧算法或复现旧结果时传 `segmentation_mode: "legacy"`。
+5. **只读边界**：导出不写 `take.syllable_analysis` / `game_block_baseline`，不改工程、撤销栈或 dirty 状态；文件原子发布；已有目标默认 `MCP_OVERWRITE_DENIED`。不要用 `hfs_export_midi` 代替（它只读 MIDI Take，会返回 `NOT_A_MIDI_TAKE` 等错误）。
+
 ## 什么时候转到其他流程
 
 - 照谱修音频时，按工程秒对应有声段，走[工程编辑](project-edit.md)。`set_midi_pitch_source` 控制本 Take 自己的来源状态；要把另一条 MIDI Clip 的音符挂到音频 Clip 用 `attach_midi_pitch_source`，要生成独立片段用 `bake_midi_pitch_source`。拼字时把主旋律交给[对拍与扒谱](beat-transcription.md)，另核歌词和发音边界。

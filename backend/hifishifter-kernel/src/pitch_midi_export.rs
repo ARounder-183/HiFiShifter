@@ -530,10 +530,11 @@ fn group_windows(planned: &[Option<PlannedTrack>], members: &[(usize, usize)]) -
 fn resolve_game_segments(
     timeline: &TimelineState,
     planned: &[Option<PlannedTrack>],
+    external_cancel: &dyn Fn() -> bool,
 ) -> Result<GameResolution, String> {
     let model = game_model_availability();
     let model_dir = model.as_ref().ok().map(PathBuf::as_path);
-    let cancel = || pitch_midi_export_cancelled();
+    let cancel = || pitch_midi_export_cancelled() || external_cancel();
     let progress = |done: usize, total: usize| {
         set_pitch_midi_export_progress(STAGE_GAME, done, total, None);
     };
@@ -863,15 +864,19 @@ fn assemble_track_candidates(
 }
 
 /// 读曲线 → 规划 → GAME 绑定 → 候选装配。host 的 export 包装只负责编码与落盘。
-pub(crate) fn compute_pitch_midi_candidates(
+/// `external_cancel` 是宿主传入的额外取消探针（MCP 请求取消）；App 弹窗传恒 false
+/// 的闭包，只靠进程级标志。
+pub(crate) fn compute_pitch_midi_candidates_with_cancel(
     timeline: &TimelineState,
     entries: &[MidiExportTrackEntry],
     mode: PitchMidiSegmentationMode,
     export_slides_as_pitch_bend: bool,
+    external_cancel: &dyn Fn() -> bool,
 ) -> Result<PitchMidiExportCandidates, String> {
+    let cancelled = || pitch_midi_export_cancelled() || external_cancel();
     let mut planned: Vec<Option<PlannedTrack>> = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
-        if pitch_midi_export_cancelled() {
+        if cancelled() {
             return Err("cancelled".into());
         }
         set_pitch_midi_export_progress(STAGE_READING, index, entries.len(), None);
@@ -887,11 +892,11 @@ pub(crate) fn compute_pitch_midi_candidates(
             Err(_) => planned.push(None),
         }
     }
-    if pitch_midi_export_cancelled() {
+    if cancelled() {
         return Err("cancelled".into());
     }
     let resolution = if mode == PitchMidiSegmentationMode::Auto {
-        Some(resolve_game_segments(timeline, &planned)?)
+        Some(resolve_game_segments(timeline, &planned, external_cancel)?)
     } else {
         None
     };
