@@ -105,16 +105,33 @@ pub fn projected_note_spans(clip: &Clip, take: &ClipTake, frame_period_ms: f64) 
     let Some((spans, _source)) = source_note_spans(take) else {
         return Vec::new();
     };
+    let source_spans: Vec<(f64, f64)> = spans
+        .into_iter()
+        .map(|span| (span.start_sec, span.end_sec))
+        .collect();
+    projected_note_spans_from_source_spans(clip, take, &source_spans, frame_period_ms)
+}
+
+/// 与 [projected_note_spans] 相同的唯一投影公式，输入直接是源域区间。
+///
+/// GAME 导出只借音符边界，不应伪造一个 TakeSyllableAnalysis 只为走投影；这个
+/// 入口让两条路径共用同一份循环拆分 / 反向 / 速率投影，避免公式漂移。
+pub fn projected_note_spans_from_source_spans(
+    clip: &Clip,
+    take: &ClipTake,
+    source_spans: &[(f64, f64)],
+    frame_period_ms: f64,
+) -> Vec<(f64, f64)> {
     let projection = ClipProjection::from_clip_take(clip, take);
     let frame_period_ms = frame_period_ms.max(0.1);
     let mut out = Vec::new();
-    for span in spans {
+    for &(source_start, source_end) in source_spans {
         let base = TakeSpan {
             clip_id: clip.id.clone(),
             take_id: take.id.clone(),
             cycle: 0,
-            source_start_sec: span.start_sec,
-            source_end_sec: span.end_sec,
+            source_start_sec: source_start,
+            source_end_sec: source_end,
             syllable_id: None,
             label: BlockLabel::Syllable,
         };

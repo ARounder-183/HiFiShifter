@@ -12,7 +12,7 @@ use crate::pitch_editing::transpose_midi_by_scale_steps;
 use crate::state::TimelineState;
 
 use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -351,6 +351,16 @@ pub struct MidiExportTrackEntry {
     pub clip_id: Option<String>,
 }
 
+/// 音高线导出时的音符分段策略。缺省为 `Auto`，旧客户端不传也会获得 GAME 改进。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PitchMidiSegmentationMode {
+    #[default]
+    Auto,
+    /// 显式逃生门：完全沿用旧版曲线扫描，不读取音频。
+    Legacy,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct MidiExportRequest {
     #[serde(alias = "outputPath")]
@@ -363,6 +373,8 @@ pub struct MidiExportRequest {
     pub base_scale: String,
     #[serde(alias = "projectScaleNotes")]
     pub project_scale_notes: Vec<u8>,
+    #[serde(default, alias = "segmentationMode")]
+    pub segmentation_mode: PitchMidiSegmentationMode,
 }
 
 // ── 内部结构 ──────────────────────────────────────────────────────────────────
@@ -784,27 +796,6 @@ pub(crate) fn emit_note_events(
     result
 }
 
-/// 把整条（或切片）音高曲线按旧算法转成 MIDI 轨道事件。
-fn pitch_curve_to_track_events(
-    pitch_values: &[f32],
-    frame_period_ms: f64,
-    start_sec: f64,
-    channel: u8,
-    tick_converter: &TempoTickConverter,
-) -> Vec<TrackEvent<'static>> {
-    if pitch_values.is_empty() {
-        return Vec::new();
-    }
-    let candidates = collect_legacy_candidates(pitch_values, frame_period_ms, 0);
-    emit_note_events(
-        &candidates,
-        frame_period_ms,
-        start_sec,
-        channel,
-        tick_converter,
-    )
-}
-
 /// 移动平均平滑，减少逐帧抖动。
 fn smooth_curve(values: &[f32], window: usize) -> Vec<f32> {
     if values.is_empty() || window <= 1 {
@@ -1076,7 +1067,7 @@ fn denominator_to_midi_pow2(denominator: u32) -> u8 {
 fn read_pitch_for_track(
     timeline: &crate::state::TimelineState,
     entry: &MidiExportTrackEntry,
-) -> Result<(Vec<f32>, f64), String> {
+) -> Result<(Vec<f32>, f64, f64), String> {
     let root_id = &entry.root_track_id;
     let params = timeline
         .params_by_root_track
@@ -1131,7 +1122,8 @@ fn read_pitch_for_track(
         }
     }
 
-    Ok((pitch, fp))
+    let origin_sec = start_frame as f64 * fp / 1000.0;
+    Ok((pitch, fp, origin_sec))
 }
 
 // ── 从单个 clip 读取音高（非 Compose 轨道的 fallback） ────────────────────────
@@ -1295,17 +1287,29 @@ fn read_pitch_for_clip(
 /// - 非 Compose 轨道：track 级曲线通常只是全零占位，因此当请求带有
 ///   `clip_id` 时，自动退回 clip 级读取：MIDI clip 直接展开音符，音频 clip
 ///   按需运行 FCPE。这样用户无需手动开启 Compose 也能完成导出。
+#[cfg(test)]
 fn read_pitch_for_export(
     timeline: &TimelineState,
     entry: &MidiExportTrackEntry,
 ) -> Result<(Vec<f32>, f64), String> {
+    read_pitch_for_export_with_basis(timeline, entry)
+        .map(|read| (read.values, read.frame_period_ms))
+}
+
+/// 与 [read_pitch_for_export] 同一优先级，但把读取依据与真实原点一起带出来。
+/// 新导出管线需要据此决定音频单元（track 级与 clip 级覆盖范围不同），并避免
+/// 把帧对齐前的 `entry.start_sec` 当作曲线第 0 帧的时间。
+/// 是否优先尝试 clip 级音高读取（与旧导出优先级一致，不触发 FCPE）。
+pub(crate) fn prefers_clip_pitch_source(
+    timeline: &TimelineState,
+    entry: &MidiExportTrackEntry,
+) -> bool {
     let compose_enabled = timeline
         .tracks
         .iter()
         .find(|track| track.id == entry.root_track_id)
         .map(|track| track.compose_enabled)
         .unwrap_or(false);
-
     let track_has_pitch = timeline
         .params_by_root_track
         .get(&entry.root_track_id)
@@ -1314,16 +1318,47 @@ fn read_pitch_for_export(
                 || params.pitch_edit.iter().any(|value| *value > 0.0)
         })
         .unwrap_or(false);
+    entry.clip_id.is_some() && (!compose_enabled || !track_has_pitch)
+}
 
-    if entry.clip_id.is_some() && (!compose_enabled || !track_has_pitch) {
+pub(crate) fn read_pitch_for_export_with_basis(
+    timeline: &TimelineState,
+    entry: &MidiExportTrackEntry,
+) -> Result<crate::pitch_midi_export::PitchCurveRead, String> {
+    use crate::pitch_midi_export::{PitchBasis, PitchCurveRead};
+
+    if prefers_clip_pitch_source(timeline, entry) {
         // clip 级读取失败时继续尝试 track 级数据，避免丢失已有的音高编辑
         // （因此这里刻意只处理 `Ok`，失败落到下面的 track 级路径）。
-        if let Ok(values) = read_pitch_for_clip(timeline, entry) {
-            return Ok(values);
+        if let Ok((values, frame_period_ms)) = read_pitch_for_clip(timeline, entry) {
+            let clip_id = entry.clip_id.clone().unwrap_or_default();
+            let from_midi_notes = timeline
+                .clips
+                .iter()
+                .find(|clip| clip.id == clip_id)
+                .and_then(|clip| clip.pitch_source_notes())
+                .is_some();
+            let basis = if from_midi_notes {
+                PitchBasis::ClipMidiNotes { clip_id }
+            } else {
+                PitchBasis::ClipAudio { clip_id }
+            };
+            return Ok(PitchCurveRead {
+                values,
+                frame_period_ms,
+                origin_sec: entry.start_sec,
+                basis,
+            });
         }
     }
 
-    read_pitch_for_track(timeline, entry)
+    let (values, frame_period_ms, origin_sec) = read_pitch_for_track(timeline, entry)?;
+    Ok(PitchCurveRead {
+        values,
+        frame_period_ms,
+        origin_sec,
+        basis: PitchBasis::TrackCurve,
+    })
 }
 
 // ── 主入口 ────────────────────────────────────────────────────────────────────
@@ -1354,7 +1389,22 @@ pub fn export_pitch_to_midi(
     timeline: &TimelineState,
     request: MidiExportRequest,
 ) -> serde_json::Value {
+    let started = std::time::Instant::now();
+    let _export_run = match crate::pitch_midi_export::begin_pitch_midi_export() {
+        Ok(run) => run,
+        Err(error) => return serde_json::json!({"ok": false, "error": error}),
+    };
     let timeline = timeline.clone();
+    let computed = match crate::pitch_midi_export::compute_pitch_midi_candidates(
+        &timeline,
+        &request.tracks,
+        request.segmentation_mode,
+    ) {
+        Ok(computed) => computed,
+        Err(error) => {
+            return serde_json::json!({"ok": false, "error": error});
+        }
+    };
 
     let channels = assign_channels(request.tracks.len());
     let mut midi_tracks: Vec<Vec<TrackEvent<'static>>> =
@@ -1370,53 +1420,32 @@ pub fn export_pitch_to_midi(
     let tick_converter = TempoTickConverter::new(&timeline, request.bpm);
 
     let mut any_pitch_data = false;
+    let mut note_count = 0usize;
 
     for (idx, entry) in request.tracks.iter().enumerate() {
         let channel = channels[idx];
-
         let name_bytes: &'static [u8] = intern_track_name(&entry.name);
-
-        let (pitch_values, fp) = match read_pitch_for_export(&timeline, entry) {
-            Ok(v) => v,
-            Err(_) => {
-                midi_tracks.push(vec![
-                    TrackEvent {
-                        delta: delta_u28(0),
-                        kind: TrackEventKind::Meta(MetaMessage::TrackName(name_bytes)),
-                    },
-                    TrackEvent {
-                        delta: delta_u28(0),
-                        kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
-                    },
-                ]);
-                continue;
-            }
-        };
-
-        let has_pitch = pitch_values.iter().any(|v| *v > 0.0);
-        any_pitch_data = any_pitch_data || has_pitch;
-
         let mut events = vec![TrackEvent {
             delta: delta_u28(0),
             kind: TrackEventKind::Meta(MetaMessage::TrackName(name_bytes)),
         }];
-
-        if has_pitch {
-            let track_events = pitch_curve_to_track_events(
-                &pitch_values,
-                fp,
-                entry.start_sec,
-                channel,
-                &tick_converter,
-            );
-            events.extend(track_events);
+        if let Some(track_candidates) = computed.tracks.get(idx).and_then(Option::as_ref) {
+            any_pitch_data = any_pitch_data || track_candidates.has_pitch;
+            if track_candidates.has_pitch {
+                note_count += track_candidates.candidates.len();
+                events.extend(emit_note_events(
+                    &track_candidates.candidates,
+                    track_candidates.frame_period_ms,
+                    track_candidates.origin_sec,
+                    channel,
+                    &tick_converter,
+                ));
+            }
         }
-
         events.push(TrackEvent {
             delta: delta_u28(0),
             kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
         });
-
         midi_tracks.push(events);
     }
 
@@ -1435,7 +1464,7 @@ pub fn export_pitch_to_midi(
         }
     }
 
-    // 写入 SMF
+    crate::pitch_midi_export::set_pitch_midi_export_encoding_stage();
     let smf = Smf {
         header: Header::new(
             Format::Parallel,
@@ -1454,14 +1483,23 @@ pub fn export_pitch_to_midi(
     match smf.write_std(&mut file) {
         Ok(_) => {
             let _ = file.flush();
-            serde_json::json!({"ok": true})
+            serde_json::json!({
+                "ok": true,
+                "outputPath": request.output_path,
+                "noteCount": note_count,
+                "gameNoteCount": computed.game_note_count,
+                "legacyNoteCount": computed.legacy_note_count,
+                "gameWindowCount": computed.game_window_count,
+                "fallbackRangeCount": computed.fallback_range_count,
+                "warnings": computed.warnings,
+                "elapsedMs": started.elapsed().as_millis() as u64,
+            })
         }
         Err(e) => {
             serde_json::json!({"ok": false, "error": format!("midi_write_error: {}", e)})
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::TempoTickConverter;
@@ -1712,7 +1750,8 @@ mod tests {
     fn export_curve_fixture(values: &[f32]) -> serde_json::Value {
         let timeline = TimelineState::default();
         let converter = TempoTickConverter::new(&timeline, 120.0);
-        let events = super::pitch_curve_to_track_events(values, 5.0, 0.0, 0, &converter);
+        let candidates = super::collect_legacy_candidates(values, 5.0, 0);
+        let events = super::emit_note_events(&candidates, 5.0, 0.0, 0, &converter);
         event_snapshot(&events)
     }
 
@@ -1753,16 +1792,13 @@ mod tests {
                 "vibrato",
                 pattern.iter().copied().cycle().take(192).collect(),
             ),
-            (
-                "glide",
-                (0..60).map(|i| 60.0 + i as f32 * 0.02).collect(),
-            ),
+            ("glide", (0..60).map(|i| 60.0 + i as f32 * 0.02).collect()),
             ("two_notes", two_notes),
             ("same_pitch", vec![60.0f32; 100]),
             ("short_note", vec![60.0f32; 10]),
         ];
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/midi_export");
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/midi_export");
         for (name, values) in cases {
             let actual = export_curve_fixture(&values);
             let raw = std::fs::read_to_string(dir.join(format!("{name}.json")))
@@ -1770,5 +1806,59 @@ mod tests {
             let expected: serde_json::Value = serde_json::from_str(&raw).unwrap();
             assert_eq!(actual, expected, "characterization fixture {name} changed");
         }
+    }
+
+    #[test]
+    fn track_pitch_read_exposes_the_frame_aligned_origin() {
+        use super::{read_pitch_for_track, MidiExportTrackEntry};
+        let mut timeline = TimelineState::default();
+        let root = timeline.tracks[0].id.clone();
+        timeline.ensure_params_for_root(&root);
+        if let Some(params) = timeline.params_by_root_track.get_mut(&root) {
+            params.pitch_orig = vec![60.0; 32];
+            params.pitch_edit = vec![0.0; 32];
+        }
+        let entry = MidiExportTrackEntry {
+            track_id: root.clone(),
+            root_track_id: root,
+            name: "Lead".into(),
+            start_sec: 0.007,
+            end_sec: 0.100,
+            clip_id: None,
+        };
+        let (_, frame_period_ms, origin_sec) = read_pitch_for_track(&timeline, &entry).unwrap();
+        assert_eq!(frame_period_ms, 5.0);
+        assert!((origin_sec - 0.005).abs() < 1e-12);
+    }
+
+    #[test]
+    fn old_export_requests_default_to_auto_segmentation() {
+        let request: super::MidiExportRequest = serde_json::from_value(serde_json::json!({
+            "outputPath": "out.mid",
+            "tracks": [],
+            "bpm": 120.0,
+            "beatsPerBar": 4,
+            "baseScale": "C",
+            "projectScaleNotes": []
+        }))
+        .unwrap();
+        assert_eq!(
+            request.segmentation_mode,
+            super::PitchMidiSegmentationMode::Auto
+        );
+        let explicit: super::MidiExportRequest = serde_json::from_value(serde_json::json!({
+            "outputPath": "out.mid",
+            "tracks": [],
+            "bpm": 120.0,
+            "beatsPerBar": 4,
+            "baseScale": "C",
+            "projectScaleNotes": [],
+            "segmentationMode": "legacy"
+        }))
+        .unwrap();
+        assert_eq!(
+            explicit.segmentation_mode,
+            super::PitchMidiSegmentationMode::Legacy
+        );
     }
 }
