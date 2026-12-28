@@ -369,7 +369,8 @@ pub struct MidiExportRequest {
 
 const TICKS_PER_BEAT: u16 = 480;
 const DEFAULT_VELOCITY: u8 = 100;
-const PITCH_BEND_RANGE_CENTS: f32 = 200.0; // ±2 半音 = ±200 音分
+const LEGACY_PITCH_BEND_RANGE_SEMITONES: u8 = 2;
+const MAX_PITCH_BEND_RANGE_SEMITONES: u8 = 24;
 const GM_LEAD_1_SQUARE: u8 = 80; // General MIDI Program: Lead 1 (Square)
 const CHILD_CENTS_PREFIX: &str = "child_pitch_offset_cents@";
 const CHILD_DEGREES_PREFIX: &str = "child_pitch_offset_degrees@";
@@ -442,8 +443,9 @@ fn scale_to_key_signature(base_scale: &str) -> (i8, bool) {
 
 // ── 音分 → 弯音轮 raw 值 ─────────────────────────────────────────────────────
 
-fn cents_to_bend_raw(cents_diff: f32) -> u16 {
-    let raw = (cents_diff / PITCH_BEND_RANGE_CENTS * 8192.0 + 8192.0).round() as i32;
+fn cents_to_bend_raw(cents_diff: f32, range_cents: f32) -> u16 {
+    let range_cents = range_cents.max(1.0);
+    let raw = (cents_diff / range_cents * 8192.0 + 8192.0).round() as i32;
     raw.clamp(0, 16383) as u16
 }
 
@@ -467,42 +469,83 @@ const STABLE_CENTS_THRESHOLD: f32 = 10.0;
 /// 稳定性检测：需要连续多少帧稳定才触发切分。
 const STABILITY_FRAMES: usize = 8;
 
-/// 将一帧音高数据转为 MIDI 轨道事件。
+/// 单个候选音符的来源。GAME 只借边界，音高和弯音仍来自当前音高曲线。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CandidateOrigin {
+    Game,
+    Legacy,
+}
+
+/// 一段将被写入 MIDI 的候选音符。`pitches` 是仅在本候选范围内平滑后的音高，
+/// 因此相邻候选之间不会互相污染（GAME 边界是硬边界）。
+#[derive(Debug, Clone)]
+pub(crate) struct NoteCandidate {
+    pub start_idx: usize,
+    pub end_idx: usize,
+    pub min_pitch: f32,
+    pub max_pitch: f32,
+    pub origin: CandidateOrigin,
+    pub(crate) pitches: Vec<f32>,
+}
+
+impl NoteCandidate {
+    pub(crate) fn base_semitone(&self) -> u8 {
+        ((self.min_pitch + self.max_pitch) / 2.0)
+            .round()
+            .clamp(0.0, 127.0) as u8
+    }
+}
+
+/// 在候选范围内做与旧路径相同的 3 帧移动平均并计算 min/max。
 ///
-/// 算法（弯音轮滑音合并）：
-/// - 先用移动平均平滑曲线，减少逐帧抖动（只对正值邻居求平均，不跨越无声段）
-/// - 扫描有声音段（`finite && > 0`），跟踪当前候选音符内的 min/max 音高
-/// - 当音高跨度超过 MAX_NOTE_SPAN_SEMITONES 时，关闭当前候选并开始新候选
-/// - 当音高在某个半音附近稳定（|cents| < STABLE_CENTS_THRESHOLD 且连续
-///   ≥ STABILITY_FRAMES 帧）且该半音与当前候选的基准半音不同时，关闭候选并开始
-///   新候选——保证稳定音高处产生干净音符
-/// - 每个候选音符的基准半音 = round((min+max)/2)，弯音轮按帧跟随实际音高
-/// - 丢弃短于 MIN_NOTE_DURATION_MS 的音符
-fn pitch_curve_to_track_events(
+/// 平滑只消费 `values[start_idx..end_idx]`，不会跨过 GAME 边界取邻居。没有
+/// 任何正音高帧时返回 `None`（空候选不产生音符）。
+pub(crate) fn candidate_for_range(
+    values: &[f32],
+    start_idx: usize,
+    end_idx: usize,
+    origin: CandidateOrigin,
+) -> Option<NoteCandidate> {
+    if start_idx >= end_idx || end_idx > values.len() {
+        return None;
+    }
+    let smoothed = smooth_curve(&values[start_idx..end_idx], SMOOTH_WINDOW);
+    let mut min_pitch = f32::INFINITY;
+    let mut max_pitch = f32::NEG_INFINITY;
+    for &pitch in &smoothed {
+        if pitch.is_finite() && pitch > 0.0 {
+            min_pitch = min_pitch.min(pitch);
+            max_pitch = max_pitch.max(pitch);
+        }
+    }
+    if !min_pitch.is_finite() {
+        return None;
+    }
+    Some(NoteCandidate {
+        start_idx,
+        end_idx,
+        min_pitch,
+        max_pitch,
+        origin,
+        pitches: smoothed,
+    })
+}
+
+/// 旧算法 Phase 1-2：平滑 + 扫描阈值，返回纯候选。
+///
+/// `start_index` 是传入切片在整条导出曲线中的起始下标；候选下标会加回它。
+/// 传入的切片本身就是硬边界：平滑与扫描都只在这段切片里进行。
+pub(crate) fn collect_legacy_candidates(
     pitch_values: &[f32],
     frame_period_ms: f64,
-    start_sec: f64,
-    channel: u8,
-    tick_converter: &TempoTickConverter,
-) -> Vec<TrackEvent<'static>> {
+    start_index: usize,
+) -> Vec<NoteCandidate> {
     if pitch_values.is_empty() {
         return Vec::new();
     }
-
     let fp = frame_period_ms.max(1e-6);
     let n = pitch_values.len();
-
-    // ── Phase 1: 平滑 ──────────────────────────────────────────────────────
     let smoothed = smooth_curve(pitch_values, SMOOTH_WINDOW);
-
-    // ── Phase 2: 构建音符候选 ──────────────────────────────────────────────
-    struct NoteCandidate {
-        start_idx: usize,
-        end_idx: usize, // exclusive
-        min_pitch: f32,
-        max_pitch: f32,
-    }
-
     let mut candidates: Vec<NoteCandidate> = Vec::new();
     let mut i: usize = 0;
 
@@ -572,15 +615,52 @@ fn pitch_curve_to_track_events(
         let dur_ms = (end_idx - cand_start) as f64 * fp;
         if dur_ms >= MIN_NOTE_DURATION_MS {
             candidates.push(NoteCandidate {
-                start_idx: cand_start,
-                end_idx,
+                start_idx: start_index + cand_start,
+                end_idx: start_index + end_idx,
                 min_pitch: cand_min,
                 max_pitch: cand_max,
+                origin: CandidateOrigin::Legacy,
+                pitches: smoothed[cand_start..end_idx].to_vec(),
             });
         }
     }
 
-    // ── Phase 3: 生成 MIDI 事件 ────────────────────────────────────────────
+    candidates
+}
+
+/// 一条轨道上所有候选需要的弯音轮量程（半音）以及是否触顶钳制。
+pub(crate) fn pitch_bend_range_semitones(candidates: &[NoteCandidate]) -> (u8, bool) {
+    let mut max_abs_cents = 0.0f32;
+    for candidate in candidates {
+        let base = candidate.base_semitone() as f32;
+        for &pitch in &candidate.pitches {
+            if pitch.is_finite() && pitch > 0.0 {
+                max_abs_cents = max_abs_cents.max((pitch - base).abs() * 100.0);
+            }
+        }
+    }
+    let required = (max_abs_cents / 100.0).ceil();
+    let required = if required.is_finite() {
+        required.max(0.0) as u32
+    } else {
+        0
+    };
+    let clamped = required > MAX_PITCH_BEND_RANGE_SEMITONES as u32;
+    let semitones = required
+        .min(MAX_PITCH_BEND_RANGE_SEMITONES as u32)
+        .max(LEGACY_PITCH_BEND_RANGE_SEMITONES as u32) as u8;
+    (semitones, clamped)
+}
+
+/// 将候选音符转成 MIDI 轨道事件（Program、RPN、NoteOn/Off、逐帧弯音）。
+pub(crate) fn emit_note_events(
+    candidates: &[NoteCandidate],
+    frame_period_ms: f64,
+    start_sec: f64,
+    channel: u8,
+    tick_converter: &TempoTickConverter,
+) -> Vec<TrackEvent<'static>> {
+    let fp = frame_period_ms.max(1e-6);
     let mut events: Vec<(u64, TrackEvent<'static>)> = Vec::new();
 
     // Program Change: Lead 1 (Square) at tick 0
@@ -597,15 +677,18 @@ fn pitch_curve_to_track_events(
         },
     ));
 
-    let has_pitch_bend = candidates.iter().any(|c| {
-        let span = c.max_pitch - c.min_pitch;
+    let has_pitch_bend = candidates.iter().any(|candidate| {
+        let span = candidate.max_pitch - candidate.min_pitch;
         span > 0.01
-            || smoothed[c.start_idx..c.end_idx]
+            || candidate
+                .pitches
                 .iter()
                 .any(|&p| p > 0.0 && (p - p.round()).abs() * 100.0 > 0.5)
     });
+    let (bend_semitones, _) = pitch_bend_range_semitones(candidates);
+    let bend_range_cents = bend_semitones as f32 * 100.0;
 
-    // RPN: Pitch Bend Sensitivity = ±2 semitones
+    // RPN: Pitch Bend Sensitivity
     if has_pitch_bend {
         let cc = |ctrl: u8, val: u8| TrackEvent {
             delta: delta_u28(0),
@@ -619,21 +702,17 @@ fn pitch_curve_to_track_events(
         };
         events.push((0, cc(101, 0)));
         events.push((0, cc(100, 0)));
-        events.push((0, cc(6, 2)));
+        events.push((0, cc(6, bend_semitones)));
         events.push((0, cc(38, 0)));
     }
 
-    for cand in &candidates {
-        let base_semi = ((cand.min_pitch + cand.max_pitch) / 2.0)
-            .round()
-            .clamp(0.0, 127.0) as u8;
-
-        let note_start_sec = start_sec + cand.start_idx as f64 * fp / 1000.0;
-        let note_end_sec = start_sec + cand.end_idx as f64 * fp / 1000.0;
+    for candidate in candidates {
+        let base_semi = candidate.base_semitone();
+        let note_start_sec = start_sec + candidate.start_idx as f64 * fp / 1000.0;
+        let note_end_sec = start_sec + candidate.end_idx as f64 * fp / 1000.0;
         let start_tick = tick_converter.sec_to_ticks(note_start_sec);
         let end_tick = tick_converter.sec_to_ticks(note_end_sec);
 
-        // NoteOn
         events.push((
             start_tick,
             TrackEvent {
@@ -647,8 +726,6 @@ fn pitch_curve_to_track_events(
                 },
             },
         ));
-
-        // NoteOff
         events.push((
             end_tick,
             TrackEvent {
@@ -663,20 +740,18 @@ fn pitch_curve_to_track_events(
             },
         ));
 
-        // 逐帧弯音轮（仅当 has_pitch_bend 时）
         if has_pitch_bend {
             let mut last_bend_raw: Option<u16> = None;
-            for fi in cand.start_idx..cand.end_idx {
-                let p = smoothed[fi];
-                if !p.is_finite() || p <= 0.0 {
+            for (offset, &pitch) in candidate.pitches.iter().enumerate() {
+                if !pitch.is_finite() || pitch <= 0.0 {
                     continue;
                 }
-                let cents_diff = (p - base_semi as f32) * 100.0;
-                let cents_clamped =
-                    cents_diff.clamp(-PITCH_BEND_RANGE_CENTS, PITCH_BEND_RANGE_CENTS);
-                let bend_raw = cents_to_bend_raw(cents_clamped);
+                let cents_diff = (pitch - base_semi as f32) * 100.0;
+                let cents_clamped = cents_diff.clamp(-bend_range_cents, bend_range_cents);
+                let bend_raw = cents_to_bend_raw(cents_clamped, bend_range_cents);
                 if last_bend_raw != Some(bend_raw) {
                     last_bend_raw = Some(bend_raw);
+                    let fi = candidate.start_idx + offset;
                     let t = start_sec + fi as f64 * fp / 1000.0;
                     let tick = tick_converter.sec_to_ticks(t);
                     events.push((
@@ -696,7 +771,7 @@ fn pitch_curve_to_track_events(
         }
     }
 
-    // ── Phase 4: 排序 + delta 编码 ──────────────────────────────────────────
+    // 排序 + delta 编码
     events.sort_by_key(|(tick, _)| *tick);
     let mut result: Vec<TrackEvent<'static>> = Vec::with_capacity(events.len() + 1);
     let mut prev_tick: u64 = 0;
@@ -706,8 +781,28 @@ fn pitch_curve_to_track_events(
         ev.delta = delta_u28(delta);
         result.push(ev);
     }
-
     result
+}
+
+/// 把整条（或切片）音高曲线按旧算法转成 MIDI 轨道事件。
+fn pitch_curve_to_track_events(
+    pitch_values: &[f32],
+    frame_period_ms: f64,
+    start_sec: f64,
+    channel: u8,
+    tick_converter: &TempoTickConverter,
+) -> Vec<TrackEvent<'static>> {
+    if pitch_values.is_empty() {
+        return Vec::new();
+    }
+    let candidates = collect_legacy_candidates(pitch_values, frame_period_ms, 0);
+    emit_note_events(
+        &candidates,
+        frame_period_ms,
+        start_sec,
+        channel,
+        tick_converter,
+    )
 }
 
 /// 移动平均平滑，减少逐帧抖动。
@@ -1619,6 +1714,31 @@ mod tests {
         let converter = TempoTickConverter::new(&timeline, 120.0);
         let events = super::pitch_curve_to_track_events(values, 5.0, 0.0, 0, &converter);
         event_snapshot(&events)
+    }
+
+    #[test]
+    fn legacy_candidate_slices_keep_global_indices_and_local_smoothing() {
+        use super::{collect_legacy_candidates, CandidateOrigin};
+        let candidates = collect_legacy_candidates(&[60.0f32; 20], 5.0, 7);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].start_idx, 7);
+        assert_eq!(candidates[0].end_idx, 27);
+        assert_eq!(candidates[0].origin, CandidateOrigin::Legacy);
+        assert_eq!(candidates[0].pitches.len(), 20);
+        assert!(candidates[0].pitches.iter().all(|value| *value == 60.0));
+        // A candidate generated from a range smooths only that range.
+        let narrowed = super::candidate_for_range(
+            &[50.0f32, 60.0, 60.0, 60.0, 40.0],
+            1,
+            4,
+            CandidateOrigin::Game,
+        )
+        .expect("candidate");
+        assert_eq!(narrowed.start_idx, 1);
+        assert_eq!(narrowed.end_idx, 4);
+        assert!(narrowed.pitches.iter().all(|value| *value == 60.0));
+        assert_eq!(narrowed.min_pitch, 60.0);
+        assert_eq!(narrowed.max_pitch, 60.0);
     }
 
     #[test]
