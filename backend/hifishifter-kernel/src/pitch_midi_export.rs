@@ -1272,6 +1272,44 @@ mod tests {
     }
 
     #[test]
+    fn game_candidates_keep_notes_shorter_than_the_legacy_threshold() {
+        let (mut timeline, root) = root_timeline();
+        add_audio_clip(
+            &mut timeline,
+            &root,
+            0.0,
+            1.0,
+            Some("C:/missing/short-game.wav"),
+            1.0,
+            0.0,
+            1.0,
+            1.0,
+            false,
+            false,
+        );
+        let track_entry = entry(&root, "Lead", 0.0, 1.0, None);
+        let units = plan_audio_units(&timeline, &track_entry, &PitchBasis::TrackCurve, 5.0);
+        let read = PitchCurveRead {
+            values: vec![60.0; 200],
+            frame_period_ms: 5.0,
+            origin_sec: 0.0,
+            basis: PitchBasis::TrackCurve,
+        };
+        let result = assemble_track_candidates(
+            &timeline,
+            &track_entry,
+            &read,
+            &units,
+            &[GameUnitOutcome::Game(vec![(0.01, 0.03)])],
+            PitchMidiSegmentationMode::Auto,
+        );
+        assert_eq!(result.game_note_count, 1);
+        assert_eq!(result.legacy_note_count, 0);
+        assert_eq!(result.candidates[0].origin, CandidateOrigin::Game);
+        assert!(result.candidates[0].end_idx - result.candidates[0].start_idx < 20);
+    }
+
+    #[test]
     fn partial_coverage_uses_game_inside_and_classic_outside_without_overlap() {
         let (mut timeline, root) = root_timeline();
         add_audio_clip(
