@@ -45,6 +45,33 @@ test("isParamBlockLayerVisible 覆盖工具族 × 子模式 × 常显设置", ()
     }
 });
 
+test("当前参数线不可见（Compose 门禁）时，块层必须一起隐藏", () => {
+    for (const alwaysShow of [false, true]) {
+        for (const [toolMode, selectToolMode] of [
+            ["select", "block"],
+            ["select", "range"],
+        ] as const) {
+            expect(
+                isParamBlockLayerVisible({
+                    alwaysShowParamBlocks: alwaysShow,
+                    toolMode,
+                    selectToolMode,
+                    paramLineVisible: false,
+                }),
+            ).toBe(false);
+        }
+    }
+    // 参数线可见时仍按原来的设置/子模式判据。
+    expect(
+        isParamBlockLayerVisible({
+            alwaysShowParamBlocks: true,
+            toolMode: "select",
+            selectToolMode: "range",
+            paramLineVisible: true,
+        }),
+    ).toBe(true);
+});
+
 test("块选择模式下关掉常显设置，图层仍然可见", () => {
     expect(
         isParamBlockLayerVisible({

@@ -110,6 +110,50 @@ describe("ParamButtons 的内容不随层级变化", () => {
     });
 });
 
+describe("共振峰组：Compose 关闭时也要置灰并给出提示", () => {
+    const FORMANT: ProcessorParamDescriptor[] = [
+        {
+            id: "formant_shift_cents",
+            display_name: "formant_shift_cents",
+            group: "NSF-HiFiGAN",
+            kind: {
+                type: "automation_curve",
+                unit: "cents",
+                default_value: 0,
+                min_value: -1200,
+                max_value: 1200,
+            },
+        },
+    ];
+
+    function formantLabel(at: HTMLElement): HTMLElement {
+        const label = Array.from(at.querySelectorAll<HTMLElement>("button")).find(
+            (button) => button.textContent === "formant_shift_cents",
+        );
+        expect(label).toBeTruthy();
+        return label!;
+    }
+
+    it("Compose 关闭：标签 aria-disabled 且提示 pitch_requires_compose", () => {
+        const at = renderAt(0, {
+            composeEnabled: false,
+            orderedProcessorParams: FORMANT,
+            processorParamsRef: { current: FORMANT },
+        });
+        const label = formantLabel(at);
+        expect(label.getAttribute("aria-disabled")).toBe("true");
+        expect(label.getAttribute("data-tooltip")).toBe("pitch_requires_compose");
+    });
+
+    it("Compose 开启：共振峰组可选中", () => {
+        const at = renderAt(0, {
+            orderedProcessorParams: FORMANT,
+            processorParamsRef: { current: FORMANT },
+        });
+        expect(formantLabel(at).getAttribute("aria-disabled")).toBeNull();
+    });
+});
+
 describe("被门禁的药丸：让位而不是消失", () => {
     it("第 3 级隐藏张力药丸，第 4 级再隐藏气声药丸", () => {
         expect(renderAt(2).querySelector<HTMLElement>('[data-hide-at="3"]')!.style.display).toBe(

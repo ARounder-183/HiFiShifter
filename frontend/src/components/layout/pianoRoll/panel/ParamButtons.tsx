@@ -99,6 +99,27 @@ export function ParamButtons({ m }: Props) {
                             {node}
                         </ToolbarSlot>
                     );
+                // 效果参数置灰：Compose 关闭、或气声分离开关闭时都不可用。
+                // 不可选中，曲线保持可见但不可编辑，且不参与合成
+                // （后端在 `gate_hifigan_effect_curves` 同源剥离）。
+                //
+                // 【共振峰组也必须过这一关】它此前在分支里直接 return，绕过了
+                // 下面通用药丸才有的置灰判定 —— Compose 关闭时共振峰仍可选中、
+                // 参数线照画，与后端"Compose 关闭不改动原音频"矛盾。现在
+                // `isEffectParamGated` 的 Compose 判据覆盖它，并把同一条提示
+                // 传给组件的 disabledTooltip。
+                const paramGated = isEffectParamGated(p.id, separationEnabled, composeEnabled);
+                // 提示文案要指出**真正**的原因，否则用户会去开错开关。
+                // 分离门禁按参数各给一句（与 `pitch_requires_compose`
+                // 同一体裁：祈使句点名"开启什么、就能编辑什么"）；
+                // 只有被分离门禁的参数会走到这里，故按 id 逐一给文案。
+                const gateTooltip = !composeEnabled
+                    ? t("pitch_requires_compose")
+                    : p.id === "hifigan_tension"
+                      ? t("hifigan_tension_requires_separation")
+                      : p.id === "hifigan_growl"
+                        ? t("hifigan_growl_requires_separation")
+                        : t("breath_gain_requires_separation");
                 if (p.id === "formant_shift_cents") {
                     return (
                         <ParamGroupButton
@@ -117,6 +138,8 @@ export function ParamButtons({ m }: Props) {
                             showSecondaryLabel={t("show_secondary_param")}
                             hideSecondaryTooltip={t("secondary_overlay_tooltip_hidden")}
                             showSecondaryTooltip={t("secondary_overlay_tooltip_visible")}
+                            disabled={paramGated}
+                            disabledTooltip={gateTooltip}
                             onSelectRoot={() => dispatch(setEditParam(p.id))}
                             onSelectChild={() => {
                                 if (childFormantOffsetParam) {
@@ -196,22 +219,6 @@ export function ParamButtons({ m }: Props) {
 
                 const paramActive = editParam === p.id;
                 const paramEyeVisible = secondaryParamVisible[p.id] ?? false;
-
-                // 效果参数置灰：Compose 关闭、或气声分离开关闭时都不可用。
-                // 不可选中，曲线保持可见但不可编辑，且不参与合成
-                // （后端在 `gate_hifigan_effect_curves` 同源剥离）。
-                const paramGated = isEffectParamGated(p.id, separationEnabled, composeEnabled);
-                // 提示文案要指出**真正**的原因，否则用户会去开错开关。
-                // 分离门禁按参数各给一句（与 `pitch_requires_compose`
-                // 同一体裁：祈使句点名"开启什么、就能编辑什么"）；
-                // 只有被分离门禁的参数会走到这里，故按 id 逐一给文案。
-                const gateTooltip = !composeEnabled
-                    ? t("pitch_requires_compose")
-                    : p.id === "hifigan_tension"
-                      ? t("hifigan_tension_requires_separation")
-                      : p.id === "hifigan_growl"
-                        ? t("hifigan_growl_requires_separation")
-                        : t("breath_gain_requires_separation");
 
                 const paramPill = (
                     <ParamToolbarPill

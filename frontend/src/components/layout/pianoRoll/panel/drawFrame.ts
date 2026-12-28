@@ -246,18 +246,16 @@ export function drawPianoRollFrame(deps: DrawFrameDeps): void {
      * "签名里写了 A、实际喂给绘制的是 B"的漂移来源：一旦两处写法分叉，
      * 文字就会停在旧值或漏绘。提取一次、两处共用，漂移在结构上不可能发生。
      *
-     * 【为什么非 pitch 参数用 childPitchHardDisableReason】子音高偏移参数
-     * （cents / degrees / formant）走的是 `childPitchHardDisableReason`，
-     * 与 `pitchEnabled` 的判定分支保持一一对应（见上方 `pitchEnabled`）。
-     *
+     * 【为什么两种原因都取】`pitchHardDisableReason` 覆盖音高与所有受 Compose
+     * 门禁的合成参数（共振峰/气声/张力/怒音/气声强度等）；`childPitchHardDisableReason`
+     * 是子轨偏移（cents / degrees / formant）的别名原因。两者都与 `pitchEnabled`
+     * 的判定分支呼应：`pitchEnabled === false` 时至少有一个非空。
      * 【动态基线分析中】dyn 面板的虚线基线依赖后台电平分析；未就绪时基线是
      * 静默的 1.0 平线，用户无从知道"稍后会变"。就绪事件（dyn_orig_updated）
      * 会刷新快照并清掉本提示（useLoudnessCurves 的 analysisPending）。
      */
     const overlayText = !pitchEnabled
-        ? editParam === "pitch"
-            ? pitchHardDisableReason
-            : childPitchHardDisableReason
+        ? (pitchHardDisableReason ?? childPitchHardDisableReason)
         : isDynParam(editParam) && loudnessAnalysisPending
           ? t("dyn_analysis_pending")
           : null;

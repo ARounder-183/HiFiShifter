@@ -25,7 +25,10 @@ import {
 } from "../../../../features/session/sessionSlice";
 import {
     findBlockedEditParam,
+    findBlockedEditParamByCompose,
     gatedParamHideOrder,
+    isGatedByCompose,
+    isParamLineVisibleByCompose,
     paramNeedingVisibilityOnGate,
 } from "../../../../features/pitch/separationGate";
 import type { ProcessorParamDescriptor } from "../../../../types/api";
@@ -117,23 +120,28 @@ export function usePianoRollParamGates({
     // （画布绘制路径经 `usePianoRollInteractions` 读同一状态）。若不移开，
     // 用户仍能在画布上继续画该参数的曲线 —— 与"不可编辑"矛盾。
     //
-    // 【为什么同时要把"眼睛"打开】曲线只在两种情况下被绘制：它是当前
-    // `editParam`，或它的 `secondaryParamVisible` 为真。而 `editParam` 马上
-    // 就要被移走，眼睛默认又是关的 —— 不补这一步，用户在编辑张力时关掉开关，
-    // 曲线会**直接消失**，与"置灰但保持可见、只是不可编辑"的要求相反。
+    // 【Compose 门禁走专门判据】以前这里把 `composeEnabled` 传给
+    // `findBlockedEditParam`（它内部套的是 `SEPARATION_GATED_PARAMS`），
+    // 于是只命中"分离门禁列表"里的气声/张力/怒音；共振峰、vslib 气声强度、
+    // 子轨偏移都不在其中 ⇒ Compose 关闭后它们仍停在 `editParam` 上、参数线
+    // 照画。Compose 的判据是"非混音级即受门禁"，必须使用自己的函数
+    // `findBlockedEditParamByCompose`。
+    //
+    // 【Compose 关闭不补"眼睛"】分离门禁只置灰、曲线保持可见，所以回退时要
+    // 把眼睛打开；而 Compose 关闭的语义是**完全静默**——连参数线都不画
+    // （见 `isParamLineVisibleByCompose`），补眼睛只会让本应隐藏的线被点亮。
     //
     // 该 effect 是**收敛**的：回退到 `pitch` 后判据不再成立，不会反复 dispatch；
     // 眼睛置位也做了幂等判断，不会产生新的 state 引用。
     useEffect(() => {
-        // 两道门禁任一命中都要把 editParam 移开：Compose 关闭时效果参数同样
-        // 不可编辑，若不移开，画布上的绘制仍会落到它身上。
-        const blocked =
-            findBlockedEditParam(editParam, separationEnabled, "pitch") ??
-            findBlockedEditParam(editParam, composeEnabled, "pitch");
+        const blockedByCompose = findBlockedEditParamByCompose(editParam, composeEnabled, "pitch");
+        if (blockedByCompose) {
+            dispatch(setEditParam(blockedByCompose as typeof editParam));
+            return;
+        }
+        const blocked = findBlockedEditParam(editParam, separationEnabled, "pitch");
         if (!blocked) return;
-        const leaving =
-            paramNeedingVisibilityOnGate(editParam, separationEnabled, "pitch") ??
-            paramNeedingVisibilityOnGate(editParam, composeEnabled, "pitch");
+        const leaving = paramNeedingVisibilityOnGate(editParam, separationEnabled, "pitch");
         if (leaving) {
             setSecondaryParamVisible((prev) =>
                 prev[leaving] ? prev : { ...prev, [leaving]: true },
@@ -200,13 +208,21 @@ export function usePianoRollParamGates({
         }
     }, [hoveredReferenceRootTrackId, visibleReferenceRootTrackIds, setHoveredReferenceRootTrackId]);
 
+    // 【硬禁用原因覆盖所有受 Compose 门禁的参数】过去只有 editParam === "pitch"
+    // 才给出提示，共振峰等参数被 Compose 门禁时画布上既不提示也不隐藏。现在
+    // 任何受 Compose 影响的参数在 Compose 关闭时都用同一条提示文案（它描述
+    // 的是"请开启根轨 Compose"这件共同前提，不仅是音高）。`pitchEnabled` 是
+    // 当前参数线是否允许展示/编辑的总闸（历史名，覆盖全部参数）。
     const pitchHardDisableReason = useMemo(() => {
-        if (editParam !== "pitch") return null;
         if (!rootTrack) return null;
-        if (!rootTrack.composeEnabled) return t("pitch_requires_compose");
-        if (rootTrack.pitchAnalysisAlgo === "none") return t("pitch_requires_algo");
+        if (editParam === "pitch") {
+            if (!rootTrack.composeEnabled) return t("pitch_requires_compose");
+            if (rootTrack.pitchAnalysisAlgo === "none") return t("pitch_requires_algo");
+            return null;
+        }
+        if (isGatedByCompose(editParam, composeEnabled)) return t("pitch_requires_compose");
         return null;
-    }, [editParam, rootTrack, t]);
+    }, [composeEnabled, editParam, rootTrack, t]);
 
     const childPitchHardDisableReason = useMemo(() => {
         if (!isChildPitchOffsetParam(editParam)) return null;
@@ -215,25 +231,26 @@ export function usePianoRollParamGates({
         return null;
     }, [editParam, rootTrack, t]);
 
-    const pitchEnabled =
-        editParam === "pitch"
-            ? pitchHardDisableReason == null
-            : isChildPitchOffsetParam(editParam)
-              ? childPitchHardDisableReason == null
-              : true;
+    const pitchEnabled = pitchHardDisableReason == null && childPitchHardDisableReason == null;
 
     const visibleSecondaryParamIds = useMemo(() => {
         // 依赖 state 版 processorParams 而非 ref：切换算法后 ref 已更新，但
         // 若 editParam/开关不变，memo 不重算会让副参数列表继续持有旧算法
         // 的参数 id（持续对已不存在的参数发起取数，眼睛开关与叠加层不一致）。
-        return getVisibleSecondaryParamIds({
+        const visible = getVisibleSecondaryParamIds({
             editParam,
             processorParamIds: processorParams.map((p) => p.id as ParamName),
             // 只认真实眼睛状态：曲线画不画由用户的开关决定，横向空间不足而让位的
             // 药丸不再把自己的曲线点亮（见 `gatedPillHideOrder` 处的说明）。
             secondaryParamVisible,
         });
-    }, [editParam, secondaryParamVisible, processorParams]);
+        // Compose 关闭时受 Compose 影响的参数**连参数线都不显示**：
+        // 眼睛开关（或曾经的点亮）不能绕过这一条。音量/声相/动态等混音级
+        // 参数不受影响，仍按眼睛开关显示。
+        return composeEnabled
+            ? visible
+            : visible.filter((paramId) => isParamLineVisibleByCompose(paramId, composeEnabled));
+    }, [composeEnabled, editParam, secondaryParamVisible, processorParams]);
 
     const updateVisibleReferenceRootTrackIds = useCallback(
         (nextTrackIds: string[]) => {

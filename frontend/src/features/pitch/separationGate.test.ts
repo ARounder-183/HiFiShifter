@@ -14,8 +14,11 @@ import {
     SEPARATION_GATED_PARAMS,
     SEPARATION_PARAM_ID,
     findBlockedEditParam,
+    findBlockedEditParamByCompose,
     firstGatedParamId,
     gatedParamHideOrder,
+    isComposeGatedParam,
+    isParamLineVisibleByCompose,
     paramNeedingVisibilityOnGate,
     isGatedByCompose,
     isEffectParamGated,
@@ -133,9 +136,61 @@ describe("separationGate", () => {
         it("音量/声相/动态等混音级参数**不**受 Compose 门禁", () => {
             // 需求口径：Compose 只影响音高、共振峰、气声、张力、怒音；
             // 音量与声相是混音级参数，未开 Compose 也要生效。
-            for (const id of ["volume", "pan", "dyn", "pitch"]) {
+            for (const id of ["volume", "pan", "dyn", "dyn_edit", "hifigan_volume"]) {
                 expect(isGatedByCompose(id, false)).toBe(false);
             }
+        });
+
+        it("音高同样受 Compose 门禁（此前只由 pitch_requires_compose 单独提示）", () => {
+            expect(isGatedByCompose("pitch", false)).toBe(true);
+            expect(isGatedByCompose("pitch", true)).toBe(false);
+            expect(isComposeGatedParam("pitch")).toBe(true);
+        });
+
+        it("vslib 气声强度也受 Compose 门禁（非混音级即受影响）", () => {
+            expect(isGatedByCompose("breathiness", false)).toBe(true);
+            expect(isGatedByCompose("breathiness", true)).toBe(false);
+            expect(COMPOSE_GATED_PARAMS).toContain("breathiness");
+        });
+
+        it("子轨偏移参数（child_*@）同受 Compose 门禁", () => {
+            for (const id of [
+                "child_pitch_offset_cents@c1",
+                "child_pitch_offset_degrees@c1",
+                "child_formant_offset_cents@c1",
+            ]) {
+                expect(isGatedByCompose(id, false)).toBe(true);
+                expect(isGatedByCompose(id, true)).toBe(false);
+            }
+        });
+
+        it("Compose 关闭时受影响的参数线隐藏，混音级参数线保留", () => {
+            for (const id of ["pitch", "formant_shift_cents", "breathiness"]) {
+                expect(isParamLineVisibleByCompose(id, false)).toBe(false);
+            }
+            for (const id of ["volume", "pan", "dyn"]) {
+                expect(isParamLineVisibleByCompose(id, false)).toBe(true);
+            }
+            // Compose 开启时全部可见
+            expect(isParamLineVisibleByCompose("formant_shift_cents", true)).toBe(true);
+        });
+
+        it("findBlockedEditParamByCompose 覆盖共振峰/vslib 气声强度/子轨偏移与音高", () => {
+            for (const id of [
+                "formant_shift_cents",
+                "breathiness",
+                "child_formant_offset_cents@c1",
+                "child_pitch_offset_cents@c1",
+            ]) {
+                expect(findBlockedEditParamByCompose(id, false, "pitch")).toBe("pitch");
+            }
+            // 回退目标自身不命中（收敛）。
+            expect(findBlockedEditParamByCompose("pitch", false, "pitch")).toBeNull();
+            // 混音级参数不受 Compose 影响，不触发回退。
+            for (const id of ["volume", "pan", "dyn"]) {
+                expect(findBlockedEditParamByCompose(id, false, "pitch")).toBeNull();
+            }
+            expect(findBlockedEditParamByCompose("formant_shift_cents", true, "pitch")).toBeNull();
         });
 
         it("统一门禁：Compose 与分离开关任一关闭都会命中", () => {

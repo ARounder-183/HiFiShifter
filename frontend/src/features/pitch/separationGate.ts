@@ -118,27 +118,110 @@ export function paramNeedingVisibilityOnGate(
 }
 
 /**
- * Compose 关闭时不可用的参数：**音高之外**的轨道级"合成"参数。
+ * Compose 关闭时不可用的轨道级"合成"参数（音高之外）。
  *
- * 需求口径：Compose 只影响**音高、共振峰、气声、张力、怒音**这五类合成参数；
- * 音量 / 声相 / 动态是**混音级**参数，刻意不受 Compose 限制，不在此列。
- * 音高由 `pitch_requires_compose` 单独提示，故这里只列其余三项。
+ * 需求口径：Compose 只影响**音高、共振峰、气声、张力、怒音、气声强度**这些
+ * 合成参数；音量 / 声相 / 动态是**混音级**参数，刻意不受 Compose 限制，不在此列。
+ * 音高与子轨偏移（前缀）不在静态表里，由 `isComposeGatedParam` 统一识别。
+ *
+ * 【为什么必须穷举而非只列已知 id】前端得到的参数 id 由后端
+ * `get_processor_params` 动态返回；漏掉一个算法专有参数（如 vslib 的
+ * `breathiness`）会回到"UI 可编辑、后端已剥离"的分叉。后端 `draft::parameter`
+ * 的判据是「非混音级即受 Compose 门禁」，因此这张表只做文档/测试锚点，
+ * 真正的判定以 `isComposeGatedParam` 为准。
  */
 export const COMPOSE_GATED_PARAMS: readonly string[] = [
     "formant_shift_cents",
     "breath_gain",
     "hifigan_tension",
     "hifigan_growl",
+    "breathiness",
+];
+
+/** 子轨偏移参数（`child_*@<trackId>`）—— 同样是合成参数，受 Compose 门禁。 */
+export const COMPOSE_GATED_PARAM_PREFIXES: readonly string[] = [
+    "child_pitch_offset_cents@",
+    "child_pitch_offset_degrees@",
+    "child_formant_offset_cents@",
 ];
 
 /**
+ * Compose 关闭时**仍然生效**的混音级参数。
+ *
+ * 这些参数由音频引擎的 mix 阶段消费，不依赖任何声码器合成；Compose 关闭时
+ * 它们照常生效（后端 `draft::parameter` 的 `is_mix` 判据即此三项）。
+ * 旧 id `hifigan_volume` / `dyn_edit` 是历史别名，一并按混音级处理。
+ */
+export const COMPOSE_EXEMPT_PARAMS: readonly string[] = [
+    "volume",
+    "pan",
+    "dyn",
+    "dyn_edit",
+    "hifigan_volume",
+];
+
+/**
+ * 该参数是否属于受 Compose 门禁的"合成"参数。
+ *
+ * 【与后端的同源判据】后端 `draft::parameter` 只把
+ * `volume | pan | dyn` 视为混音级，其余参数在 Compose 关闭时一律给出
+ * `compose_disabled`。前端采用同构判据：**非混音级 = 受 Compose 影响**。
+ * 这样才不会出现"后端剥离了、前端还画着曲线"的分叉（例如共振峰）。
+ *
+ * @param paramId 参数 id
+ */
+export function isComposeGatedParam(paramId: string): boolean {
+    // 非混音级一律按受 Compose 影响处理（与后端 `draft::parameter` 的
+    // `!is_mix && !compose_enabled` 判据逐字同构）。上面的显式清单/前缀只做
+    // 文档与测试锚点，不能成为"新参数漏登记 ⇒ UI 以为仍生效"的缺口。
+    return !COMPOSE_EXEMPT_PARAMS.includes(paramId);
+}
+
+/**
  * 该参数当前是否因 **Compose 关闭**而不可用（应置灰、不可选中、不参与合成）。
+ *
+ * 【显示侧】Compose 关闭时受影响的参数**连参数线都不展示**（不是仅置灰）：
+ * 见 `isParamLineVisibleByCompose`。这里只回答"是否不可用"。
  *
  * @param paramId 参数 id
  * @param composeEnabled 所属轨道组的 Compose 开关是否为开
  */
 export function isGatedByCompose(paramId: string, composeEnabled: boolean): boolean {
-    return !composeEnabled && COMPOSE_GATED_PARAMS.includes(paramId);
+    return !composeEnabled && isComposeGatedParam(paramId);
+}
+
+/**
+ * 该参数的**参数线**在参数编辑器里是否应当展示（Compose 门禁的显示侧）。
+ *
+ * 与 `isGatedByCompose` 同源：Compose 关闭时，音高、共振峰、气声、张力、
+ * 怒音、气声强度以及子轨偏移等受 Compose 影响的参数线全部隐藏；音量 / 声相 /
+ * 动态这些混音级参数线照常显示。
+ *
+ * 【为什么单独一个函数】"置灰不可编辑"和"曲线画不画"是两件事：分离门禁只置灰
+ * 不隐藏（曲线保持可见），而 Compose 门禁关闭时需求是**完全静默**——连曲线也
+ * 不应出现，否则用户会以为它仍生效。参数块图层也复用同一判据（块是参数线的
+ * 附属产物，线不画则块也不画）。
+ */
+export function isParamLineVisibleByCompose(paramId: string, composeEnabled: boolean): boolean {
+    return composeEnabled || !isComposeGatedParam(paramId);
+}
+
+/**
+ * Compose 门禁下的 `editParam` 回退：停在被 Compose 门禁的参数上时返回回退目标。
+ *
+ * 与 `findBlockedEditParam`（分离门禁）同形，但判据不同：后者只认
+ * `SEPARATION_GATED_PARAMS`，Compose 门禁的影响面更宽。曾经把
+ * `composeEnabled` 直接传给 `findBlockedEditParam`，等价于拿"Compose 是否开启"
+ * 去套"分离门禁列表"——共振峰不在该列表里，于是 Compose 关闭后它仍停留在
+ * `editParam` 上、参数线照画。这个函数把两条门禁分开。
+ */
+export function findBlockedEditParamByCompose(
+    editParam: string,
+    composeEnabled: boolean,
+    fallback: string,
+): string | null {
+    if (!isGatedByCompose(editParam, composeEnabled)) return null;
+    return editParam === fallback ? null : fallback;
 }
 
 /**

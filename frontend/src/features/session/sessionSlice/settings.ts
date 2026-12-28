@@ -211,8 +211,13 @@ export function applySelectToolMode(state: SessionState, mode: SelectToolMode): 
 /**
  * 块层**是否应当绘制** —— 全仓唯一判据。
  *
- * 【两根轴】常显设置（用户偏好）与块选择子模式（此刻在做什么）。两者是**或**关系：
+ * 【设置层的两根轴】常显设置（用户偏好）与块选择子模式（此刻在做什么）。两者是**或**关系：
  * 块编辑永远需要看见块；常显设置只负责「不在块编辑时也看见」。
+ *
+ * 【第三根轴：当前参数线是否可见】参数块是参数线的附属产物 —— 参数线不画
+ * （如 Compose 关闭时的音高/共振峰等受 Compose 影响的参数），块也不该凭空
+ * 出现。调用方把「当前参数线是否展示」作为 `paramLineVisible` 传入；本函数
+ * 只负责在它之上叠加设置的或关系。缺省 true 保持纯设置层调用（测试等）语义。
  *
  * 【为什么不是状态】派生结果没有写入者，也就不可能出现「工具已经退出块模式、图层
  * 却还开着」或「图层关着、工具还在块模式」这两种需要额外规则去消灭的状态。
@@ -221,7 +226,10 @@ export function isParamBlockLayerVisible(args: {
     readonly alwaysShowParamBlocks: boolean;
     readonly toolMode: ToolMode;
     readonly selectToolMode: SelectToolMode;
+    /** 当前参数线是否允许展示（Compose 门禁 / 音高算法等；缺省 true）。 */
+    readonly paramLineVisible?: boolean;
 }): boolean {
+    if (args.paramLineVisible === false) return false;
     return args.alwaysShowParamBlocks || isBlockSelectionActive(args.toolMode, args.selectToolMode);
 }
 

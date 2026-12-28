@@ -2121,6 +2121,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
                 alwaysShowParamBlocks: s.alwaysShowParamBlocks,
                 toolMode: s.toolMode,
                 selectToolMode: s.selectToolMode,
+                paramLineVisible: pitchEnabled,
             }) ||
             !pitchEnabled
         )
@@ -2885,12 +2886,21 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
     // Pitch Snap 设置弹窗状态
     const [pitchSnapOpen, setPitchSnapOpen] = useState(false);
 
-    /** 块层是否绘制：唯一派生点是 isParamBlockLayerVisible；面板要的是「现在画不画」。 */
+    /**
+     * 块层是否绘制：唯一派生点是 isParamBlockLayerVisible；面板要的是「现在画不画」。
+     *
+     * 【必须与参数线同生共死】块是参数线的附属产物。`pitchEnabled` 现在表示
+     * 「当前参数线是否允许展示」（覆盖 Compose 门禁的共振峰/气声/张力等，
+     * 不再只针对音高），作为第三根轴传进同一个派生函数 —— 当前参数线不画
+     * （例如 Compose 关闭时的音高/共振峰），即使处于块选择模式或开了常显，
+     * 块层也必须为空。
+     */
     const alwaysShowParamBlocks = s.alwaysShowParamBlocks;
     const paramBlocksLayerVisible = isParamBlockLayerVisible({
         alwaysShowParamBlocks,
         toolMode: s.toolMode,
         selectToolMode: s.selectToolMode,
+        paramLineVisible: pitchEnabled,
     });
     useLayoutEffect(() => {
         kernelDataRef.current.paramBlocksVisible = paramBlocksLayerVisible;
