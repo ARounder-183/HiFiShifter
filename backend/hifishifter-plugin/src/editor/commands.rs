@@ -75,7 +75,11 @@ pub(crate) enum Lane {
 ///
 /// 【加一条新命令时】必须在 [`dispatch_slow`] 里加同名 arm；
 /// `every_slow_command_is_dispatchable` 会立刻发现漏加。
-const SLOW_COMMANDS: &[&str] = &["run_vocoder_benchmark", "analyze_clip_syllables"];
+const SLOW_COMMANDS: &[&str] = &[
+    "run_vocoder_benchmark",
+    "analyze_clip_syllables",
+    "export_pitch_to_midi",
+];
 
 /// 一级波形 mipmap 的**原始字节**上限。
 ///
@@ -138,6 +142,60 @@ pub(crate) fn lane(command: &str) -> Lane {
 /// 该命令是否走慢车道（`webview` 的账本也读这一个判据）。
 pub(crate) fn is_slow(command: &str) -> bool {
     lane(command) == Lane::Slow
+}
+
+fn request_payload(input: &Value) -> Value {
+    input
+        .get("request")
+        .filter(|value| value.is_object())
+        .cloned()
+        .unwrap_or_else(|| input.clone())
+}
+
+/// 音高线导出的唯一请求校验。actor 冻结快照前与直接分派共用这一份，避免两套
+/// 路径校验漂移；错误文本就是前端看到的可操作原因。
+pub(crate) fn validate_pitch_midi_export_request(
+    request: &hifishifter_kernel::midi_export::MidiExportRequest,
+) -> Result<(), String> {
+    if request.tracks.len() > 4096 {
+        return Err("MIDI export track budget exceeded".into());
+    }
+    let path = std::path::Path::new(&request.output_path);
+    if !path.is_absolute()
+        || !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi"))
+    {
+        return Err("an absolute .mid output path is required".into());
+    }
+    if !path.parent().is_some_and(std::path::Path::is_dir) {
+        return Err("the output folder does not exist".into());
+    }
+    Ok(())
+}
+
+/// 解析并校验音高线导出请求；兼容 Tauri 的 {request: ...} 包装与插件测试的扁平
+/// 载荷（旧命令只接受扁平，导致真实插件调用解析失败）。
+pub(crate) fn pitch_midi_export_request_from_args(
+    input: &Value,
+) -> Result<hifishifter_kernel::midi_export::MidiExportRequest, String> {
+    let request = serde_json::from_value(request_payload(input))
+        .map_err(|error| format!("invalid editor arguments: {error}"))?;
+    validate_pitch_midi_export_request(&request)?;
+    Ok(request)
+}
+
+pub(crate) fn preview_pitch_midi_export_request_from_args(
+    input: &Value,
+) -> Result<hifishifter_kernel::pitch_midi_export::PitchMidiExportPreviewRequest, String> {
+    let request: hifishifter_kernel::pitch_midi_export::PitchMidiExportPreviewRequest =
+        serde_json::from_value(request_payload(input))
+            .map_err(|error| format!("invalid editor arguments: {error}"))?;
+    if request.tracks.len() > 4096 {
+        return Err("MIDI export track budget exceeded".into());
+    }
+    Ok(request)
 }
 
 /// 慢车道的实现。
@@ -529,10 +587,10 @@ mod lane_tests {
     fn every_slow_command_is_dispatchable() {
         for command in SLOW_COMMANDS {
             assert_eq!(lane(command), Lane::Slow, "{command} 必须在慢车道表里");
-            // 音节分析是由 actor 冻结快照后派发的计算型慢任务，不经过
-            // `dispatch_slow` 的纯函数入口。它仍必须被视为慢命令，否则
-            // `enqueue` 会把它排回 actor。
-            if *command == "analyze_clip_syllables" {
+            // 音节分析与音高线导出都是由 actor 冻结快照后派发的计算型慢任务，
+            // 不经过 `dispatch_slow` 的纯函数入口。它们仍必须被视为慢命令，否则
+            // `enqueue` 会把长任务排回 actor。
+            if *command == "analyze_clip_syllables" || *command == "export_pitch_to_midi" {
                 assert_eq!(lane(command), Lane::Slow);
                 continue;
             }
@@ -555,11 +613,11 @@ mod lane_tests {
     #[test]
     fn the_benchmark_is_never_on_the_actor_lane() {
         assert_eq!(lane("run_vocoder_benchmark"), Lane::Slow);
+        assert_eq!(lane("export_pitch_to_midi"), Lane::Slow);
         for command in [
             "get_timeline_state",
             "set_param_frames",
             "get_playback_state",
-            "export_pitch_to_midi",
         ] {
             assert_eq!(lane(command), Lane::Actor, "{command} 必须留在 actor 上");
         }
@@ -2574,6 +2632,13 @@ pub(super) fn dispatch(
                     .unwrap_or(Value::Null),
             )
         }
+        "cancel_pitch_midi_export" => {
+            hifishifter_kernel::pitch_midi_export::cancel_pitch_midi_export();
+            return Ok(json!({"ok": true}));
+        }
+        "get_pitch_midi_export_progress" => {
+            return value(hifishifter_kernel::pitch_midi_export::get_pitch_midi_export_progress())
+        }
         // 【进程级 / 只读探针：必须在加载闸**之前**】它们回答的是"这是什么形态 /
         // 这台机器有哪些推理设备"，与时间线是否就绪无关。放在闸后会变成
         // "宿主准备素材时前端每次轮询都记一条 missing host PCM"（现场日志
@@ -3050,31 +3115,11 @@ pub(super) fn dispatch(
         }
         // 把编辑后的音高曲线导出成 MIDI。
         //
-        // 【为什么插件里能做】整条链路是纯变换（读音高数据 → 写文件），不需要任何
-        // 宿主写接口 —— 与"在 REAPER 里建 MIDI item"是两件事。目标路径来自插件自己
-        // 的"另存为"对话框（见 `webview.rs` 的 `pick_midi_output_path`）。
-        //
-        // 【为什么先克隆时间线】导出可能触发 FCPE 音高分析（长素材可达数分钟）。
-        // 持有时间线锁跑完会冻结全部命令与 UI 轮询，因此快照必须在**锁外**用。
+        // 生产路径由 enqueue 的慢车道特例冻结时间线快照后提交（见 actor.rs），绝不
+        // 在 actor 上执行；这里保留同名校验/执行 arm 仅供进程内直接分派与命令测试。
+        // 真正的推理与文件写入都以 owned 快照运行，不会持有会话锁。
         "export_pitch_to_midi" => {
-            let request: hifishifter_kernel::midi_export::MidiExportRequest = args(input)?;
-            if request.tracks.len() > 4096 {
-                return Err("MIDI export track budget exceeded".into());
-            }
-            let path = std::path::Path::new(&request.output_path);
-            if !path.is_absolute()
-                || !path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| {
-                        ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi")
-                    })
-            {
-                return Err("an absolute .mid output path is required".into());
-            }
-            if !path.parent().is_some_and(std::path::Path::is_dir) {
-                return Err("the output folder does not exist".into());
-            }
+            let request = pitch_midi_export_request_from_args(&input)?;
             let timeline = session
                 .timeline
                 .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
@@ -3082,6 +3127,19 @@ pub(super) fn dispatch(
             Ok(hifishifter_kernel::midi_export::export_pitch_to_midi(
                 &timeline, request,
             ))
+        }
+        // 只读预览：与导出同一份内核规划，但不读音频、不跑 FCPE/GAME。
+        "preview_pitch_midi_export" => {
+            let request = preview_pitch_midi_export_request_from_args(&input)?;
+            let timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clone();
+            let preview = hifishifter_kernel::pitch_midi_export::preview_pitch_midi_export(
+                &timeline,
+                &request.tracks,
+            );
+            value(preview)
         }
         // 直接导出某个 MIDI Take 的**复调**内容（不压平成音高曲线）。
         //
@@ -4054,6 +4112,8 @@ mod status_probe_tests {
             "get_onnx_status",
             "get_pitch_analysis_progress",
             "get_syllable_analysis_progress",
+            "get_pitch_midi_export_progress",
+            "cancel_pitch_midi_export",
         ] {
             let result = dispatch(&editor, command, Value::Null);
             assert!(
@@ -4072,6 +4132,8 @@ mod status_probe_tests {
             "get_onnx_status",
             "get_pitch_analysis_progress",
             "get_syllable_analysis_progress",
+            "get_pitch_midi_export_progress",
+            "cancel_pitch_midi_export",
         ] {
             let at = source
                 .find(&format!("\"{command}\" =>"))

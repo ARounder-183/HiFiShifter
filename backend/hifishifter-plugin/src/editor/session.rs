@@ -303,6 +303,8 @@ enum Job {
     /// 慢任务，就会在 UI 线程上碰会话锁，既违反复核边界，也会把真正的派发藏在
     /// 两条线程之间。
     EnqueueSyllableAnalysis(UiRequest, Option<u64>),
+    /// 音高线导出：actor 冻结 owned 时间线快照，慢车道算完直接经 UiSink 回执。
+    EnqueuePitchMidiExport(UiRequest, Option<u64>),
     Barrier(mpsc::Sender<()>),
     /// 一批音节分析算完的结果，只能在 actor 上提交。
     SyllableAnalysisBatch(Box<SyllableAnalysisBatchCompletion>),

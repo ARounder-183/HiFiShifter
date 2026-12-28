@@ -305,19 +305,29 @@ impl EditorSession {
             link: None,
         };
         if crate::editor::commands::is_slow(command) {
-            let command = request.command.clone();
-            let args = request.args.clone();
-            let sink = request.sink.clone();
-            crate::editor::slow_lane::submit(crate::editor::slow_lane::SlowTask::reply(
-                request.id,
-                request.command,
-                sink,
-                Box::new(move || {
-                    crate::editor::commands::dispatch_slow(&command, &args).unwrap_or_else(|| {
-                        Err("command is not dispatchable on the slow lane".into())
-                    })
-                }),
-            ))?;
+            if request.command == "analyze_clip_syllables" {
+                self.queue
+                    .try_send(Job::EnqueueSyllableAnalysis(request, None))
+                    .map_err(|error| format!("editor queue unavailable: {error}"))?;
+            } else if request.command == "export_pitch_to_midi" {
+                self.queue
+                    .try_send(Job::EnqueuePitchMidiExport(request, None))
+                    .map_err(|error| format!("editor queue unavailable: {error}"))?;
+            } else {
+                let command = request.command.clone();
+                let args = request.args.clone();
+                let sink = request.sink.clone();
+                crate::editor::slow_lane::submit(crate::editor::slow_lane::SlowTask::reply(
+                    request.id,
+                    request.command,
+                    sink,
+                    Box::new(move || {
+                        crate::editor::commands::dispatch_slow(&command, &args).unwrap_or_else(
+                            || Err("command is not dispatchable on the slow lane".into()),
+                        )
+                    }),
+                ))?;
+            }
         } else {
             self.queue
                 .try_send(Job::Request(request, None))
@@ -443,7 +453,13 @@ impl EditorSession {
         // 上面那些校验（租约、view 身份、closed）已经全部做完 —— 分流发生在它们**之后**，
         // 不绕过任何安全判据。
         if crate::editor::commands::is_slow(&request.command) {
-            if request.command == "analyze_clip_syllables" {
+            if request.command == "export_pitch_to_midi" {
+                // 导出要读完整时间线并可能触发 FCPE/GAME。快照只能在 actor 上冻结，
+                // 计算与写文件必须在慢车道，否则会堵住所有编辑与轮询。
+                self.queue
+                    .try_send(Job::EnqueuePitchMidiExport(request, lease))
+                    .map_err(|error| format!("editor queue unavailable: {error}"))?;
+            } else if request.command == "analyze_clip_syllables" {
                 // 冻结时间线必须发生在 actor 上。这里先排一次内部请求，
                 // 真正派发慢任务在 actor 的 EnqueueSyllableAnalysis 分支里完成。
                 self.queue
@@ -1045,6 +1061,78 @@ impl EditorSession {
                         for key in keys {
                             session.syllable_flights.lock_or_recover().remove(&key);
                         }
+                        let response = json!({
+                            "version":1,
+                            "viewId":request.sink.view_id,
+                            "id":request.id,
+                            "ok":false,
+                            "errorKind":crate::editor::classify_error(&error),
+                            "errorCode":crate::editor::errors::terminal_error_code(&error),
+                            "error":error,
+                        });
+                        request.sink.response(response);
+                    }
+                }
+                Ok(Job::EnqueuePitchMidiExport(request, lease)) => {
+                    let Some(session) = weak.upgrade() else {
+                        break;
+                    };
+                    if session.closed.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if let Some(link) = &request.link {
+                            if let Some(document) = session.document() {
+                                if Some(link.authorize(&document)?) != lease {
+                                    return Err(
+                                        crate::editor::errors::ROUTE_CHANGED_WHILE_QUEUED.error()
+                                    );
+                                }
+                            } else if lease.is_some() {
+                                return Err(
+                                    crate::editor::errors::ROUTE_CHANGED_WHILE_QUEUED.error()
+                                );
+                            }
+                            let views = session.views.lock_or_recover();
+                            match views.get(&request.sink.view_id) {
+                                Some(view)
+                                    if !Arc::ptr_eq(&view.sink.closed, &request.sink.closed) =>
+                                {
+                                    return Err("editor view identity mismatch".into());
+                                }
+                                None if !request.sink.closed.load(Ordering::Acquire) => {
+                                    return Err("editor view closed or unknown".into());
+                                }
+                                _ => {}
+                            }
+                        }
+                        let export_request =
+                            crate::editor::commands::pitch_midi_export_request_from_args(
+                                &request.args,
+                            )?;
+                        // 只克隆 owned 时间线；会话锁与 &EditorSession 都不进慢车道闭包。
+                        let timeline = session
+                            .timeline
+                            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                            .clone();
+                        let sink = request.sink.clone();
+                        crate::editor::slow_lane::submit(
+                            crate::editor::slow_lane::SlowTask::reply(
+                                request.id,
+                                "export_pitch_to_midi".into(),
+                                sink,
+                                Box::new(move || {
+                                    Ok(hifishifter_kernel::midi_export::export_pitch_to_midi(
+                                        &timeline,
+                                        export_request,
+                                    ))
+                                }),
+                            ),
+                        )?;
+                        Ok(())
+                    }))
+                    .unwrap_or_else(|_| Err("pitch MIDI export dispatch panicked".into()));
+                    if let Err(error) = response {
                         let response = json!({
                             "version":1,
                             "viewId":request.sink.view_id,

@@ -1423,6 +1423,33 @@ fn a_slow_command_replies_without_touching_the_actor_queue() {
         value["dry_run"], true,
         "慢车道必须回执（透传模式下不真的跑推理）"
     );
+    // 音高线导出同样必须经 actor 冻结快照后进慢车道：它带会话状态，不能落到
+    // 无状态的 dispatch_slow，也不能占用 actor 同步执行。
+    let export_dir =
+        std::env::temp_dir().join(format!("hfs-slow-pitch-midi-export-{}", std::process::id()));
+    std::fs::create_dir_all(&export_dir).unwrap();
+    let export_output = export_dir.join("out.mid");
+    let export_value = call(
+        &editor,
+        &sink,
+        &rx,
+        2,
+        "export_pitch_to_midi",
+        json!({"request": {
+            "outputPath": export_output.to_string_lossy(),
+            "tracks": [],
+            "bpm": 120.0,
+            "beatsPerBar": 4,
+            "baseScale": "C",
+            "projectScaleNotes": [],
+            "segmentationMode": "auto"
+        }}),
+    );
+    assert_eq!(
+        export_value["dry_run"], true,
+        "音高线导出必须走慢车道（透传模式只验证路由与回执）"
+    );
+    std::fs::remove_dir_all(&export_dir).ok();
     assert_eq!(
         editor.submitted.load(Ordering::Acquire),
         submitted,
@@ -1440,7 +1467,7 @@ fn a_slow_command_replies_without_touching_the_actor_queue() {
         &editor,
         &sink,
         &rx,
-        2,
+        3,
         "get_param_frames",
         json!({"trackId":track,"param":"hifigan_tension","startFrame":0,"frameCount":4,"binary":false}),
     );
