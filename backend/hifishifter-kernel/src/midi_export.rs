@@ -509,11 +509,59 @@ pub(crate) struct NoteCandidate {
 }
 
 impl NoteCandidate {
+    /// 候选音符的基准半音（写进 NoteOn 的 key）。
+    ///
+    /// 用候选内正音高帧的「主音高」（半音直方图的最高票）而不是
+    /// `(min_pitch + max_pitch) / 2`：候选里只要有一帧音高分析毛刺（八度
+    /// 跌落 / 换音过渡 / 清音边界），min 就把中点拉走，整颗音符跟着跑调。
     pub(crate) fn base_semitone(&self) -> u8 {
-        ((self.min_pitch + self.max_pitch) / 2.0)
-            .round()
-            .clamp(0.0, 127.0) as u8
+        dominant_semitone(&self.pitches).unwrap_or_else(|| {
+            ((self.min_pitch + self.max_pitch) / 2.0)
+                .round()
+                .clamp(0.0, 127.0) as u8
+        })
     }
+}
+
+/// 候选内「唱得最久的半音」：每个正音高帧向最近的半音投一票，返回票数最高
+/// 的一个；票数并列时取离候选音高中位数最近的那个。
+fn dominant_semitone(pitches: &[f32]) -> Option<u8> {
+    let mut counts = [0u32; 128];
+    let mut voiced = 0usize;
+    for &pitch in pitches {
+        if pitch.is_finite() && pitch > 0.0 {
+            counts[pitch.round().clamp(0.0, 127.0) as usize] += 1;
+            voiced += 1;
+        }
+    }
+    if voiced == 0 {
+        return None;
+    }
+    let mut positive: Vec<f32> = pitches
+        .iter()
+        .copied()
+        .filter(|pitch| pitch.is_finite() && *pitch > 0.0)
+        .collect();
+    positive.sort_by(f32::total_cmp);
+    let median = positive[positive.len() / 2];
+    let max_count = counts.iter().copied().max().unwrap_or(0);
+    let mut best: Option<usize> = None;
+    for (semitone, &count) in counts.iter().enumerate() {
+        if count != max_count {
+            continue;
+        }
+        best = Some(match best {
+            None => semitone,
+            Some(current) => {
+                if (semitone as f32 - median).abs() < (current as f32 - median).abs() {
+                    semitone
+                } else {
+                    current
+                }
+            }
+        });
+    }
+    best.map(|semitone| semitone as u8)
 }
 
 /// 在候选范围内做与旧路径相同的 3 帧移动平均并计算 min/max。
@@ -665,15 +713,24 @@ pub(crate) fn collect_legacy_candidates_with_options(
 
 /// 一条轨道上所有候选需要的弯音轮量程（半音）以及是否触顶钳制。
 pub(crate) fn pitch_bend_range_semitones(candidates: &[NoteCandidate]) -> (u8, bool) {
-    let mut max_abs_cents = 0.0f32;
+    let mut deviations: Vec<f32> = Vec::new();
     for candidate in candidates {
         let base = candidate.base_semitone() as f32;
         for &pitch in &candidate.pitches {
             if pitch.is_finite() && pitch > 0.0 {
-                max_abs_cents = max_abs_cents.max((pitch - base).abs() * 100.0);
+                deviations.push((pitch - base).abs() * 100.0);
             }
         }
     }
+    // 取 95 分位而不是绝对最大值：清音边界 / 换音过渡处常有单帧音高毛刺
+    // （例如 24 这种八度跌落）。用 max 会把整条轨道的弯音量程顶到 24 半音
+    // 上限并报 GAME_PITCH_RANGE_CLAMPED；分位之外的极少数帧交给弯音钳位。
+    deviations.sort_by(f32::total_cmp);
+    let max_abs_cents = if deviations.is_empty() {
+        0.0
+    } else {
+        deviations[((deviations.len() - 1) as f32 * 0.95).floor() as usize]
+    };
     let required = (max_abs_cents / 100.0).ceil();
     let required = if required.is_finite() {
         required.max(0.0) as u32
@@ -1813,6 +1870,38 @@ mod tests {
     }
 
     #[test]
+    fn base_semitone_follows_the_dominant_pitch_not_the_span_midpoint() {
+        use super::{candidate_for_range, CandidateOrigin};
+        // 60 上唱 40 帧 + 清音边界一帧 24 的八度跌落（FCPE 的典型毛刺）。
+        // 旧的 (min + max) / 2 = 42 会把整颗音符写跑调；主音高应是 60。
+        let mut values = vec![60.0f32; 40];
+        values.push(24.0);
+        let candidate = candidate_for_range(&values, 0, values.len(), CandidateOrigin::Game)
+            .expect("candidate");
+        assert!(
+            candidate.min_pitch < 50.0,
+            "outlier must still reach min_pitch"
+        );
+        assert_ne!(
+            ((candidate.min_pitch + candidate.max_pitch) / 2.0).round(),
+            60.0,
+            "the old midpoint rule is the bug being fixed"
+        );
+        assert_eq!(candidate.base_semitone(), 60);
+    }
+
+    #[test]
+    fn pitch_bend_range_ignores_a_single_frame_outlier() {
+        use super::{candidate_for_range, pitch_bend_range_semitones, CandidateOrigin};
+        let mut values = vec![60.0f32; 40];
+        values.push(24.0);
+        let candidate = candidate_for_range(&values, 0, values.len(), CandidateOrigin::Game)
+            .expect("candidate");
+        // 42 / 48 两帧毛刺不该把整条轨道顶到 24 半音上限。
+        assert_eq!(pitch_bend_range_semitones(&[candidate]), (2, false));
+    }
+
+    #[test]
     fn slide_bend_option_keeps_a_wide_glide_in_one_candidate() {
         use super::{collect_legacy_candidates, collect_legacy_candidates_with_options};
         let mut values = vec![60.0f32; 20];
@@ -1832,7 +1921,9 @@ mod tests {
         assert_eq!(merged[0].end_idx, merged[1].start_idx);
         assert!(merged[1].start_idx >= 200);
         assert!(merged[0].max_pitch - merged[0].min_pitch > 7.0);
-        assert_eq!(super::pitch_bend_range_semitones(&merged), (4, false));
+        // 主音高取直方图最高票（这条斜坡的 60/68 两端并列 → 取离中位数最近的 60），
+        // 量程按 |pitch - base| 的 95 分位算 → 8 个半音。
+        assert_eq!(super::pitch_bend_range_semitones(&merged), (8, false));
     }
 
     #[test]

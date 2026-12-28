@@ -1469,7 +1469,7 @@ mod tests {
             .all(|candidate| candidate.origin == CandidateOrigin::Legacy));
         assert_eq!(
             midi_export::pitch_bend_range_semitones(&merged.candidates).0,
-            4
+            8
         );
     }
 
@@ -1886,7 +1886,7 @@ mod tests {
         )
         .expect("wide candidate");
         let (semitones, clamped) = midi_export::pitch_bend_range_semitones(&[wide.clone()]);
-        assert_eq!(semitones, 3);
+        assert_eq!(semitones, 4);
         assert!(!clamped);
         let converter = midi_export::TempoTickConverter::new(&TimelineState::default(), 120.0);
         let events = midi_export::emit_note_events(&[wide], 5.0, 0.0, 0, &converter, true);
@@ -1900,7 +1900,7 @@ mod tests {
                 _ => None,
             })
             .expect("RPN CC6");
-        assert_eq!(cc6, 3);
+        assert_eq!(cc6, 4);
 
         let extreme = midi_export::candidate_for_range(
             &[60.0, 70.0, 80.0, 90.0, 100.0, 110.0, 120.0],
