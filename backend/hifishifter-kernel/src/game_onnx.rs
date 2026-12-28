@@ -759,9 +759,16 @@ pub fn analyze_source_file(
 
 /// 单次推理的音频长度上限（秒）。
 ///
-/// 【为什么要有它】GAME 是 100 fps 的注意力图，代价 ~ O(T²)。60 s 已经是
-/// 6000 帧；再长就必须按 `split_waveform` 的既有逻辑再切。
-pub const GAME_MAX_WINDOW_SEC: f64 = 60.0;
+/// 【为什么要有它】GAME 是 100 fps 的注意力图，代价 ~ O(T²)，必须给窗口一个
+/// 上限。60 s（6000 帧）曾经是这个上限，但 `split_waveform` 还会把 60 s 窗口
+/// 再切成 50 s 的推理块 —— 在 RTX 3050 Laptop（4 GB）上，这个尺寸的 DirectML
+/// 推理会触发 Windows GPU TDR（LiveKernelEvent 141 / nvlddmkm.sys），整机
+/// 无响应；现场日志里导出正是卡在 1/5 个窗口时发生的。
+///
+/// 【为什么是 30 s】3000 帧与实测能跑通的 31.8 s Clip 窗口（含 pad 33.8 s）
+/// 同一量级，并且低于 `split_waveform` 的 50 s 硬切上限：窗口不会再被二次切成
+/// 没有 pad 的块，DirectML 单次推理也留在安全尺寸内。
+pub const GAME_MAX_WINDOW_SEC: f64 = 30.0;
 
 /// 窗口两端各扩多少秒上下文。
 ///
@@ -977,6 +984,14 @@ pub fn analyze_source_windows(
             end_ms: (hi * 1000.0).round().max(0.0) as u64,
         };
         if let Some(events) = cache.get(&key) {
+            log::debug!(
+                "GAME window {}/{}: {:.2}s..{:.2}s cache hit ({} events)",
+                index + 1,
+                total,
+                lo,
+                hi,
+                events.len()
+            );
             collected.extend(events);
             progress(index + 1, total);
             continue;
@@ -996,6 +1011,16 @@ pub fn analyze_source_windows(
                 "GAME analysis is known to be impossible for this content ({failure_key})"
             ));
         }
+        // 推理开始/结束各留一条面包屑：窗口若把 GPU 卡死，日志能指认是哪一片。
+        let infer_started = std::time::Instant::now();
+        log::info!(
+            "GAME window {}/{}: {:.2}s..{:.2}s ({} samples) inference start",
+            index + 1,
+            total,
+            lo,
+            hi,
+            end_sample - start_sample
+        );
         let events = match infer_range(model_dir, &mono[start_sample..end_sample], *lo, inference) {
             Ok(events) => events,
             Err(error) => {
@@ -1016,6 +1041,13 @@ pub fn analyze_source_windows(
                 return Err(error);
             }
         };
+        log::info!(
+            "GAME window {}/{}: inference done in {} ms ({} events)",
+            index + 1,
+            total,
+            infer_started.elapsed().as_millis(),
+            events.len()
+        );
         {
             let mut table = game_failures()
                 .lock()
@@ -1529,11 +1561,22 @@ mod window_tests {
         assert!((at_tail[0].1 - 100.0).abs() < 1e-9, "终点不得超过媒体末尾");
     }
 
-    /// 超过单次上限的区间必须再切：GAME 的代价是 O(T²)，60 s 是硬上限。
+    /// 超过单次上限的区间必须再切：GAME 的代价是 O(T²)，GAME_MAX_WINDOW_SEC 是硬上限。
     #[test]
     fn an_oversized_range_is_chunked() {
         let ranges = merge_windows(&[(0.0, 150.0)], 0.0, 200.0);
-        assert_eq!(ranges.len(), 3, "{ranges:?}");
+        assert_eq!(ranges.len(), 5, "{ranges:?}");
+        for (lo, hi, _) in &ranges {
+            assert!(hi - lo <= GAME_MAX_WINDOW_SEC + 1e-9);
+        }
+    }
+
+    /// 60 s 的旧上限会把窗口交给 `split_waveform` 再切成 50 s 的块（没有 pad），
+    /// 并在 4 GB DirectML 显卡上触发 TDR。新的上限必须自己把窗口切小。
+    #[test]
+    fn a_sixty_second_request_is_split_into_padded_windows() {
+        let ranges = merge_windows(&[(0.0, 60.0)], 0.0, 100.0);
+        assert!(ranges.len() >= 2, "{ranges:?}");
         for (lo, hi, _) in &ranges {
             assert!(hi - lo <= GAME_MAX_WINDOW_SEC + 1e-9);
         }

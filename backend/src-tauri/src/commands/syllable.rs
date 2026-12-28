@@ -88,6 +88,7 @@ pub(super) fn start_clip_syllables(state: &AppState, clip_id: String) {
     };
     tauri::async_runtime::spawn_blocking(move || {
         let state: State<'_, AppState> = app.state();
+        begin_syllable_analysis_request();
         match analyze_clip_syllables_inner(state.clone(), clip_id) {
             Ok(reply) => {
                 state.mark_project_dirty_and_retitle();
@@ -96,6 +97,18 @@ pub(super) fn start_clip_syllables(state: &AppState, clip_id: String) {
             Err(error) => log::warn!("background syllable analysis failed: {error}"),
         }
     });
+}
+
+/// 开始一轮新的音节分析请求。
+///
+/// 取消是**边沿事件**（层关闭 / 切换根轨），不能粘到下一次请求上：App 的
+/// `cancel_clip_syllable_analysis` 只写进程级的 `SYLLABLE_CANCELLED` 原子量，
+/// 若下一次分析开始前不清掉它，GAME 就会在第一个窗口边界立刻返回
+/// `analysis cancelled`，静默回退到 VAD。插件侧在批量入口调用同一个
+/// `resume_syllable_analysis`；独立 App 之前只在取消时写、从不复位，于是
+/// 用户切回参数块编辑模式后 GAME 识别永远“已取消”。
+fn begin_syllable_analysis_request() {
+    hifishifter_kernel::pitch_analysis::resume_syllable_analysis();
 }
 
 /// 音节分析会进入工程文件，必须提示保存；但不属于用户编辑，不进撤销栈。
@@ -155,6 +168,7 @@ pub(super) fn analyze_clip_syllables(
     state: State<'_, AppState>,
     clip_id: String,
 ) -> Result<ClipSyllableAnalysisPayload, String> {
+    begin_syllable_analysis_request();
     let reply = analyze_clip_syllables_inner(state.clone(), clip_id)?;
     state.mark_project_dirty_and_retitle();
     emit_syllable_result(&state, &reply, true);
@@ -168,6 +182,8 @@ pub(super) fn analyze_clip_syllables_batch(
     state: State<'_, AppState>,
     clip_ids: Vec<String>,
 ) -> Result<Vec<serde_json::Value>, String> {
+    // 一轮批量请求只复位一次：取消到来后循环内的后续 Clip 必须继续看到它。
+    begin_syllable_analysis_request();
     let mut results = Vec::with_capacity(clip_ids.len());
     let mut views: Vec<(String, hifishifter_kernel::param_blocks::ParamBlockView)> = Vec::new();
     for clip_id in clip_ids {
@@ -508,6 +524,17 @@ mod tests {
         let reply = payload(&clip, "take", Some(&analysis), [1.0, 3.0]);
         assert_eq!(reply.source_notes, vec![Some(64.0)]);
         assert_eq!(reply.analyzed_window_sec, [1.0, 3.0]);
+    }
+
+    /// 取消只对当前这一轮有效。独立 App 曾在一次层关闭/切根之后永久停在
+    /// `SYLLABLE_CANCELLED=true`，让之后的 GAME 识别全部“analysis cancelled”
+    /// 并回退 VAD —— 新请求必须先复位，再进入 `analyze_clip_syllables_inner`。
+    #[test]
+    fn a_new_syllable_request_clears_a_stale_cancel() {
+        hifishifter_kernel::pitch_analysis::cancel_syllable_analysis();
+        assert!(hifishifter_kernel::pitch_analysis::syllable_analysis_cancelled());
+        begin_syllable_analysis_request();
+        assert!(!hifishifter_kernel::pitch_analysis::syllable_analysis_cancelled());
     }
 
     #[test]
