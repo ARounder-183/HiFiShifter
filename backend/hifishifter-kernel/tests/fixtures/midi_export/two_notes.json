@@ -1,0 +1,36 @@
+[
+  {
+    "channel": 0,
+    "program": 80,
+    "t": 0,
+    "type": "program"
+  },
+  {
+    "channel": 0,
+    "key": 60,
+    "t": 0,
+    "type": "note_on",
+    "vel": 100
+  },
+  {
+    "channel": 0,
+    "key": 60,
+    "t": 144,
+    "type": "note_off",
+    "vel": 0
+  },
+  {
+    "channel": 0,
+    "key": 64,
+    "t": 240,
+    "type": "note_on",
+    "vel": 100
+  },
+  {
+    "channel": 0,
+    "key": 64,
+    "t": 384,
+    "type": "note_off",
+    "vel": 0
+  }
+]

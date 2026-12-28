@@ -1575,4 +1575,80 @@ mod tests {
         assert_eq!(time_sigs, 1);
         assert_eq!(key_sigs, 1);
     }
+
+    // ── Characterization fixtures for the pitch-curve export path ───────────
+
+    fn event_snapshot(events: &[midly::TrackEvent<'static>]) -> serde_json::Value {
+        use midly::{MidiMessage, TrackEventKind};
+        let mut tick = 0u64;
+        let mut out = Vec::with_capacity(events.len());
+        for event in events {
+            tick += event.delta.as_int() as u64;
+            let body = match &event.kind {
+                TrackEventKind::Midi { channel, message } => match message {
+                    MidiMessage::ProgramChange { program } => serde_json::json!({
+                        "t": tick, "type": "program", "channel": channel.as_int(), "program": program.as_int()
+                    }),
+                    MidiMessage::Controller { controller, value } => serde_json::json!({
+                        "t": tick, "type": "cc", "channel": channel.as_int(),
+                        "controller": controller.as_int(), "value": value.as_int()
+                    }),
+                    MidiMessage::NoteOn { key, vel } => serde_json::json!({
+                        "t": tick, "type": "note_on", "channel": channel.as_int(),
+                        "key": key.as_int(), "vel": vel.as_int()
+                    }),
+                    MidiMessage::NoteOff { key, vel } => serde_json::json!({
+                        "t": tick, "type": "note_off", "channel": channel.as_int(),
+                        "key": key.as_int(), "vel": vel.as_int()
+                    }),
+                    MidiMessage::PitchBend { bend } => serde_json::json!({
+                        "t": tick, "type": "pitch_bend", "channel": channel.as_int(),
+                        "bend": bend.0.as_int()
+                    }),
+                    _ => serde_json::json!({"t": tick, "type": "other"}),
+                },
+                _ => serde_json::json!({"t": tick, "type": "other"}),
+            };
+            out.push(body);
+        }
+        serde_json::Value::Array(out)
+    }
+
+    fn export_curve_fixture(values: &[f32]) -> serde_json::Value {
+        let timeline = TimelineState::default();
+        let converter = TempoTickConverter::new(&timeline, 120.0);
+        let events = super::pitch_curve_to_track_events(values, 5.0, 0.0, 0, &converter);
+        event_snapshot(&events)
+    }
+
+    #[test]
+    fn characterization_golden_fixtures() {
+        let pattern = [60.0f32, 60.1, 60.2, 60.1, 60.0, 59.9, 59.8, 59.9];
+        let mut two_notes = vec![60.0f32; 30];
+        two_notes.extend(std::iter::repeat_n(0.0, 20));
+        two_notes.extend(std::iter::repeat_n(64.0, 30));
+        let cases: [(&str, Vec<f32>); 6] = [
+            ("single_tone", vec![60.0f32; 40]),
+            (
+                "vibrato",
+                pattern.iter().copied().cycle().take(192).collect(),
+            ),
+            (
+                "glide",
+                (0..60).map(|i| 60.0 + i as f32 * 0.02).collect(),
+            ),
+            ("two_notes", two_notes),
+            ("same_pitch", vec![60.0f32; 100]),
+            ("short_note", vec![60.0f32; 10]),
+        ];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/midi_export");
+        for (name, values) in cases {
+            let actual = export_curve_fixture(&values);
+            let raw = std::fs::read_to_string(dir.join(format!("{name}.json")))
+                .unwrap_or_else(|error| panic!("read golden {name}: {error}"));
+            let expected: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(actual, expected, "characterization fixture {name} changed");
+        }
+    }
 }
