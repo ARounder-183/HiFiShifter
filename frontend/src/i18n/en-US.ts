@@ -2101,7 +2101,8 @@ export const enUS = {
     benchmark_device_header: "Device",
     benchmark_latency_header: "Median latency",
     benchmark_rtf_header: "RTF",
-    benchmark_rtf_hint: "RTF > 1× = faster than real-time. ⚡ = fastest available device.",
+    benchmark_rtf_hint:
+        "RTF < 1 = faster than real-time (lower is better). ⚡ = fastest available device.",
     benchmark_recommended: "Recommended",
     benchmark_failed: "Failed — see below",
     benchmark_run_btn: "Run Benchmark",

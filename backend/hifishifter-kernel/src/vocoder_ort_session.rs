@@ -1834,7 +1834,7 @@ fn build_gpu_session_finalize(
 
     // CoreML keeps ORT's default (`0`): the reference benchmark of the
     // dynamic-shape CoreML session was taken with this setting and it is the
-    // configuration the ~59x rtf was measured on.
+    // configuration the ~59x real-time speedup (RTF ≈ 0.017) was measured on.
     let threads = if coreml_session {
         0
     } else {

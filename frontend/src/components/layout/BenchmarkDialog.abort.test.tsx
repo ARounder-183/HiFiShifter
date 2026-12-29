@@ -82,7 +82,7 @@ afterEach(async () => {
 function fixtureResult(): BenchmarkResult {
     return {
         cpuMedianMs: 500,
-        cpuRtFactor: 2,
+        cpuRtFactor: 0.1,
         benchmarkSamples: 5,
         gpuAvailable: false,
         dmlAvailable: false,
@@ -192,6 +192,38 @@ test("关闭后重开，旧运行的 resolve 不得写进新会话", async () =>
     // 新会话必须仍是 idle：没有结果表，idle 提示可见。
     expect(document.querySelector("table")).toBeNull();
     expect(document.body.textContent).toContain(catalog.benchmark_idle_hint);
+});
+
+test("RTF 展示不带倍率后缀，且 < 1 与 >= 1 使用相反的颜色状态", async () => {
+    mocks.runVocoderBenchmark.mockResolvedValue({
+        ...fixtureResult(),
+        cpuMedianMs: 6000,
+        cpuRtFactor: 0.505,
+        gpuAvailable: true,
+        gpuMedianMs: 20000,
+        gpuRtFactor: 1.682,
+        gpuBackendName: "CoreML",
+    });
+    const dialog = await mountDialog();
+    await dialog.click(dialog.runButton());
+    await dialog.waitForBenchmarkCall();
+    await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const cells = [...document.body.querySelectorAll("table tbody tr")].map((row) => {
+        const tds = [...row.querySelectorAll("td")];
+        return { label: tds[0]?.textContent?.trim(), rtf: tds[2] };
+    });
+    expect(cells).toHaveLength(2);
+    expect(cells[0].label).toContain("CPU");
+    expect(cells[0].rtf?.textContent?.trim()).toBe("0.505");
+    expect(cells[0].rtf?.getAttribute("style")).toContain("var(--qt-success-text)");
+    expect(cells[1].rtf?.textContent?.trim()).toBe("1.682");
+    expect(cells[1].rtf?.getAttribute("style")).toContain("var(--qt-danger-text)");
+    expect(cells[0].rtf?.textContent).not.toContain("×");
+    expect(cells[1].rtf?.textContent).not.toContain("×");
+    expect(document.body.textContent).toContain(catalog.benchmark_rtf_hint);
 });
 
 test("关闭后重开，旧运行的 reject 不得写进新会话", async () => {

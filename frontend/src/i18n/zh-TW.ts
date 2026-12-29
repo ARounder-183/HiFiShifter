@@ -1907,7 +1907,7 @@ export const zhTW = {
     benchmark_device_header: "裝置",
     benchmark_latency_header: "中位延遲",
     benchmark_rtf_header: "RTF",
-    benchmark_rtf_hint: "RTF > 1× = 快於即時。⚡ = 最快的可用裝置。",
+    benchmark_rtf_hint: "RTF < 1 = 快於即時（越小越好）。⚡ = 最快的可用裝置。",
     benchmark_recommended: "推薦",
     benchmark_failed: "失敗 — 詳見下方",
     benchmark_run_btn: "執行基準測試",

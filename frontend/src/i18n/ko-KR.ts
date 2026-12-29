@@ -1946,7 +1946,7 @@ export const koKR = {
     benchmark_device_header: "장치",
     benchmark_latency_header: "중간 지연",
     benchmark_rtf_header: "RTF",
-    benchmark_rtf_hint: "RTF > 1× = 실시간보다 빠름. ⚡ = 가장 빠른 장치.",
+    benchmark_rtf_hint: "RTF < 1 = 실시간보다 빠름 (작을수록 빠름). ⚡ = 가장 빠른 장치.",
     benchmark_recommended: "권장",
     benchmark_failed: "실패 — 아래 참조",
     benchmark_run_btn: "벤치마크 실행",

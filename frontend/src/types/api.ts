@@ -932,7 +932,7 @@ export interface BenchmarkResult {
     cpuRtFactor: number;
     /** WebGPU inference time (ms), null if unavailable or failed. */
     gpuMedianMs?: number | null;
-    /** WebGPU real-time factor, null if unavailable or failed. */
+    /** WebGPU real-time factor (inference time ÷ audio duration; < 1 = faster than real-time). */
     gpuRtFactor?: number | null;
     /** Display name of the GPU backend ("CoreML", "WebGPU", ...). */
     gpuBackendName?: string | null;
@@ -940,7 +940,7 @@ export interface BenchmarkResult {
     gpuError?: string | null;
     /** DirectML GPU inference time (ms), null if unavailable or failed. */
     dmlMedianMs?: number | null;
-    /** DirectML GPU real-time factor, null if unavailable or failed. */
+    /** DirectML GPU real-time factor (inference time ÷ audio duration; < 1 = faster than real-time). */
     dmlRtFactor?: number | null;
     /** DirectML 没能给出数字时的具体原因（会话回退到 CPU / 推理超时等）。 */
     dmlError?: string | null;

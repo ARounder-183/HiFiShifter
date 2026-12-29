@@ -1968,7 +1968,7 @@ export const jaJP = {
     benchmark_device_header: "デバイス",
     benchmark_latency_header: "中央遅延",
     benchmark_rtf_header: "RTF",
-    benchmark_rtf_hint: "RTF > 1× = リアルタイムより高速。⚡ = 最速のデバイス。",
+    benchmark_rtf_hint: "RTF < 1 = リアルタイムより高速（小さいほど高速）。⚡ = 最速のデバイス。",
     benchmark_recommended: "推奨",
     benchmark_failed: "失敗 — 下記参照",
     benchmark_run_btn: "ベンチマークを実行",

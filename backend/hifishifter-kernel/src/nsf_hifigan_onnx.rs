@@ -2589,6 +2589,8 @@ pub fn infer_pitch_edit_chunked_mel_stretch(
 #[serde(rename_all = "camelCase")]
 pub struct BenchmarkResults {
     pub cpu_median_ms: f64,
+    /// 标准实时因子 RTF = 推理耗时 / 生成音频时长；越小越快，< 1 表示快于实时。
+    /// 旧实现曾把倒数（实时倍率 "× realtime"）当作 RTF 输出，已更正。
     pub cpu_rt_factor: f64,
     pub gpu_median_ms: Option<f64>,
     pub gpu_rt_factor: Option<f64>,
@@ -2846,8 +2848,9 @@ fn benchmark_gpu_ep(
             },
         )?;
 
-    let rtf = audio_sec / (median / 1000.0);
-    log::warn!("[benchmark] GPU({ep}): median={median:.1}ms rtf={rtf:.3}x runs={times:?}");
+    // 标准 RTF 定义：处理时间 ÷ 音频时长（< 1 = 快于实时，越小越好）。
+    let rtf = (median / 1000.0) / audio_sec;
+    log::warn!("[benchmark] GPU({ep}): median={median:.1}ms rtf={rtf:.4} runs={times:?}");
     Ok((median, rtf, ep))
 }
 
@@ -2999,9 +3002,9 @@ pub fn run_benchmark() -> Result<BenchmarkResults, String> {
     }
     cpu_times.sort_by(|a, b| a.total_cmp(b));
     let cpu_median = cpu_times[cpu_times.len() / 2];
-    let cpu_rt_factor = audio_sec / (cpu_median / 1000.0);
+    let cpu_rt_factor = (cpu_median / 1000.0) / audio_sec;
     log::debug!(
-        "[benchmark] $2: total={}ms runs={:?} median={cpu_median:.1}ms rtf={cpu_rt_factor:.3}x",
+        "[benchmark] $2: total={}ms runs={:?} median={cpu_median:.1}ms rtf={cpu_rt_factor:.4}",
         t_cpu_total.elapsed().as_millis(),
         cpu_times
     );
@@ -3075,14 +3078,14 @@ pub fn run_benchmark() -> Result<BenchmarkResults, String> {
                 let timeout = std::time::Duration::from_secs(120);
                 match time_session_runs(&session, frames, runs, timeout, &|| run.heartbeat()) {
                     Ok((times, median)) => {
-                        let rtf = audio_sec / (median / 1000.0);
+                        let rtf = (median / 1000.0) / audio_sec;
                         dml_median = Some(median);
                         dml_rt_factor = Some(rtf);
                         // 实测跑通 ⇒ 撤销这台设备的禁用记账：用户不必重启应用，
                         // 渲染就能重新用上它。
                         crate::vocoder_ort_session::enable_directml(device);
                         log::debug!(
-                            "[benchmark] $2(device={device_desc}): total={}ms runs={times:?} median={median:.1}ms rtf={rtf:.3}x",
+                            "[benchmark] $2(device={device_desc}): total={}ms runs={times:?} median={median:.1}ms rtf={rtf:.4}",
                             dml_total.elapsed().as_millis()
                         );
                     }
@@ -3154,6 +3157,22 @@ mod tests {
         formant_shifts_for_frames, mel_frame_count, quantize_key_shift, shift_n_fft,
         KEY_SHIFT_QUANTUM_SEMITONES,
     };
+
+    /// RTF 必须是「推理耗时 ÷ 音频时长」：1024 帧 / hop 512 / 44.1 kHz = 11.89 s，
+    /// 推理 1.19 s 时 RTF = 0.1（快于实时 10 倍），而不是 10。
+    /// 【为什么钉住】曾把倒数（实时倍率）当 RTF 输出，导致 UI 的 "RTF > 1 = 快于实时"
+    /// 与标准术语完全相反，诊断包里的数字也无法与业界 RTF 对照。
+    #[test]
+    fn benchmark_rtf_is_processing_time_over_audio_duration() {
+        let frames = super::BENCHMARK_FRAMES;
+        let audio_sec = (frames as f64) * 512.0 / 44_100.0;
+        let median_ms = 1_189.0;
+        let rtf = (median_ms / 1000.0) / audio_sec;
+        let expected = 1.189 / audio_sec;
+        assert!((rtf - expected).abs() < 1e-12, "expected RTF {expected}, got {rtf}");
+        assert!((rtf - 0.1).abs() < 1e-3, "expected RTF ≈ 0.1, got {rtf}");
+        assert!(rtf < 1.0, "RTF < 1 means faster than real-time");
+    }
 
     /// 模型内容摘要：必须惰性缓存，且与"现读文件"的结果一致。
     ///

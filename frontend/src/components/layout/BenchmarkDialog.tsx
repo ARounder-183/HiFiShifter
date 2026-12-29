@@ -29,7 +29,7 @@ function formatMs(ms: number): string {
 }
 
 function formatRtf(rtf: number): string {
-    return `${rtf.toFixed(3)}×`;
+    return rtf.toFixed(3);
 }
 
 interface EpRow {
@@ -315,7 +315,7 @@ export function BenchmarkDialog({ open, onOpenChange }: BenchmarkDialogProps) {
                                                         padding: "6px 12px",
                                                         color: isUnavailable
                                                             ? "var(--qt-text-muted)"
-                                                            : row.rtf >= 1
+                                                            : row.rtf < 1
                                                               ? "var(--qt-success-text)"
                                                               : "var(--qt-danger-text)",
                                                     }}

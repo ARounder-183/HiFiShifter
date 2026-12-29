@@ -1904,7 +1904,7 @@ export const zhCN = {
     benchmark_device_header: "设备",
     benchmark_latency_header: "中位延迟",
     benchmark_rtf_header: "RTF",
-    benchmark_rtf_hint: "RTF > 1× = 快于实时。⚡ = 最快的可用设备。",
+    benchmark_rtf_hint: "RTF < 1 = 快于实时（越小越好）。⚡ = 最快的可用设备。",
     benchmark_recommended: "推荐",
     benchmark_failed: "失败 — 详见下方",
     benchmark_run_btn: "运行基准测试",
