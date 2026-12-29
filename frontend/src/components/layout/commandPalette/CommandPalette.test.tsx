@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CommandPalette } from "./CommandPalette";
-import type { PaletteCommand } from "../../../features/commandPalette/commandTypes";
+import type { CommandScope, PaletteCommand } from "../../../features/commandPalette/commandTypes";
 import { DEFAULT_KEYBINDINGS } from "../../../features/keybindings/defaultKeybindings";
 import type { KeybindingMap } from "../../../features/keybindings/types";
 import { DEFAULT_SEARCH_SETTINGS } from "../../../features/search/searchSettings";
@@ -23,26 +23,37 @@ let root: Root;
 function command(
     id: string,
     label: string,
-    opts: { disabled?: string; run?: () => void; scope?: PaletteCommand["scope"] } = {},
+    opts: {
+        disabled?: string;
+        run?: () => void;
+        scope?: PaletteCommand["scope"];
+        group?: PaletteCommand["group"];
+        shortcut?: string;
+    } = {},
 ): PaletteCommand {
     return {
         id,
         scope: opts.scope ?? "app",
-        group: "edit",
+        group: opts.group ?? "edit",
         label,
         keywords: [],
-        shortcut: null,
+        shortcut: opts.shortcut ?? null,
         getDisabledReason: () => opts.disabled ?? null,
         run: opts.run ?? (() => undefined),
     };
 }
 
-function mount(commands: PaletteCommand[], onRun = vi.fn(), onClose = vi.fn()) {
+function mount(
+    commands: PaletteCommand[],
+    onRun = vi.fn(),
+    onClose = vi.fn(),
+    activeScopes: readonly CommandScope[] = ["app"],
+) {
     return act(async () => {
         root.render(
             <CommandPalette
                 commands={commands}
-                activeScopes={["app"]}
+                activeScopes={activeScopes}
                 recentIds={[]}
                 keybindings={keybindings}
                 searchSettings={{ ...DEFAULT_SEARCH_SETTINGS, translit: false }}
@@ -210,5 +221,47 @@ describe("command palette surface", () => {
         await mount([command("a", "Alpha")], vi.fn(), onClose);
         await press("Escape");
         expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("ranks current-context commands ahead of the global app commands", async () => {
+        const appCommands = Array.from({ length: 12 }, (_, index) =>
+            command("app.cmd" + index, "App " + index, { group: "project" }),
+        );
+        await mount(
+            [
+                ...appCommands,
+                command("timeline.clip.split", "Split clip", {
+                    scope: "timeline",
+                    group: "clip",
+                }),
+            ],
+            vi.fn(),
+            vi.fn(),
+            ["timeline", "app"],
+        );
+        const availableRows = [
+            ...document.querySelectorAll<HTMLElement>(
+                '[data-hs-command-palette-section="available"] [data-hs-command-palette-row]',
+            ),
+        ];
+        const ids = availableRows.map((row) => row.getAttribute("data-hs-command-palette-row"));
+        expect(ids[0]).toBe("timeline.clip.split");
+        expect(availableRows).toHaveLength(8);
+        expect(
+            document
+                .querySelector("[data-hs-command-palette]")
+                ?.getAttribute("data-hs-command-palette-context"),
+        ).toBe("timeline");
+        expect(
+            document.querySelector('[data-hs-command-palette-scope="current"]')?.textContent,
+        ).toContain("command_scope_timeline");
+    });
+
+    it("keeps a long shortcut label on one line", async () => {
+        await mount([command("app.saveAs", "Save as", { shortcut: "Ctrl+Shift+S" })]);
+        const shortcut = document.querySelector<HTMLElement>("[data-hs-command-palette-shortcut]");
+        expect(shortcut?.textContent).toBe("Ctrl+Shift+S");
+        expect(shortcut?.classList.contains("whitespace-nowrap")).toBe(true);
+        expect(shortcut?.classList.contains("w-20")).toBe(false);
     });
 });

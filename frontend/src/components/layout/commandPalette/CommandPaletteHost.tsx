@@ -14,13 +14,14 @@ import {
 } from "../../../features/session/sessionSlice";
 import { getActiveSurface } from "../../../features/uiFocus/focusSurface";
 import { buildActionCommands } from "../../../features/commandPalette/actionCommands";
+import { commandScopesForSurface } from "../../../features/commandPalette/commandContext";
 import { buildMidiCommands } from "../../../features/commandPalette/midiCommandAdapter";
 import {
     getMidiCommandTargetsVersion,
     resolveActiveMidiCommandTarget,
     subscribeMidiCommandTargets,
 } from "../../../features/commandPalette/midiCommandTargets";
-import type { CommandScope, PaletteCommand } from "../../../features/commandPalette/commandTypes";
+import type { PaletteCommand } from "../../../features/commandPalette/commandTypes";
 import { CommandPalette } from "./CommandPalette";
 
 export interface CommandPaletteHostProps {
@@ -29,20 +30,6 @@ export interface CommandPaletteHostProps {
     readonly runAction: (actionId: ActionId) => void;
     /** 独立窗口/测试可替换的对话框打开方式；默认走当前窗口的全局事件。 */
     readonly openEditDialog?: (dialog: string) => void;
-}
-
-function scopesForSurface(surface: ReturnType<typeof getActiveSurface>): CommandScope[] {
-    switch (surface) {
-        case "timeline":
-        case "trackHeader":
-            return ["app", "timeline", "track"];
-        case "pianoRoll":
-            return ["app", "pianoRoll"];
-        case "midiEditor":
-            return ["app", "midiEditor"];
-        default:
-            return ["app"];
-    }
 }
 
 export function CommandPaletteHost(props: CommandPaletteHostProps) {
@@ -122,7 +109,7 @@ function CommandPaletteHostContent(props: CommandPaletteHostProps) {
         midiTarget,
     ]);
 
-    const activeScopes = scopesForSurface(getActiveSurface());
+    const activeScopes = commandScopesForSurface(getActiveSurface());
 
     const onRun = React.useCallback(
         (command: PaletteCommand) => {

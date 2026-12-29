@@ -10,6 +10,7 @@ import {
 } from "./commandRecent";
 import { searchCommands, commandQueryTokens } from "./commandSearch";
 import { commandIdForActionId } from "./actionCommands";
+import { commandScopesForSurface, currentCommandScope } from "./commandContext";
 
 function cmd(id: string, label: string, scope: PaletteCommand["scope"] = "app"): PaletteCommand {
     return {
@@ -132,5 +133,23 @@ describe("action to command recents identity", () => {
         expect(commandIdForActionId("edit.quantize", "pianoRoll")).toBe("pianoRoll.edit.quantize");
         expect(commandIdForActionId("edit.undo", "timeline")).toBe("app.edit.undo");
         expect(commandIdForActionId("track.delete", null)).toBeNull();
+    });
+});
+
+describe("command context scope", () => {
+    it("puts the active editor first and the application scope last", () => {
+        expect(commandScopesForSurface("timeline")).toEqual(["timeline", "track", "app"]);
+        expect(commandScopesForSurface("trackHeader")).toEqual(["track", "timeline", "app"]);
+        expect(commandScopesForSurface("pianoRoll")).toEqual(["pianoRoll", "app"]);
+        expect(commandScopesForSurface("midiEditor")).toEqual(["midiEditor", "app"]);
+        expect(commandScopesForSurface(null)).toEqual(["app"]);
+        expect(commandScopesForSurface("fileBrowser")).toEqual(["app"]);
+    });
+
+    it("reads the highest-priority scope as the current context", () => {
+        expect(currentCommandScope(["timeline", "track", "app"])).toBe("timeline");
+        expect(currentCommandScope(["track", "timeline", "app"])).toBe("track");
+        expect(currentCommandScope(["app"])).toBe("app");
+        expect(currentCommandScope([])).toBe("app");
     });
 });

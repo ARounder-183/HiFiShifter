@@ -29,6 +29,7 @@ import {
     searchCommands,
     type CommandSearchHit,
 } from "../../../features/commandPalette/commandSearch";
+import { currentCommandScope } from "../../../features/commandPalette/commandContext";
 import { MenuBackdrop } from "../../../ui/Menu";
 import { menuPortalContainer } from "../../../ui/portalContainer";
 import { pushMenuDismissLayer } from "../../../ui/menuDismissStack";
@@ -36,6 +37,7 @@ import { useShortcutSuppression } from "../../../ui/shortcutScope";
 
 export interface CommandPaletteProps {
     readonly commands: readonly PaletteCommand[];
+    /** 当前可见的作用域，按优先级排列：当前编辑器在前，app 在最后。 */
     readonly activeScopes: readonly CommandScope[];
     readonly recentIds: readonly string[];
     readonly keybindings: KeybindingMap;
@@ -62,8 +64,12 @@ function isScopeAllowed(command: PaletteCommand, scopes: readonly CommandScope[]
     return scopes.includes(command.scope);
 }
 
+function scopeLabelFor(scope: CommandScope, t: (key: MessageKey) => string): string {
+    return t(COMMAND_SCOPE_LABEL_KEYS[scope]);
+}
+
 function scopeLabel(command: PaletteCommand, t: (key: MessageKey) => string): string {
-    return t(COMMAND_SCOPE_LABEL_KEYS[command.scope]);
+    return scopeLabelFor(command.scope, t);
 }
 
 function groupLabel(command: PaletteCommand, t: (key: MessageKey) => string): string {
@@ -166,9 +172,17 @@ function buildSections(args: {
     const scoped = commands.filter(inScope);
     const recent = recentCommandsFor(commands, recentIds, inScope);
     const recentIdsSet = new Set(recent.map((command) => command.id));
+    const contextScope = currentCommandScope(scopes);
+    const scopePriority = (command: PaletteCommand) => {
+        const index = scopes.indexOf(command.scope);
+        return index < 0 ? scopes.length : index;
+    };
     const available = scoped
         .filter((command) => !recentIdsSet.has(command.id) && command.getDisabledReason() == null)
-        .sort(compareCommandDisplayOrder)
+        .sort((a, b) => {
+            const priority = scopePriority(a) - scopePriority(b);
+            return priority !== 0 ? priority : compareCommandDisplayOrder(a, b);
+        })
         .slice(0, 8)
         .map(rowFor);
     const recentRows = recent.map(rowFor);
@@ -183,7 +197,7 @@ function buildSections(args: {
     if (available.length > 0) {
         sections.push({
             id: "available",
-            label: t("command_palette_available_now"),
+            label: t("command_palette_available_now") + " · " + scopeLabelFor(contextScope, t),
             rows: available,
         });
     }
@@ -214,6 +228,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     const restoreFocusRef = React.useRef(true);
     const previousFocusRef = React.useRef<HTMLElement | null>(null);
     const baseId = React.useId().replace(/:/g, "");
+    const contextScope = currentCommandScope(activeScopes);
 
     useShortcutSuppression(true);
 
@@ -383,6 +398,8 @@ export function CommandPalette(props: CommandPaletteProps) {
 
     const activeCommand = activeRow?.command;
     const activeDisabledReason = activeRow?.disabledReason ?? null;
+    const currentScopeLabel =
+        t("command_palette_scope_current") + " · " + scopeLabelFor(contextScope, t);
 
     let flatIndex = -1;
     const list = (
@@ -466,7 +483,10 @@ export function CommandPalette(props: CommandPaletteProps) {
                                         </span>
                                     ) : null}
                                     {row.command.shortcut ? (
-                                        <span className="w-20 shrink-0 text-right hs-type-mono tabular-nums">
+                                        <span
+                                            data-hs-command-palette-shortcut
+                                            className="min-w-20 shrink-0 whitespace-nowrap text-right hs-type-mono tabular-nums"
+                                        >
                                             {row.command.shortcut}
                                         </span>
                                     ) : null}
@@ -488,6 +508,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                 aria-modal="true"
                 aria-label={t("command_palette_title")}
                 data-hs-command-palette
+                data-hs-command-palette-context={contextScope}
                 className="fixed left-1/2 flex w-[min(640px,92vw)] -translate-x-1/2 flex-col overflow-hidden rounded-[var(--qt-radius-md)] border border-qt-border bg-qt-panel"
                 style={{
                     top: "12vh",
@@ -553,7 +574,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                             setBrowseAll(false);
                         }}
                     >
-                        {t("command_palette_scope_current")}
+                        {currentScopeLabel}
                     </button>
                     <button
                         type="button"
