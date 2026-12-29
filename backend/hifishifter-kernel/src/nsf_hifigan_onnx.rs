@@ -3169,7 +3169,10 @@ mod tests {
         let median_ms = 1_189.0;
         let rtf = (median_ms / 1000.0) / audio_sec;
         let expected = 1.189 / audio_sec;
-        assert!((rtf - expected).abs() < 1e-12, "expected RTF {expected}, got {rtf}");
+        assert!(
+            (rtf - expected).abs() < 1e-12,
+            "expected RTF {expected}, got {rtf}"
+        );
         assert!((rtf - 0.1).abs() < 1e-3, "expected RTF ≈ 0.1, got {rtf}");
         assert!(rtf < 1.0, "RTF < 1 means faster than real-time");
     }
