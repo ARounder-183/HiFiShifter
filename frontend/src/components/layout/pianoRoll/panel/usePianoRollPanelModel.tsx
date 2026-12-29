@@ -151,6 +151,7 @@ import { projectLiveEdit } from "../strokeBuffer";
 import { pianoRollViewportBus } from "../pianoRollViewportBus";
 import { pianoRollGestureViewportBus } from "../pianoRollGestureViewportBus";
 import { createLoudnessGeometryWarp, type LoudnessGeometryWarp } from "../loudnessGeometryWarp";
+import { isWarpSettled, shouldRebaseWarpBasis } from "../loudnessWarpSettle";
 import { createRenderLoop, type RenderLoop } from "../../renderKernel/renderLoop.js";
 import {
     createTimelineAxis,
@@ -1787,7 +1788,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
     >(null);
 
     /**
-     * 收尾期的「基线溯源基准」：手势结束**之前**最后落地的那份快照的溯源键。
+     * 收尾期的「基线溯源基准」：**按下前几何**那份快照的溯源键。
      *
      * 【为什么不能用取数序号】提交会先 `checkpointHistory()` 递增 `paramsEpoch`
      * （早于后端写入），而取数序号在**发出**时（`useLoudnessCurves` 的
@@ -1798,6 +1799,10 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
      * 于是"键变了"当且仅当"这份基线反映新几何"。判定在**渲染期**完成（见
      * `warpSettled`），撤下与快照落地因此落在同一个 React 提交里，
      * 结构上不存在"新快照 × 旧映射"或"旧快照 × 无映射"的中间帧。
+     *
+     * 【基准为什么在手势在飞期间不许被「键已变」的快照重定】提交回包会先于
+     * 手势结束落地新几何的快照（见 `shouldRebaseWarpBasis` 的说明）；把它
+     * 重定为基准会让 `warpSettled` 永远为假、映射一直套在新基线上。
      */
     const warpBasisKeyRef = useRef<string | null>(null);
     /** 键不可用时的退化基准（快照对象身份），见 `warpSettled`。 */
@@ -2161,9 +2166,23 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
 
     /** Drag-time loudness warp from the frozen geometry to the current one. */
     const loudnessSnapshotKey = loudnessSnapshot?.baselineKey ?? null;
-    // 非收尾期：基准跟随最新快照。拖拽期间后端几何被冻结，期间落地的快照同样是
-    // "按下之前"的几何，对它可以安全地继续套用映射（不 re-base 会让映射平白失效）。
-    if (!warpSettlingRef.current) {
+    // 基准只在「没有几何手势在飞」或「快照仍反映按下前几何」时跟随最新快照。
+    //
+    // 【为什么不能只看 !warpSettlingRef.current】手势结束的 dispatch 在提交回包
+    // 之后、清试听的 await 之后才发出；而提交回包已经推进 paramsEpoch 并发起了
+    // 新的快照取数 —— 新几何的快照完全可能先于手势结束落地。若此刻把它重定为
+    // 基准，手势结束后 `warpSettled`（新键 ≠ 基准键）永远为假，映射会把已含新
+    // 增益的基线再乘一次增益比（gainScale²），上界随之被压到 gainScale 倍 ——
+    // 「松手后波形比拖拽时小很多，保存重进才恢复」。判据见 loudnessWarpSettle。
+    const gestureInFlight = clipGeometryPreview !== null || hadClipGeometryPreviewRef.current;
+    if (
+        shouldRebaseWarpBasis({
+            basisKey: warpBasisKeyRef.current,
+            snapshotKey: loudnessSnapshotKey,
+            settling: warpSettlingRef.current,
+            gestureInFlight,
+        })
+    ) {
         warpBasisKeyRef.current = loudnessSnapshotKey;
         warpBasisSnapshotRef.current = loudnessSnapshot;
     }
@@ -2174,11 +2193,13 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
      * 键不可用（后端从未组装过基线）时退化为「快照换了对象即算追上」—— 该路径下
      * 后端没有可比对的几何信息，且基线本身也多半为空（映射在画面上无作用）。
      */
-    const warpSettled =
-        warpSettlingRef.current &&
-        (warpBasisKeyRef.current !== null && loudnessSnapshotKey !== null
-            ? loudnessSnapshotKey !== warpBasisKeyRef.current
-            : loudnessSnapshot !== warpBasisSnapshotRef.current);
+    const warpSettled = isWarpSettled({
+        settling: warpSettlingRef.current,
+        basisKey: warpBasisKeyRef.current,
+        snapshotKey: loudnessSnapshotKey,
+        basisSnapshot: warpBasisSnapshotRef.current,
+        snapshot: loudnessSnapshot,
+    });
 
     const loudnessGeometryWarp = useMemo(() => {
         if (clipGeometryPreviewOrigin === null || warpSettled) return null;

@@ -468,3 +468,51 @@ describe("可达电平上界：揭示帧给出目标电平上界，而不是放�
         }
     });
 });
+
+describe("收尾竞态：新几何快照先于手势结束落地", () => {
+    it("★ 把拖拽映射留在已含新增益的快照上会把上界压到 gain²（收尾判据必须挡住）", () => {
+        // 按下时基线 0.5（增益 1）；拖到 0.25 后提交 —— 新快照的基线已含新增益
+        // （0.125），未画帧的目标也物化为同一值。
+        const oldBase = new Array<number>(8).fill(0.5);
+        const newBase = new Array<number>(8).fill(0.125);
+        const warp = warpOf(
+            [geo("c1", 0, 0.08, { amplitudeGain: 1 })],
+            [geo("c1", 0, 0.08, { amplitudeGain: 0.25 })],
+        );
+        // 拖拽期（旧快照）：上界 = 0.5 × 0.25 = 0.125。
+        const drag = amplitudeMap(
+            source({
+                volume: new Array<number>(8).fill(1),
+                dynTarget: [...oldBase],
+                dynBaseline: oldBase,
+            }),
+            () => warp,
+        );
+        drag.beginWindow?.(at(0), at(7));
+        expect(drag.levelCeilingOverWindow?.(at(2), at(2))).toBeCloseTo(0.125, 9);
+
+        // 若错误地把映射留在新快照上：基线被再乘一次 0.25 ⇒ 上界 0.03125。
+        const bad = amplitudeMap(
+            source({
+                volume: new Array<number>(8).fill(1),
+                dynTarget: [...newBase],
+                dynBaseline: newBase,
+            }),
+            () => warp,
+        );
+        bad.beginWindow?.(at(0), at(7));
+        expect(bad.levelCeilingOverWindow?.(at(2), at(2))).toBeCloseTo(0.03125, 9);
+
+        // 正确收尾（映射撤下）：上界与拖拽期逐值一致。
+        const good = amplitudeMap(
+            source({
+                volume: new Array<number>(8).fill(1),
+                dynTarget: [...newBase],
+                dynBaseline: newBase,
+            }),
+            () => null,
+        );
+        good.beginWindow?.(at(0), at(7));
+        expect(good.levelCeilingOverWindow?.(at(2), at(2))).toBeCloseTo(0.125, 9);
+    });
+});
