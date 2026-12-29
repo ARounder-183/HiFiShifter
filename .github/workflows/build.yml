@@ -1239,10 +1239,13 @@ jobs:
           echo "every Mach-O carries both slices, or is on the arm64-only list"
 
       # ── Artifact naming ───────────────────────────────────────────────
-
-      - name: Determine bundles artifact name (non-Windows)
-        if: runner.os != 'Windows'
-        id: artifact-name-nonwindows
+      #
+      # One scheme for every deliverable: HiFiShifter_v<version>_<platform-tag>-<kind>,
+      # where <platform-tag> is the matrix leg name and <kind> is installer / portable /
+      # unified / packages. Both the CI artifact names and the files inside them follow it,
+      # read from tauri.conf.json so the artifacts, the installers and the About dialog agree.
+      - name: Determine artifact name
+        id: artifact-name
         run: |
           $prod = 'HiFiShifter'
           $ver = '0.0.0'
@@ -1259,68 +1262,12 @@ jobs:
           }
           $prodSafe = ($prod -replace '["\\/:*?<>|]', '') -replace '\s+', '_'
           $verSafe = ($ver -replace '["\\/:*?<>|]', '') -replace '^v', ''
-          # [Why the suffix depends on the OS] Both platforms used to ship one "unified"
-          # installer. Linux now ships a directory of packages, and a name that says "unified"
-          # would promise a single file that no longer exists.
-          $suffix = if ($env:RUNNER_OS -eq 'Linux') { 'packages' } else { 'unified' }
-          $artifactName = "${prodSafe}_v${verSafe}_${{ matrix.name }}-$suffix"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "artifact-name=$artifactName"
-        shell: pwsh
-
-      - name: Determine Windows installer artifact name
-        if: runner.os == 'Windows'
-        id: artifact-name-win-installer
-        run: |
-          $prod = 'HiFiShifter'
-          $ver = '0.0.0'
-          $conf = 'backend/src-tauri/tauri.conf.json'
-          if (Test-Path $conf) {
-            try {
-              $j = Get-Content $conf -Raw | ConvertFrom-Json -ErrorAction Stop
-              if ($j.productName) { $prod = $j.productName }
-              if ($j.package -and $j.package.version) { $ver = $j.package.version }
-              elseif ($j.version) { $ver = $j.version }
-            } catch { throw "Cannot read the version from ${conf} (missing or broken JSON): $_" }
+          $kind = if ($env:RUNNER_OS -eq 'Windows') {
+            if ($env:RUNNER_ARCH -eq 'ARM64') { 'windows-arm64' } else { 'windows-x86_64' }
           } else {
-            throw "Cannot read the version from ${conf} (file missing)"
+            '${{ matrix.name }}'
           }
-          $prodSafe = ($prod -replace '["\\/:*?<>|]', '') -replace '\s+', '_'
-          $verSafe = ($ver -replace '["\\/:*?<>|]', '') -replace '^v', ''
-          if ($env:RUNNER_ARCH -eq 'ARM64') {
-            $arch = 'arm64'
-          } else {
-            $arch = 'x86_64'
-          }
-          $artifactName = "${prodSafe}_v${verSafe}_windows-${arch}-installer"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "artifact-name=$artifactName"
-        shell: pwsh
-
-      - name: Determine Windows portable artifact name
-        if: runner.os == 'Windows'
-        id: artifact-name-win-portable
-        run: |
-          $prod = 'HiFiShifter'
-          $ver = '0.0.0'
-          $conf = 'backend/src-tauri/tauri.conf.json'
-          if (Test-Path $conf) {
-            try {
-              $j = Get-Content $conf -Raw | ConvertFrom-Json -ErrorAction Stop
-              if ($j.productName) { $prod = $j.productName }
-              if ($j.package -and $j.package.version) { $ver = $j.package.version }
-              elseif ($j.version) { $ver = $j.version }
-            } catch { throw "Cannot read the version from ${conf} (missing or broken JSON): $_" }
-          } else {
-            throw "Cannot read the version from ${conf} (file missing)"
-          }
-          $prodSafe = ($prod -replace '["\\/:*?<>|]', '') -replace '\s+', '_'
-          $verSafe = ($ver -replace '["\\/:*?<>|]', '') -replace '^v', ''
-          if ($env:RUNNER_ARCH -eq 'ARM64') {
-            $arch = 'arm64'
-          } else {
-            $arch = 'x86_64'
-          }
-          $artifactName = "${prodSafe}_v${verSafe}_windows-${arch}-portable"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "artifact-name=$artifactName"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "artifact-name=${prodSafe}_v${verSafe}_${kind}"
         shell: pwsh
 
       # ── Upload artifacts ───────────────────────────────────────────────
@@ -1329,12 +1276,12 @@ jobs:
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.artifact-name-win-installer.outputs.artifact-name }}
+          name: ${{ steps.artifact-name.outputs.artifact-name }}-installer
           # Only one installer is uploaded: this is the enforcement point of "Windows has
           # exactly one deliverable form". arm64 uses the same merged installer with the
           # plug-in group compiled out (HFS_APP_ONLY).
           path: |
-            dist/*-setup.exe
+            dist/HiFiShifter_*_${{ matrix.name }}-setup.exe
           if-no-files-found: error
           retention-days: 30
 
@@ -1342,9 +1289,9 @@ jobs:
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.artifact-name-win-portable.outputs.artifact-name }}
+          name: ${{ steps.artifact-name.outputs.artifact-name }}-portable
           path: |
-            dist/*portable*.zip
+            dist/HiFiShifter_*_${{ matrix.name }}-portable.zip
           if-no-files-found: error
           retention-days: 30
 
@@ -1352,22 +1299,24 @@ jobs:
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.artifact-name-nonwindows.outputs.artifact-name }}
-          # package.sh's naming literal is
-          # `HiFiShifter_v<version>_<os>-<arch>-unified.pkg` — note the **underscore**
+          name: ${{ steps.artifact-name.outputs.artifact-name }}-unified
+          # package.sh's naming literals are
+          # `HiFiShifter_v<version>_<os>-<arch>-unified.pkg` and
+          # `HiFiShifter_v<version>_<os>-<arch>-uninstaller.zip` — note the **underscore**
           # before `<os>-<arch>` (the tag is appended to the version, not hyphenated onto it).
           # macOS also ships the uninstaller: Uninstall HiFiShifter.app, zipped, is the one file
-          # a user cannot find anywhere else once the download is gone.
+          # a user cannot find anywhere else once the download is gone. No .sha256 sidecars are
+          # produced or uploaded; GitHub's artifact digest is the checksum for the download.
           path: |
-            dist/HiFiShifter_*_${{ matrix.name }}-unified.*
-            dist/HiFiShifter_*_${{ matrix.name }}-uninstaller.*
+            dist/HiFiShifter_*_${{ matrix.name }}-unified.pkg
+            dist/HiFiShifter_*_${{ matrix.name }}-uninstaller.zip
           if-no-files-found: error
 
       - name: Upload Linux packages
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.artifact-name-nonwindows.outputs.artifact-name }}
+          name: ${{ steps.artifact-name.outputs.artifact-name }}-packages
           # One directory per leg: five .deb + five .rpm, the portable AppImage, the portable
           # bundle and SHA256SUMS. The **underscore** before `<os>-<arch>` is package.sh's.
           path: |

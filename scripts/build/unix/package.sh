@@ -393,10 +393,13 @@ package_macos_plugins() {
     sign_macos_pkg "$ARTIFACT_BASE.pkg"
 }
 
-# Developer ID-signs the pkg (optional notarization) and writes the sha256. Both pkg kinds share
-# this function, so the unified and plugins-only packages never diverge in signing/verification.
+# Developer ID-signs the pkg (optional notarization). Both pkg kinds share this function, so
+# the unified and plugins-only packages never diverge in signing/verification.
+# [Why no .sha256 sidecar] CI uploads the pkg together with an archive-generated SHA256 digest,
+# and GitHub releases serve their own checksums; a sidecar written here would be swept up by the
+# CI upload glob and ship two differently named checksum files for one installer.
 sign_macos_pkg() {
-    local pkg="$1" identity digest
+    local pkg="$1" identity
     identity="${HIFISHIFTER_CODESIGN_IDENTITY:--}"
     if [ "$identity" != "-" ]; then
         rm -f "$pkg.signed"
@@ -416,8 +419,6 @@ sign_macos_pkg() {
     else
         log "ad-hoc signing: enough for CI self-checks only; switch to Developer ID before distributing"
     fi
-    digest="$(hfs_sha256 "$pkg")"
-    printf '%s  %s\n' "$digest" "$(basename "$pkg")" >"$pkg.sha256"
     log "artifact $(du -h "$pkg" | cut -f1): $pkg"
 }
 
@@ -740,13 +741,12 @@ package_macos_uninstaller_app() {
     codesign --verify --deep --strict "$app" \
         || die "the uninstaller app's signature does not verify"
 
-    rm -f "$UNINSTALLER_BASE.zip" "$UNINSTALLER_BASE.zip.sha256"
+    local digest
+    rm -f "$UNINSTALLER_BASE.zip"
     ditto -c -k --keepParent "$app" "$UNINSTALLER_BASE.zip" \
         || die "zipping the uninstaller app failed"
     digest="$(hfs_sha256 "$UNINSTALLER_BASE.zip")"
-    printf '%s  %s\n' "$digest" "$(basename "$UNINSTALLER_BASE.zip")" \
-        > "$UNINSTALLER_BASE.zip.sha256"
-    log "artifact $(du -h "$UNINSTALLER_BASE.zip" | cut -f1): $UNINSTALLER_BASE.zip"
+    log "artifact $(du -h "$UNINSTALLER_BASE.zip" | cut -f1) (sha256 $digest): $UNINSTALLER_BASE.zip"
 }
 
 # macOS unified: /Applications/HiFiShifter.app + VST3 + CLAP + one shared model store.

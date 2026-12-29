@@ -191,6 +191,9 @@ $dist = Join-Path $root 'dist'
 $stage = Join-Path $dist '_stage\installer'
 $version = (Get-Content backend\src-tauri\tauri.conf.json -Raw | ConvertFrom-Json).version
 $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+# The unified artifact tag uses the same architecture spellings as the other platforms
+# (x86_64, not NSIS/x64): build.yml uploads both outputs under HiFiShifter_v<ver>_<tag>-*.
+$hfsArch = if ($arch -eq 'arm64') { 'arm64' } else { 'x86_64' }
 # [Why arm64 is App-only] The VST3/CLAP plug-ins' native loader and the closed vslib are
 # x86_64-only. Windows arm64 runs this same build and installer script with the plug-in
 # group compiled out (HFS_APP_ONLY); everything else (App, shared model store, file
@@ -716,7 +719,7 @@ if ($Target -eq 'All' -or $Target -eq 'Installer') {
     Assert-Ok 'installer string generation'
 
     $bootstrapper = Get-WebView2Bootstrapper
-    $setup = Join-Path $dist ('HiFiShifter_v' + $version + '_windows-' + $arch + '-setup.exe')
+    $setup = Join-Path $dist ('HiFiShifter_v' + $version + '_windows-' + $hfsArch + '-setup.exe')
     Remove-Item $setup -Force -ErrorAction SilentlyContinue
 
     # Every path is passed as a /D define; the script never guesses relative paths (values are
@@ -773,7 +776,7 @@ Copy-Item $modelsSource "$portable\models" -Recurse
 Copy-Item $licenses $portable -Recurse
 Write-McpDocs $portable
 
-$portableZip = Join-Path $dist "HiFiShifter-v$version-portable-win-$arch.zip"
+$portableZip = Join-Path $dist "HiFiShifter_v${version}_windows-${hfsArch}-portable.zip"
 Remove-Item $portableZip -Force -ErrorAction SilentlyContinue
 Compress-Archive -Path $portable -DestinationPath $portableZip -CompressionLevel Optimal
 # [Why the zip itself is checked] The source tree can be complete while Compress-Archive drops

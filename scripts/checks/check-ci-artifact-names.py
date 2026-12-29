@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Mechanical gate for the CI artifact names and the Windows toolchain import.
 
+Every deliverable (CI artifact name and the file inside it) follows one scheme:
+`HiFiShifter_v<version>_<platform-tag>-<kind>`, where <platform-tag> is the
+build.yml matrix leg name and <kind> is installer / portable / unified / packages.
+
 The cross-platform workflow builds five legs and uploads one artifact per leg.  Two
 things can go wrong without any compiler ever running:
 
@@ -16,6 +20,11 @@ things can go wrong without any compiler ever running:
     cross-compiles both architectures, so the packaging step has to preset
     HFS_PLATFORM_ARCH. Without it the artifact is named after the host and the upload
     glob matches nothing -- the same failure as the first bullet, from the other end.
+  * Windows used to name its installer `windows-x64` and its portable zip a completely
+    different `HiFiShifter-v<version>-portable-win-<arch>.zip`, so the uploaded artifact
+    names disagreed with the files and with the other platforms.
+  * macOS package.sh wrote `.sha256` sidecars next to the .pkg and uninstaller zip; the
+    CI upload glob swept them into the artifact alongside GitHub's own digest.
 
 All of them are naming/wiring mistakes, invisible to typecheck and to every unit test.
 Exit code 0 when every rule holds.
@@ -33,6 +42,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/build.yml"
+BUILD_PS1 = ROOT / "scripts/build/build.ps1"
 LIB_SH = ROOT / "scripts/plugin/unix/lib.sh"
 PACKAGE_SH = ROOT / "scripts/build/unix/package.sh"
 
@@ -70,6 +80,15 @@ def platform_tag(name: str) -> str:
     # lib.sh: Linux keeps dpkg's spelling for arm64; everything else uses uname's.
     platform_arch = "aarch64" if (os_name == "linux" and arch == "arm64") else arch
     return "%s-%s" % (os_name, platform_arch)
+
+
+def code_only(text: str) -> str:
+    """The text with whole-line comments removed, so a comment cannot satisfy a rule."""
+    return "\n".join(line for line in text.splitlines() if not line.strip().startswith("#"))
+
+
+def code_only_powershell(text: str) -> str:
+    return code_only(text)
 
 
 def step_block(workflow: str, step_name: str) -> str | None:
@@ -134,16 +153,18 @@ def main() -> int:
             )
 
     # ── 3. Each upload must glob the tag and the suffix its platform actually writes ──
-    # [Why the two platforms are checked separately] They used to share one step: both produced
-    # one "unified" file. Linux now produces a directory of packages, so the shared step would
-    # either upload nothing or, worse, upload the macOS glob for a Linux leg.
+    # Every upload follows the same tag/filename scheme; the glob suffix is what differs
+    # between Windows (installer/portable), macOS (unified pkg/uninstaller zip) and Linux
+    # (a directory of native packages plus the portable bundle).
     uploads = [
-        ("Upload unified package (macOS)", "-unified"),
-        ("Upload Linux packages", "-packages"),
+        ("Upload installer (Windows)", "installer", "-setup.exe"),
+        ("Upload portable (Windows)", "portable", "-portable.zip"),
+        ("Upload unified package (macOS)", "unified", "-unified.pkg"),
+        ("Upload Linux packages", "packages", "-packages/**"),
     ]
-    for step_name, suffix in uploads:
-        upload = step_block(workflow, step_name)
-        if upload is None:
+    for step_name, kind, glob_suffix in uploads:
+        upload = code_only(step_block(workflow, step_name) or "")
+        if not upload:
             findings.append("build.yml: step %r is missing" % step_name)
             continue
         if "matrix.name" not in upload:
@@ -151,10 +172,67 @@ def main() -> int:
                 "build.yml: %r must glob ${{ matrix.name }} so it follows the matrix "
                 "instead of a copy-pasted arch spelling" % step_name
             )
-        if suffix not in upload:
+        if "HiFiShifter" not in upload or glob_suffix not in upload:
             findings.append(
-                "build.yml: %r lost its %r suffix" % (step_name, suffix)
+                "build.yml: %r must upload HiFiShifter_*_${{ matrix.name }}%s"
+                % (step_name, glob_suffix)
             )
+        if ("steps.artifact-name.outputs.artifact-name }}" + "-%s" % kind) not in upload:
+            findings.append(
+                "build.yml: %r must name its artifact <product>_v<version>_<tag>-%s"
+                % (step_name, kind)
+            )
+        if step_name == "Upload unified package (macOS)":
+            for ext in ("-unified.pkg", "-uninstaller.zip"):
+                if ext not in upload:
+                    findings.append(
+                        "build.yml: %r must upload the %s file" % (step_name, ext)
+                    )
+            for forbidden in (".sha256", "-unified.*", "-uninstaller.*"):
+                if forbidden in upload:
+                    findings.append(
+                        "build.yml: %r must not sweep up macOS .sha256 sidecars "
+                        "(found %r)" % (step_name, forbidden)
+                    )
+
+    # ── 3b. Windows files and CI artifact tags must agree with the matrix ──
+    naming = code_only(step_block(workflow, "Determine artifact name") or "")
+    if naming:
+        for needle in ("tauri.conf.json", "matrix.name", "windows-x86_64", "windows-arm64", "artifact-name="):
+            if needle not in naming:
+                findings.append(
+                    "build.yml: 'Determine artifact name' lost %r; the artifact tag must come "
+                    "from tauri.conf.json and the matrix leg name" % needle
+                )
+    else:
+        findings.append("build.yml: step 'Determine artifact name' is missing")
+    for retired in ("Determine bundles artifact name", "Determine Windows installer artifact name",
+                    "Determine Windows portable artifact name"):
+        if retired in workflow:
+            findings.append("build.yml: retired naming step %r is still present" % retired)
+
+    build_ps1 = code_only_powershell(read(BUILD_PS1))
+    for needle, why in (
+        ("$hfsArch = if ($arch -eq 'arm64') { 'arm64' } else { 'x86_64' }",
+         "Windows no longer maps its artifact tag to NSIS's x64 spelling"),
+        ("'HiFiShifter_v' + $version + '_windows-' + $hfsArch + '-setup.exe'",
+         "the installer filename no longer follows HiFiShifter_v<version>_<tag>-setup.exe"),
+        ('"HiFiShifter_v${version}_windows-${hfsArch}-portable.zip"',
+         "the portable zip filename no longer follows HiFiShifter_v<version>_<tag>-portable.zip"),
+    ):
+        if needle not in build_ps1:
+            findings.append("scripts/build/build.ps1: %s" % why)
+    for retired in ("portable-win-", "*portable*.zip"):
+        if retired in build_ps1:
+            findings.append("scripts/build/build.ps1: retired Windows artifact spelling %r is still present" % retired)
+
+    # ── 3c. macOS must not emit .sha256 sidecars ──
+    package_code = code_only(package_sh)
+    if '"$pkg.sha256"' in package_code or '"$UNINSTALLER_BASE.zip.sha256"' in package_code:
+        findings.append(
+            "scripts/build/unix/package.sh: macOS still writes .sha256 sidecars; the CI upload "
+            "would ship them alongside GitHub's own artifact digest"
+        )
 
     # ── 4. Every Windows leg must go through build.ps1 ─────────────────────
     # [Why] Windows arm64 used to build through tauri-action: a separate process that never
@@ -185,8 +263,9 @@ def main() -> int:
             print("check-ci-artifact-names: %s" % finding, file=sys.stderr)
         return 1
     print(
-        "check-ci-artifact-names: every leg name is its artifact tag, the universal leg presets "
-        "its tag, and both Windows legs share the build.ps1 step"
+        "check-ci-artifact-names: every deliverable follows "
+        "HiFiShifter_v<version>_<tag>-<kind>, macOS emits no .sha256 sidecars, "
+        "and both Windows legs share the build.ps1 step"
     )
     return 0
 

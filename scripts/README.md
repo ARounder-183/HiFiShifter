@@ -30,7 +30,7 @@ Windows 只有一条构建命令，它按顺序做完：前端 → App → VST3 
 .\scripts\checks\check-product-consistency.ps1
 ```
 
-产物全在 `dist/`：`HiFiShifter.vst3`、`HiFiShifter-v<版本>-portable-win-<arch>.zip`、
+产物全在 `dist/`：`HiFiShifter.vst3`、`HiFiShifter_v<版本>_windows-<arch>-portable.zip`、
 `HiFiShifter_v<版本>_windows-<arch>-setup.exe`（App、VST3 与模型只装一份的合并安装器）。
 
 macOS / Linux 的插件构建不经过 PowerShell。**构建按格式分开，分发统一**：
