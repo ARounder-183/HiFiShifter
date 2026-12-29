@@ -3111,7 +3111,7 @@ export const zhCN = {
     command_palette_reason_no_track: "未选中轨道",
     command_palette_reason_no_param_selection: "未选中参数范围",
     command_palette_reason_block_mode: "需要先进入参数块选择模式",
-    command_palette_reason_other_scope: "请在{scope}中使用",
+    command_palette_reason_other_scope: "请在 {scope} 中使用",
     command_palette_reason_needs_midi_target: "需要在 MIDI 编辑器中选择目标",
     command_scope_app: "应用",
     command_scope_timeline: "时间轴",

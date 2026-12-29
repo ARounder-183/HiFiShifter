@@ -3115,7 +3115,7 @@ export const zhTW = {
     command_palette_reason_no_track: "未選取軌道",
     command_palette_reason_no_param_selection: "未選取參數範圍",
     command_palette_reason_block_mode: "需要先進入參數塊選取模式",
-    command_palette_reason_other_scope: "請在{scope}中使用",
+    command_palette_reason_other_scope: "請在 {scope} 中使用",
     command_palette_reason_needs_midi_target: "需要在 MIDI 編輯器中選取目標",
     command_scope_app: "應用程式",
     command_scope_timeline: "時間軸",

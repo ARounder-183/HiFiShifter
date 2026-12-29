@@ -3199,7 +3199,7 @@ export const koKR = {
     command_palette_reason_no_track: "선택된 트랙이 없습니다",
     command_palette_reason_no_param_selection: "선택된 매개변수 범위가 없습니다",
     command_palette_reason_block_mode: "먼저 매개변수 블록 선택으로 들어가세요",
-    command_palette_reason_other_scope: "{scope}에서 사용하세요",
+    command_palette_reason_other_scope: "{scope} 에서 사용하세요",
     command_palette_reason_needs_midi_target: "MIDI 편집기에서 대상을 선택하세요",
     command_scope_app: "앱",
     command_scope_timeline: "타임라인",

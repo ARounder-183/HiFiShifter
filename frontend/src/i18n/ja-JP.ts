@@ -3233,7 +3233,7 @@ export const jaJP = {
     command_palette_reason_no_track: "トラックが選択されていません",
     command_palette_reason_no_param_selection: "パラメータ範囲が選択されていません",
     command_palette_reason_block_mode: "先にパラメータブロック選択へ入ってください",
-    command_palette_reason_other_scope: "{scope}で使用してください",
+    command_palette_reason_other_scope: "{scope} で使用してください",
     command_palette_reason_needs_midi_target: "MIDI エディターで対象を選択してください",
     command_scope_app: "アプリ",
     command_scope_timeline: "タイムライン",
