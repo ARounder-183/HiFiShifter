@@ -21,7 +21,7 @@ HiFiShifter 提供四種使用形態，共用同一套 Rust 離線核心與前�
 
 - **Windows**：NSIS 安裝包（`installer`）或可攜版壓縮包（`portable`），提供 x86_64 與 arm64 架構。安裝包可一次裝上獨立 App、VST3/CLAP 外掛與全機共享模型庫。
 - **macOS**：一個 `macos-universal` 三合一 `.pkg`（Intel 與 Apple Silicon 通用）裝上 `/Applications/HiFiShifter.app`、VST3/CLAP 外掛與共享模型庫；安裝精靈裡可以只勾選需要的外掛格式，App 與模型庫必裝。裝完後 `/Applications/Uninstall HiFiShifter.app` 可一鍵移除 App、外掛、模型庫與快取（同版本的 `-uninstaller.zip` 也會一起發布），不碰工程、音訊檔與你的設定。安裝包未簽名，首次安裝需要手動放行；若提示「檔案已損毀」，請按[使用手冊](USERMANUAL_zh-TW.md#一安裝)中的步驟處理。
-- **Linux**：依發行版提供原生安裝包（x86*64 / arm64）。Debian/Ubuntu 用 `.deb`：`sudo apt install ./hifishifter*.deb`，或在檔案管理器裡雙擊用軟體中心開啟；Fedora/RHEL 用 `.rpm`：`sudo dnf install ./hifishifter*.rpm`。下載目錄裡是五個套件 —— `hifishifter`（本體與桌面項）、`hifishifter-models`（共享模型庫）、`hifishifter-vst3`、`hifishifter-clap`、`hifs`（可選的 Headless CLI 無頭命令列，命令名 `hifs`）；一次裝齊即可，外掛裝進 `/usr/lib/vst3` 與 `/usr/lib/clap`，裝完在 DAW 裡重新掃描外掛。卸載用 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型庫隨後由 `apt autoremove` 清掉）或對應的 `dnf remove`；設定、工程與你自備的模型（`~/.local/share/HiFiShifter/models-user`）不會被刪除。發行版沒有對應的套件時，用可攜包 `HiFiShifter*...\_linux-<架構>-portable.tar.xz`：解壓後 `./install-user.sh` 全部裝進目前使用者（`~/.local`、`~/.vst3`、`~/.clap`，`--yes` 無人值守），`~/.local/bin/hifishifter-uninstall` 卸載；包裡的 AppImage 也可以直接執行。原生套件會宣告相依性；AppImage 與可攜包需要宿主自備 `webkit2gtk-4.1`（Arch/CachyOS、Ubuntu 24.04+、Fedora 39+、Debian 13+ 等均已提供；Ubuntu 22.04 只有 `webkit2gtk-4.0`，不受支援）。
+- **Linux**：依發行版提供原生安裝包（x86*64 / arm64）。Debian/Ubuntu 用 `.deb`：`sudo apt install ./hifishifter*.deb`，或在檔案管理器裡雙擊用軟體中心開啟；Fedora/RHEL 用 `.rpm`：`sudo dnf install ./hifishifter*.rpm`。下載目錄裡是五個套件 —— `hifishifter`（本體與桌面項）、`hifishifter-models`（共享模型庫）、`hifishifter-vst3`、`hifishifter-clap`、`hifs`（可選的 Headless CLI 無頭命令列，命令名 `hifs`）；一次裝齊即可，外掛裝進 `/usr/lib/vst3`與`/usr/lib/clap`，裝完在 DAW 裡重新掃描外掛。卸載用 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型庫隨後由 `apt autoremove`清掉）或對應的`dnf remove`；設定、工程與你自備的模型（`~/.local/share/HiFiShifter/models-user`）不會被刪除。發行版沒有對應的套件時，用可攜包 `HiFiShifter*...\_linux-<架構>-portable.tar.xz`：解壓後 `./install-user.sh` 全部裝進目前使用者（`~/.local`、`~/.vst3`、`~/.clap`，`--yes` 無人值守），`~/.local/bin/hifishifter-uninstall`卸載；包裡的 AppImage 也可以直接執行。原生套件會宣告相依性；AppImage 與可攜包需要宿主自備`webkit2gtk-4.1`（Arch/CachyOS、Ubuntu 24.04+、Fedora 39+、Debian 13+ 等均已提供；Ubuntu 22.04 只有 `webkit2gtk-4.0`，不受支援）。
 
 **VST3 / ARA2 與 CLAP 外掛**：三個平台的安裝包都包含 VST3 與 CLAP 外掛。在 REAPER 中請以 VST3 作為 ARA2 嵌入介面使用（目前主要針對 REAPER 驗證）；CLAP 外掛是同一套編輯器的插入效果器形態，在 REAPER 中透過捕獲模式工作。安裝方式、執行依賴與已知限制見[使用手冊](USERMANUAL_zh-TW.md#九為-daw-宿主提供的-vst3clap-外掛)的外掛章節。
 
@@ -158,11 +158,11 @@ HiFiShifter 可匯入 REAPER（`.rpp`）與 VocalShifter（`.vshp` / `.vsp`）�
 | 匯入媒體檔案 / 匯出音訊         | `Ctrl + O` / `Ctrl + E`                                                                                        |
 | 儲存 / 另存新檔                 | `Ctrl + S` / `Ctrl + Shift + S`                                                                                |
 | 新建軌道 / 錄音                 | `Ctrl + T` / `Ctrl + R`                                                                                        |
-| 模式切換（選取 / 繪製）         | `Tab`                                                                                                          |
+| 模式切換（選取 / 繪製）         | `Alt + 1`                                                                                                      |
 | 快速搜尋                        | `Ctrl + F`                                                                                                     |
 | 參數線整體上移 / 下移           | `=` / `-`（選取範圍用 `[` / `]`），`Shift` 大幅、`Ctrl` 微調                                                   |
 | 參數編輯器多選區                | 按住 `Ctrl` 拖曳追加選區、點擊已有選區取消                                                                     |
-| 開啟 MIDI 音符編輯器            | 雙擊 MIDI 片段（或右鍵選單選「編輯 MIDI...」）                                                                    |
+| 開啟 MIDI 音符編輯器            | 雙擊 MIDI 片段（或右鍵選單選「編輯 MIDI...」）                                                                 |
 | MIDI 音符：畫 / 刪 / 選         | 左拖空白 = 畫；雙擊音符或 `Alt` + 左拖 = 刪；點擊 = 選，`Ctrl` 點擊 = 切換，`Shift` 點擊 = 範圍，右鍵拖 = 框選 |
 | MIDI 音符：移動 / 複製 / 免吸附 | 左拖音符 = 移動；`Ctrl` 拖 = 複製；`Shift` 拖 = 免吸附                                                         |
 | MIDI 吸附開關                   | 工具列磁鐵按鈕（左鍵開關，右鍵選劃分）；與時間軸吸附**互不影響**                                               |
@@ -375,9 +375,9 @@ HiFiShifter 在支援的平台上自動啟用 GPU 推理加速。你可以在選
 | --------------------------- | ---------------------------- | --------------------------------------------------------- |
 | Windows x86_64 / ARM64      | DirectML (DirectX 12)        | 成熟穩定的 GPU 路徑，支援 NVIDIA / AMD / Intel Arc        |
 | macOS ARM64 (Apple Silicon) | CoreML + WebGPU (Dawn/Metal) | CoreML 利用 Apple Neural Engine；WebGPU 作為補充 GPU 後端 |
-| macOS x86_64 (Intel)        | —                            | 僅 CPU（使用 ort-tract 替代後端）                       |
+| macOS x86_64 (Intel)        | —                            | 僅 CPU（使用 ort-tract 替代後端）                         |
 | Linux x86_64                | WebGPU (Dawn/Vulkan)         | Dawn 透過 Vulkan API 使用 GPU；無 GPU 時自動回退到 CPU    |
-| Linux ARM64                 | —                            | 僅 CPU（暫無預編譯 WebGPU ONNX Runtime 二進位檔）     |
+| Linux ARM64                 | —                            | 僅 CPU（暫無預編譯 WebGPU ONNX Runtime 二進位檔）         |
 
 > **注意**：Windows 平台暫不啟用 WebGPU。其 Dawn/D3D12 後端在部分 GPU/驅動組合上存在原生崩潰風險。DirectML 是 Windows 上成熟穩定的 GPU 路徑。
 
@@ -440,12 +440,12 @@ python scripts/checks/verify-changed.py --run # 按改動範圍執行單元測�
 
 除日誌之外，其餘使用者資料的位置如下（獨立 App 與外掛共用同一套目錄）：
 
-| 用途                       | Windows                                     | macOS                                                      | Linux                                                                                      |
-| -------------------------- | ------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| 設定                       | `%APPDATA%\HiFiShifter`                     | `~/Library/Application Support/HiFiShifter`                | `$XDG_CONFIG_HOME/HiFiShifter`（預設 `~/.config/HiFiShifter`）                             |
-| 快取（波形 / 整段算圖）    | `%LOCALAPPDATA%\HiFiShifter\cache`          | `~/Library/Caches/HiFiShifter`                             | `$XDG_CACHE_HOME/HiFiShifter`（預設 `~/.cache/HiFiShifter`）                               |
-| 未儲存工作階段的匯入素材   | `%LOCALAPPDATA%\HiFiShifter\unsaved\<工作階段>` | `~/Library/Application Support/HiFiShifter/unsaved/<工作階段>` | `$XDG_DATA_HOME/HiFiShifter/unsaved/<工作階段>`                                                |
-| 共享模型庫（由安裝器寫入） | `%PROGRAMDATA%\HiFiShifter\models\<版本>`   | `/Library/Application Support/HiFiShifter/models/<版本>`   | `$XDG_DATA_HOME/HiFiShifter/models/<版本>` 或 `/usr/local/share/HiFiShifter/models/<版本>` |
+| 用途                       | Windows                                         | macOS                                                          | Linux                                                                                      |
+| -------------------------- | ----------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| 設定                       | `%APPDATA%\HiFiShifter`                         | `~/Library/Application Support/HiFiShifter`                    | `$XDG_CONFIG_HOME/HiFiShifter`（預設 `~/.config/HiFiShifter`）                             |
+| 快取（波形 / 整段算圖）    | `%LOCALAPPDATA%\HiFiShifter\cache`              | `~/Library/Caches/HiFiShifter`                                 | `$XDG_CACHE_HOME/HiFiShifter`（預設 `~/.cache/HiFiShifter`）                               |
+| 未儲存工作階段的匯入素材   | `%LOCALAPPDATA%\HiFiShifter\unsaved\<工作階段>` | `~/Library/Application Support/HiFiShifter/unsaved/<工作階段>` | `$XDG_DATA_HOME/HiFiShifter/unsaved/<工作階段>`                                            |
+| 共享模型庫（由安裝器寫入） | `%PROGRAMDATA%\HiFiShifter\models\<版本>`       | `/Library/Application Support/HiFiShifter/models/<版本>`       | `$XDG_DATA_HOME/HiFiShifter/models/<版本>` 或 `/usr/local/share/HiFiShifter/models/<版本>` |
 
 - 已儲存工程的匯入素材放在工程檔旁的 `<工程名>_media` 目錄裡，隨工程一起拷走即可。
 - 從舊版本升級時，首次啟動會自動把原本的 `com.arounder.hifishifter` 目錄搬到新位置；若新舊目錄同時存在則**不合併**（兩邊原樣保留），並在日誌裡記一條說明。

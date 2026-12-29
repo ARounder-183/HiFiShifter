@@ -10,14 +10,15 @@ This manual mainly covers the use of the standalone App. HiFiShifter can also be
 
 Download the HiFiShifter installer corresponding to your operating system and architecture. By OS, there are `Windows`, `macOS`, and `Linux`. By architecture, there are `x86_64` and `arm64`.
 
-- The Windows version comes in two editions: the NSIS installer (`installer`) and the portable archive (`portable`). For general users, simply choose the installer edition and install it. 
- If you are a Windows user and do not know the difference between `x86_64` and `arm64`, choose the `x86_64` version. Only if you clearly understand what `arm64` is and actually own a Windows ARM device should you download the `arm64` version. 
- The installer optionally installs the standalone App, the shared model library, shortcuts, project file association, the VST3 plug-in, the CLAP plug-in, and the Headless CLI (`hifs`). Close HiFiShifter and any DAW with the plug-ins loaded before installing.
+- The Windows version comes in two editions: the NSIS installer (`installer`) and the portable archive (`portable`). For general users, simply choose the installer edition and install it.
+  If you are a Windows user and do not know the difference between `x86_64` and `arm64`, choose the `x86_64` version. Only if you clearly understand what `arm64` is and actually own a Windows ARM device should you download the `arm64` version.
+  The installer optionally installs the standalone App, the shared model library, shortcuts, project file association, the VST3 plug-in, the CLAP plug-in, and the Headless CLI (`hifs`). Close HiFiShifter and any DAW with the plug-ins loaded before installing.
 
-- The macOS version provides a universal `pkg` installer, whose wizard installs the standalone App, the shared model library, the VST3 and CLAP plug-ins, and the optional `hifs` command. The model library is a required component; there is no separate model download inside the App. After installing, you can use `Uninstall HiFiShifter.app` in `/Applications` to uninstall in one step; it removes the App, plug-ins, model library and caches, while leaving your project files, audio files and settings untouched. 
- Because it is not signed, installation requires a somewhat involved step to allow it. If you get a "file is damaged" prompt after installation, follow these steps:
- 1. Enter `xattr -cr /Applications/HiFiShifter.app` in Terminal.
- 2. Allow it to run via System Settings: `System Settings` -> `Privacy & Security` -> click `Open Anyway`.
+- The macOS version provides a universal `pkg` installer, whose wizard installs the standalone App, the shared model library, the VST3 and CLAP plug-ins, and the optional `hifs` command. The model library is a required component; there is no separate model download inside the App. After installing, you can use `Uninstall HiFiShifter.app` in `/Applications` to uninstall in one step; it removes the App, plug-ins, model library and caches, while leaving your project files, audio files and settings untouched.
+  Because it is not signed, installation requires a somewhat involved step to allow it. If you get a "file is damaged" prompt after installation, follow these steps:
+
+1.  Enter `xattr -cr /Applications/HiFiShifter.app` in Terminal.
+2.  Allow it to run via System Settings: `System Settings` -> `Privacy & Security` -> click `Open Anyway`.
 
 - The Linux version provides native `deb` and `rpm` packages, as well as a portable AppImage and a user-directory install script. Debian / Ubuntu use `.deb`, Fedora / RHEL use `.rpm`. The native packages are split by purpose into the main application, the shared model library, the VST3 plug-in, the CLAP plug-in and `hifs`, and can all be installed at once with your package manager. If there is no package for your distribution, extract `-portable.tar.xz` and run `./install-user.sh`, or use the AppImage included in the package. The AppImage needs the `Allow launching as a program` option enabled in the file's `Properties -> Permissions` before it can run directly. Native packages declare their dependencies; the AppImage and portable packages require WebKitGTK 4.1 from the system.
 
@@ -70,9 +71,9 @@ The `Edit` menu provides standard editing operations such as undo, redo, cut, co
 Copy, cut and paste automatically act on the timeline audio clips, Parameter Editor parameter curves, or MIDI Editor notes according to the current focus. `Paste as New Tracks` pastes track data from the clipboard as a new track group.
 
 - `Paste VocalShifter Clipboard`: Shown in the Windows standalone App. After copying parameter curves, audio clips or tracks in VocalShifter or VocalShifter LE, you can use this to quickly import VocalShifter clipboard data into HiFiShifter. When only parameter curves can be pasted, this item is displayed as `Paste VocalShifter Parameter Curves`.
- - Parameter curve data: After selecting a parameter curve segment with the `Select` tool in the Parameter Editor in HiFiShifter, you can import VocalShifter clipboard parameter curve data into that segment.
- - Audio clip data: Imported as note blocks in HiFiShifter, while preserving various parameter curve data.
- - Track data: Imported as tracks in HiFiShifter along with the audio clips in them. Note that HiFiShifter currently cannot distinguish whether your last copied content was an audio clip or a track. If you intend to import a track, make sure no audio clip is selected in the VocalShifter project before performing the copy-track operation in VocalShifter; otherwise only the selected audio clips will be imported.
+- Parameter curve data: After selecting a parameter curve segment with the `Select` tool in the Parameter Editor in HiFiShifter, you can import VocalShifter clipboard parameter curve data into that segment.
+- Audio clip data: Imported as note blocks in HiFiShifter, while preserving various parameter curve data.
+- Track data: Imported as tracks in HiFiShifter along with the audio clips in them. Note that HiFiShifter currently cannot distinguish whether your last copied content was an audio clip or a track. If you intend to import a track, make sure no audio clip is selected in the VocalShifter project before performing the copy-track operation in VocalShifter; otherwise only the selected audio clips will be imported.
 
 Items, tracks or MIDI notes copied from Reaper can be pasted into the corresponding editor.
 
@@ -212,18 +213,18 @@ To enable parameter editing for a track, first press that track's Compose button
 The current version of HiFiShifter supports the following 4 pitch-correction algorithms and parameters:
 
 - `nsf-hifigan` (default algorithm):
- - `Pitch`: Adjusts the pitch of the voice.
- - `Formant Shift`: Adjusts the formant shift of the voice.
- - `Breath Gain`: After enabling `Harmonic Separation`, adjusts the breath gain of the voice. This parameter is based on the VR-hnsep model.
- - `Tension`: After enabling `Harmonic Separation`, adjusts the tension of the voice. This parameter is based on the VR-hnsep model.
- - `Growl`: After enabling `Harmonic Separation`, adjusts the growl of the voice. This parameter is based on the VR-hnsep model.
+- `Pitch`: Adjusts the pitch of the voice.
+- `Formant Shift`: Adjusts the formant shift of the voice.
+- `Breath Gain`: After enabling `Harmonic Separation`, adjusts the breath gain of the voice. This parameter is based on the VR-hnsep model.
+- `Tension`: After enabling `Harmonic Separation`, adjusts the tension of the voice. This parameter is based on the VR-hnsep model.
+- `Growl`: After enabling `Harmonic Separation`, adjusts the growl of the voice. This parameter is based on the VR-hnsep model.
 - `world`: An open-source, high-quality speech analysis and synthesis algorithm.
- - `Pitch`: Adjusts the pitch of the voice.
+- `Pitch`: Adjusts the pitch of the voice.
 - `vslib`: The official voice analysis and synthesis library from VocalShifter. The VsLib algorithm is available only in the Windows x86_64 build.
- - `Pitch`: Adjusts the pitch of the voice.
- - `Formant Shift`: Adjusts the formant shift of the voice.
- - `Breathiness`: Adjusts the breathiness of the voice.
- - `Synth Mode`: Adjusts the synthesis mode algorithm of the voice; some of the above parameters may have no effect in certain algorithms. Includes `Mono` (VocalShifter's M algorithm, a monophonic instrument algorithm), `Mono (Formant)` and `Chorus`.
+- `Pitch`: Adjusts the pitch of the voice.
+- `Formant Shift`: Adjusts the formant shift of the voice.
+- `Breathiness`: Adjusts the breathiness of the voice.
+- `Synth Mode`: Adjusts the synthesis mode algorithm of the voice; some of the above parameters may have no effect in certain algorithms. Includes `Mono` (VocalShifter's M algorithm, a monophonic instrument algorithm), `Mono (Formant)` and `Chorus`.
 - `None`: Disables vocoder synthesis.
 
 In addition, there are common parameters `Volume`, `Dynamics` and `Pan` that take effect without enabling track Compose. `Volume` and `Dynamics` share one parameter button, switchable via a dropdown, and can be converted into each other. The eye icon next to the parameter button shows or hides the overlay curve of the other parameter.
@@ -290,7 +291,7 @@ The Vibrato Tool lets you draw parameter curves with vibrato; its operation is b
 
 You can customize your own vibrato presets through the Vibrato Preset Manager. Built-in presets include Natural, Soft, Deep, Fine, Fast, Trill, Enka, Opera, Breath, Drift, Synth and Straight. Presets can be auditioned, set as current, disabled, renamed, reordered by dragging, and imported or exported as preset files. Editing a system preset automatically copies it as a custom preset. In the `Add Vibrato` window you can adjust waveform, rate, depth, envelope, phase, skew, irregularity and placement, hand-draw a single-cycle waveform, and preview and A/B audition on the selection.
 
-Press `Tab` to switch the Parameter Editor's editing tool (selection tool / drawing-type tools).
+Press `Alt + 1` to switch the Parameter Editor's editing tool (selection tool / drawing-type tools).
 
 ### 6. Pitch Snap
 
@@ -388,24 +389,24 @@ The following parameters are available:
 - `Dither`: Off or TPDF.
 - `Channels`: Stereo or Mono (mixdown).
 - `Output Folder`: Sets the folder where files are output. The following placeholders are allowed:
- - `<ProjectFolder>`: The folder containing the current project. If the current project has never been saved, points to the `Documents` folder.
- - `<ProjectName>`: The file name of the current project, without the extension.
- - For project export, the default value of `Output Folder` is `<ProjectFolder>`. For separated track export, the default value of `Output Folder` is `<ProjectFolder>/<ProjectName>`.
+- `<ProjectFolder>`: The folder containing the current project. If the current project has never been saved, points to the `Documents` folder.
+- `<ProjectName>`: The file name of the current project, without the extension.
+- For project export, the default value of `Output Folder` is `<ProjectFolder>`. For separated track export, the default value of `Output Folder` is `<ProjectFolder>/<ProjectName>`.
 - `Output File Name`: Sets the output file name. The following placeholders are allowed:
- - `<ProjectName>`: The file name of the current project, without the extension.
- - The default value of `Output File Name` is `<ProjectName>.wav`.
+- `<ProjectName>`: The file name of the current project, without the extension.
+- The default value of `Output File Name` is `<ProjectName>.wav`.
 - `Track Name Pattern`: Sets the naming pattern for separated track output. The following placeholders are allowed:
- - `<ProjectName>`: The file name of the current project, without the extension.
- - `<ExportIndex>`: The sequential export number of the current separated track, starting from `0`.
- - `<TrackIndex>`: The track number of the current separated track in the project, starting from `0`.
- - `<TrackName>`: The track name of the current separated track in the project.
- - `<TrackType>`: The track type of the current separated track in the project: root track `Root` / child track `Sub`.
- - `<TrackId>`: The internal ID of the current separated track in the project. Not recommended for general users.
- - The default value of `Track Name Pattern` is `<ExportIndex>_<TrackName>.wav`.
+- `<ProjectName>`: The file name of the current project, without the extension.
+- `<ExportIndex>`: The sequential export number of the current separated track, starting from `0`.
+- `<TrackIndex>`: The track number of the current separated track in the project, starting from `0`.
+- `<TrackName>`: The track name of the current separated track in the project.
+- `<TrackType>`: The track type of the current separated track in the project: root track `Root` / child track `Sub`.
+- `<TrackId>`: The internal ID of the current separated track in the project. Not recommended for general users.
+- The default value of `Track Name Pattern` is `<ExportIndex>_<TrackName>.wav`.
 - `Separated Track Targets`: Choose which separated tracks to export; supports Select All, Exclude Muted, Select None and Select All Sub Tracks. By default, only unmuted normal tracks and root tracks in the project are selected.
- - If you check a track that was originally muted, that track is exported normally regardless of its mute state.
- - If you check a track group's root track, the track group it contains is exported as a single audio file separated track, and the exported root track audio does not include audio from currently muted child tracks.
- - If you check a track group's child track, that track is exported normally regardless of whether it or its root track is muted.
+- If you check a track that was originally muted, that track is exported normally regardless of its mute state.
+- If you check a track group's root track, the track group it contains is exported as a single audio file separated track, and the exported root track audio does not include audio from currently muted child tracks.
+- If you check a track group's child track, that track is exported normally regardless of whether it or its root track is muted.
 
 While entering a file path, click the `Placeholders` button row to quickly insert the corresponding text into the text box. An example export path is shown as you type, and after export completes you can open the output in your file manager.
 
