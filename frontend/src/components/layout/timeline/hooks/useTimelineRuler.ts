@@ -17,6 +17,8 @@ import type { TimelineKernelHost } from "../kernel/host/timelineKernelHost";
 import type { AppDispatch } from "../../../../app/store";
 import React from "react";
 import type { TimelineSessionSlice } from "./useTimelineState";
+import { createRulerDragAutoScroll } from "../../shared/rulerDragAutoScroll";
+import { DRAG_EDGE_SCROLL_MAX_SPEED_PX_PER_SEC } from "../kernel/input/dragAutoScroll";
 
 type Deps = {
     state: ReturnType<typeof useTimelineState>;
@@ -157,9 +159,33 @@ export function useTimelineRuler({
                 queuedClientX = clientX;
                 if (moveRafId == null) moveRafId = requestAnimationFrame(flushMove);
             };
+            // 标尺拖拽的水平边缘自动滚屏：与内核 seek 手势（空白区拖动）同一套规则
+            // ——只滚水平轴、越过拖拽阈值才启动、每帧重放落点（见共享装配的说明）。
+            const autoScroll = createRulerDragAutoScroll({
+                getBounds: () => {
+                    const rect = ruler.getBoundingClientRect();
+                    return { left: rect.left, right: rect.right };
+                },
+                // 读数要求「实时」：拖拽期间视口会被自动滚动改变，每次换算都重读内核真值。
+                getScrollLeft: () => readScrollLeft() ?? 0,
+                setScrollLeft: (next) => {
+                    kernelHostRef.current?.setScrollLeft(next);
+                },
+                getMaxScrollLeft: () =>
+                    state.dynamicProjectSec * (kernelHostRef.current?.getViewport().pxPerSec ?? 0),
+                maxSpeedPxPerSec: DRAG_EDGE_SCROLL_MAX_SPEED_PX_PER_SEC,
+                onScrolled: (clientX) => {
+                    lastClientX = clientX;
+                    if (planSeekGesture("move", isPlayingNow()).playhead === "preview") {
+                        queueMove(clientX);
+                    }
+                },
+            });
+            autoScroll.down(e.clientX, e.clientY);
             const onMove = (ev: MouseEvent) => {
                 moved = true;
                 lastClientX = ev.clientX;
+                autoScroll.move(ev.clientX, ev.clientY);
                 // 播放中的拖拽帧不写播放头（闪回防护）。
                 if (planSeekGesture("move", isPlayingNow()).playhead === "preview") {
                     queueMove(ev.clientX);
@@ -186,6 +212,7 @@ export function useTimelineRuler({
             const finish = () => {
                 unregisterAbort();
                 unsubscribeViewport();
+                autoScroll.stop();
                 window.removeEventListener("mousemove", onMove, true);
                 window.removeEventListener("mouseup", onEnd, true);
                 window.removeEventListener("mouseleave", onLeave, true);
@@ -230,7 +257,7 @@ export function useTimelineRuler({
             window.addEventListener("mouseup", onEnd, true);
             window.addEventListener("mouseleave", onLeave, true);
         },
-        [kernelHostRef, setPlayheadFromClientX],
+        [kernelHostRef, setPlayheadFromClientX, state.dynamicProjectSec],
     );
 
     // ── 记录最近点击的 clientX，用于 Shift 范围选择的锚点位置

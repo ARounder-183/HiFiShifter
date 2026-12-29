@@ -11,17 +11,44 @@ import { seekPlayhead, setPlayheadSec } from "../../../../features/session/sessi
 import { isLegacyMouseEventFromStylus } from "../../../../utils/penInput";
 import { registerDragAbort } from "../../../../utils/gestureFocusGuard";
 import { clamp } from "../../timeline";
+import { edgeScrollMaxLeftPx } from "../../shared/edgeAutoScroll";
+import { createRulerDragAutoScroll } from "../../shared/rulerDragAutoScroll";
+import { EDGE_SCROLL_MAX_SPEED_PX_PER_SEC } from "../kernel/dragArithmetic";
+import { timeToFrame } from "../utils";
 import { secFromViewportClientX } from "../seekPlayheadMapping";
 import type { MouseEvent as ReactMouseEvent } from "react";
 
 import type { PointerDeps } from "./pointerDeps";
 
 /** 本回调需要的上下文。 */
-type Deps = Pick<PointerDeps, "axisFromRefs" | "dispatch">;
+type Deps = Pick<
+    PointerDeps,
+    | "axisFromRefs"
+    | "dispatch"
+    | "applyEdgeScrollLeft"
+    | "getViewportTruth"
+    | "scrollLeftRef"
+    | "scrollerRef"
+    | "dynamicProjectSec"
+    | "framePeriodMs"
+    | "syncTimelineEnabled"
+    | "timelineOffsetRef"
+>;
 
 /** 标尺按下（定位播放头 / 拖动）。 */
 export function handleRulerPointerDown(deps: Deps, e: ReactMouseEvent<HTMLDivElement>): void {
-    const { axisFromRefs, dispatch } = deps;
+    const {
+        axisFromRefs,
+        dispatch,
+        applyEdgeScrollLeft,
+        getViewportTruth,
+        scrollLeftRef,
+        scrollerRef,
+        dynamicProjectSec,
+        framePeriodMs,
+        syncTimelineEnabled,
+        timelineOffsetRef,
+    } = deps;
 
     // 数位笔 / 触摸不触发标尺 seek：pen 的兼容 mouse 事件（无
     // pointerType）会让"悬停画线起笔"误定位播放头；悬停时间气泡
@@ -60,9 +87,9 @@ export function handleRulerPointerDown(deps: Deps, e: ReactMouseEvent<HTMLDivEle
     let rafId: number | null = null;
     let queuedSec: number | null = null;
 
-    const onMove = (ev: MouseEvent) => {
-        moved = true;
-        queuedSec = updateAt(ev.clientX, false);
+    /** 按 clientX 重算落点并合帧派发（拖动帧与自动滚屏重放共用）。 */
+    const previewAt = (clientX: number) => {
+        queuedSec = updateAt(clientX, false);
         if (rafId == null) {
             rafId = requestAnimationFrame(() => {
                 rafId = null;
@@ -71,6 +98,42 @@ export function handleRulerPointerDown(deps: Deps, e: ReactMouseEvent<HTMLDivEle
                 queuedSec = null;
             });
         }
+    };
+
+    const projectMaxScrollLeft = (): number => {
+        const scroller = scrollerRef.current;
+        if (!scroller) return 0;
+        const axis = axisFromRefs();
+        const nativeOffsetPx = syncTimelineEnabled ? timelineOffsetRef.current : 0;
+        return edgeScrollMaxLeftPx({
+            pxPerSec: axis.pxPerSec,
+            framePeriodMs,
+            maxFrame: Math.max(0, timeToFrame(dynamicProjectSec, framePeriodMs)),
+            viewportWidthPx: scroller.clientWidth,
+            nativeOffsetPx,
+        });
+    };
+
+    // 标尺拖拽的水平边缘自动滚屏：与内核 seek 手势同一套规则（只滚水平轴、
+    // 越过拖拽阈值才启动、每帧按同一指针位置重放落点，见共享装配的说明）。
+    const autoScroll = createRulerDragAutoScroll({
+        getBounds: () => {
+            const rect = ruler.getBoundingClientRect();
+            return { left: rect.left, right: rect.right };
+        },
+        getScrollLeft: () => getViewportTruth()?.scrollLeft ?? scrollLeftRef.current,
+        setScrollLeft: (next) => applyEdgeScrollLeft(next),
+        getMaxScrollLeft: projectMaxScrollLeft,
+        getMinScrollLeft: () => (syncTimelineEnabled ? -timelineOffsetRef.current : 0),
+        maxSpeedPxPerSec: EDGE_SCROLL_MAX_SPEED_PX_PER_SEC,
+        onScrolled: (clientX) => previewAt(clientX),
+    });
+    autoScroll.down(e.clientX, e.clientY);
+
+    const onMove = (ev: MouseEvent) => {
+        moved = true;
+        previewAt(ev.clientX);
+        autoScroll.move(ev.clientX, ev.clientY);
     };
 
     let ended = false;
@@ -83,6 +146,7 @@ export function handleRulerPointerDown(deps: Deps, e: ReactMouseEvent<HTMLDivEle
     const finish = (commit: boolean, clientX: number) => {
         if (ended) return;
         ended = true;
+        autoScroll.stop();
         if (unregisterAbort !== null) unregisterAbort();
         window.removeEventListener("mousemove", onMove, true);
         window.removeEventListener("mouseup", onEnd, true);
@@ -101,8 +165,8 @@ export function handleRulerPointerDown(deps: Deps, e: ReactMouseEvent<HTMLDivEle
     /**
      * 只认「指针离开**标尺本身**」的 mouseleave。
      *
-     * `mouseleave` 不冒泡，但捕获阶段的 window 监听器会收到**任意子元素**的
-     * 离开事件（刻度文字 / 播放头等）。把它们当成松手，拖动刚离开起手标签就
+     * `mouseleave` 不冒泡，但捕获阶段的 window 监听器会收到**任意子元素**
+     * 的离开事件（刻度文字 / 播放头等）。把它们当成松手，拖动刚离开起手标签就
      * 结束，播放头停在半路。
      */
     const onLeave = (ev: MouseEvent) => {

@@ -163,6 +163,7 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
             rulerSeekDisposeRef.current?.(false);
             rulerSeekDisposeRef.current = startMidiRulerSeek({
                 clientX: event.clientX,
+                clientY: event.clientY,
                 ruler,
                 clip,
                 draftConsumption,
@@ -176,9 +177,11 @@ export function useMidiTransport(args: MidiTransportArgs): MidiTransportApi {
                     if (commit) void dispatch(seekPlayhead(projectSec));
                 },
                 subscribeViewport,
+                scrollBy: (deltaLeftPx) => viewportRef.current.scrollBy(deltaLeftPx, 0),
+                readMaxScrollLeft: () => readViewport().contentWidthPx,
             });
         },
-        [clip, dispatch, draftConsumption, readViewport, store, subscribeViewport],
+        [clip, dispatch, draftConsumption, readViewport, viewportRef, store, subscribeViewport],
     );
 
     return React.useMemo<MidiTransportApi>(

@@ -5,7 +5,7 @@
  * 这些都是"看起来能用、实际会脱开"的缺陷：一次 dispatch 的 mousedown 无法
  * 表达拖动；不重放会让光标与指针在滚轮之后错位；不取消会让切窗后监听器泄漏。
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { midiRulerSourceSecAt, startMidiRulerSeek } from "./midiRulerSeek";
 import { resolveDraftConsumption } from "../../../features/timeline/clipConsumption";
@@ -89,6 +89,10 @@ function start(args: { playing?: boolean; clientX?: number; clip?: ClipInfo | nu
             listeners.add(listener);
             return () => listeners.delete(listener);
         },
+        scrollBy: (deltaLeftPx) => {
+            viewport = { ...viewport, scrollLeftPx: viewport.scrollLeftPx + deltaLeftPx };
+        },
+        readMaxScrollLeft: () => 1e9,
     });
     return dispose;
 }
@@ -131,6 +135,7 @@ afterEach(() => {
     // 收尾（不提交）→ 摘掉 window 上的三个捕获监听，别让它们活到下一条用例。
     dispose?.(false);
     dispose = null;
+    vi.restoreAllMocks();
     document.body.innerHTML = "";
     globalThis.requestAnimationFrame = realRequestAnimationFrame;
     globalThis.cancelAnimationFrame = realCancelAnimationFrame;
@@ -293,6 +298,8 @@ describe("startMidiRulerSeek · 圈号与窗口", () => {
                 listeners.add(listener);
                 return () => listeners.delete(listener);
             },
+            scrollBy: () => {},
+            readMaxScrollLeft: () => 1e9,
         });
         // 源 1 秒 ⇒ 草稿原点 20 + 1 = 21。
         expect(writes).toEqual([{ sec: 21, commit: true }]);
@@ -301,5 +308,64 @@ describe("startMidiRulerSeek · 圈号与窗口", () => {
         window.dispatchEvent(new MouseEvent("mousemove", { clientX: 900 }));
         scheduler.flush();
         expect(writes).toEqual([]);
+    });
+});
+
+/*
+ * ★ 拖拽到标尺边缘：水平自动滚屏 + 按同一指针重放落点（与内核 seek 手势同一套规则）。
+ */
+describe("startMidiRulerSeek · 拖拽边缘自动滚屏", () => {
+    it("单纯点击（未越过阈值）不滚视口", () => {
+        viewport = { scrollLeftPx: 0, pxPerSec: 1000 };
+        start({ clientX: 790 });
+        expect(scheduler.size).toBe(0);
+        expect(viewport.scrollLeftPx).toBe(0);
+    });
+
+    it("越过阈值后在右缘按帧滚屏，并重放同一指针的落点", () => {
+        const now = vi.spyOn(performance, "now").mockReturnValue(0);
+        viewport = { scrollLeftPx: 0, pxPerSec: 1000 };
+        start({ clientX: 400 });
+        writes.length = 0;
+        // 指针移到右缘（进入 32px 触发带）——同时越过 4px 拖拽阈值。
+        window.dispatchEvent(new MouseEvent("mousemove", { clientX: 790 }));
+        scheduler.flush(); // 复位帧：frameMs=0，只排帧不位移
+        expect(viewport.scrollLeftPx).toBe(0);
+        now.mockReturnValue(16);
+        scheduler.flush(); // 真实帧时长 ⇒ 位移
+        expect(viewport.scrollLeftPx).toBeGreaterThan(0);
+        const afterScroll = viewport.scrollLeftPx;
+        scheduler.flush(); // 视口滚动后按同一指针重放预览
+        expect(writes.at(-1)?.commit).toBe(false);
+        expect(writes.at(-1)?.sec).toBeCloseTo(10 + (790 + afterScroll) / 1000, 6);
+    });
+
+    it("指针停在边缘不动时持续滚（不依赖 mousemove）", () => {
+        const now = vi.spyOn(performance, "now").mockReturnValue(0);
+        viewport = { scrollLeftPx: 0, pxPerSec: 1000 };
+        start({ clientX: 400 });
+        window.dispatchEvent(new MouseEvent("mousemove", { clientX: 790 }));
+        scheduler.flush();
+        now.mockReturnValue(16);
+        scheduler.flush();
+        const first = viewport.scrollLeftPx;
+        now.mockReturnValue(32);
+        scheduler.flush();
+        expect(viewport.scrollLeftPx).toBeGreaterThan(first);
+    });
+
+    it("松手后停止自动滚屏", () => {
+        const now = vi.spyOn(performance, "now").mockReturnValue(0);
+        viewport = { scrollLeftPx: 0, pxPerSec: 1000 };
+        start({ clientX: 400 });
+        window.dispatchEvent(new MouseEvent("mousemove", { clientX: 790 }));
+        scheduler.flush();
+        now.mockReturnValue(16);
+        scheduler.flush();
+        const before = viewport.scrollLeftPx;
+        window.dispatchEvent(new MouseEvent("mouseup", { clientX: 790 }));
+        now.mockReturnValue(32);
+        scheduler.flush();
+        expect(viewport.scrollLeftPx).toBe(before);
     });
 });

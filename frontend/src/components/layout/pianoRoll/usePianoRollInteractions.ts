@@ -1808,10 +1808,29 @@ export function usePianoRollInteractions(args: {
                 {
                     axisFromRefs,
                     dispatch,
+                    applyEdgeScrollLeft,
+                    getViewportTruth,
+                    scrollLeftRef,
+                    scrollerRef,
+                    dynamicProjectSec,
+                    framePeriodMs,
+                    syncTimelineEnabled,
+                    timelineOffsetRef,
                 },
                 e,
             ),
-        [axisFromRefs, dispatch],
+        [
+            axisFromRefs,
+            dispatch,
+            applyEdgeScrollLeft,
+            getViewportTruth,
+            scrollLeftRef,
+            scrollerRef,
+            dynamicProjectSec,
+            framePeriodMs,
+            syncTimelineEnabled,
+            timelineOffsetRef,
+        ],
     );
 
     const onScrollerAuxClick = useCallback((e: ReactMouseEvent) => {

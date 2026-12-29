@@ -24,6 +24,8 @@ import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
 import type { ClipConsumption } from "../../../features/timeline/clipConsumption";
 import { resolveMidiSourceSeek } from "./midiSeekTarget";
+import { createRulerDragAutoScroll } from "../shared/rulerDragAutoScroll";
+import { DRAG_EDGE_SCROLL_MAX_SPEED_PX_PER_SEC } from "../timeline/kernel/input/dragAutoScroll";
 
 /**
  * 指针客户端 X → **源域**秒。
@@ -43,6 +45,8 @@ export function midiRulerSourceSecAt(args: {
 
 export interface MidiRulerSeekArgs {
     readonly clientX: number;
+    /** 按下时的 clientY（拖拽阈值用；缺省 0）。 */
+    readonly clientY?: number;
     /** 标尺宿主元素（按下时捕获；拖动期间量它的 rect）。 */
     readonly ruler: HTMLElement;
     readonly clip: ClipInfo | null;
@@ -62,6 +66,10 @@ export interface MidiRulerSeekArgs {
     /** 写播放头：true = 同时提交后端 seek。 */
     readonly applyPlayhead: (projectSec: number, commit: boolean) => void;
     readonly subscribeViewport: (listener: () => void) => () => void;
+    /** 水平滚动增量（CSS px）：标尺拖拽的边缘自动滚屏落点（走视口内核）。 */
+    readonly scrollBy: (deltaLeftPx: number) => void;
+    /** 当前可滚上限（视口 `contentWidthPx`），供边缘滚屏轴判断还能不能滚。 */
+    readonly readMaxScrollLeft: () => number;
 }
 
 /**
@@ -128,6 +136,24 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): (commitRelease?: bo
         frame = requestAnimationFrame(flush);
     };
 
+    // 标尺拖拽的水平边缘自动滚屏：与内核 seek 手势同一套规则（只滚水平轴、越过
+    // 拖拽阈值才启动、每帧按同一指针位置重放落点，见共享装配的说明）。
+    const autoScroll = createRulerDragAutoScroll({
+        getBounds: () => {
+            const rect = args.ruler.getBoundingClientRect();
+            return { left: rect.left, right: rect.right };
+        },
+        getScrollLeft: () => args.readViewport().scrollLeftPx,
+        setScrollLeft: (next) => {
+            const current = args.readViewport().scrollLeftPx;
+            if (next !== current) args.scrollBy(next - current);
+        },
+        getMaxScrollLeft: () => args.readMaxScrollLeft(),
+        maxSpeedPxPerSec: DRAG_EDGE_SCROLL_MAX_SPEED_PX_PER_SEC,
+        onScrolled: (clientX) => queue(clientX),
+    });
+    autoScroll.down(args.clientX, args.clientY ?? 0);
+
     // ── 按下 ───────────────────────────────────────────────────────
     /*
      * 【为什么这里不登记吸附手势】拖动标尺**不吸附任何东西**（I30）。旧实现登记了
@@ -145,12 +171,14 @@ export function startMidiRulerSeek(args: MidiRulerSeekArgs): (commitRelease?: bo
 
     const onMove = (event: MouseEvent) => {
         queue(event.clientX);
+        autoScroll.move(event.clientX, event.clientY);
     };
 
     const finish = (commitRelease: boolean) => {
         if (disposed) return;
         disposed = true;
         cancelFrame();
+        autoScroll.stop();
         unsubscribeAbort();
         unsubscribeViewport();
         window.removeEventListener("mousemove", onMove, true);
