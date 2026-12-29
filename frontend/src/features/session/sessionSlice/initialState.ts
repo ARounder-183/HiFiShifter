@@ -44,7 +44,7 @@ export const initialState: SessionState = {
     syncEditsAcrossTakes: true,
     loopNewClipsEnabled: true,
     splitTransitionEnabled: true,
-    splitTransitionMode: "overlap",
+    splitTransitionMode: "fade",
     splitTransitionDurationUnit: "seconds",
     splitTransitionDurationSec: 0.01,
     splitTransitionDurationPercent: 1,

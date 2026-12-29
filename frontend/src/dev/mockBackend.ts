@@ -505,7 +505,7 @@ const mockUiSettings: Record<string, unknown> = {
     syncEditsAcrossTakes: true,
     loopNewClips: true,
     splitTransitionEnabled: true,
-    splitTransitionMode: "overlap",
+    splitTransitionMode: "fade",
     splitTransitionDurationUnit: "seconds",
     splitTransitionDurationSec: 0.01,
     splitTransitionOverlapCrossfade: "auto",
