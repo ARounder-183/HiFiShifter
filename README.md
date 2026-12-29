@@ -158,7 +158,7 @@ HiFiShifter 可导入 REAPER（`.rpp`）与 VocalShifter（`.vshp` / `.vsp`）�
 | 导入媒体文件 / 导出音频         | `Ctrl + O` / `Ctrl + E`                                                                                        |
 | 保存 / 另存为                   | `Ctrl + S` / `Ctrl + Shift + S`                                                                                |
 | 新建轨道 / 录音                 | `Ctrl + T` / `Ctrl + R`                                                                                        |
-| 模式切换（选择 / 绘制）         | `Tab`                                                                                                          |
+| 模式切换（选择 / 绘制）         | `Alt + 1`                                                                                                      |
 | 快速搜索                        | `Ctrl + F`                                                                                                     |
 | 参数线整体上移 / 下移           | `=` / `-`（选中范围用 `[` / `]`），`Shift` 大幅、`Ctrl` 微调                                                   |
 | 参数编辑器多选区                | 按住 `Ctrl` 拖动追加选区、点击已有选区取消                                                                     |
