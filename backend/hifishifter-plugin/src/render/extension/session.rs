@@ -816,12 +816,17 @@ impl ExtensionOwner {
         // 【必须**消费**掉，不能留着】留着会让下一次 `refresh_document` 再试一遍，
         // 而它永远不会成功（那份用户数据已经在位了）—— 于是"还有未合入载荷"恒为真，
         // 存档路径的守卫会让此后所有新编辑都不落盘。
-        if let Some(digest) = self
+        //
+        // 【先取摘要，再进 `if let`】Rust 2021 的 `if let` 会把 scrutinee 的临时量
+        // （这里就是 `pending_restore` 的 MutexGuard）活到整个块结束 —— 块里
+        // `*self.pending_restore.lock_or_recover() = None` 的第二次取锁随即自锁
+        // （`std::sync::Mutex` 不可重入）。独立的 `let` 语句让 guard 在分号处就释放。
+        let queued_digest = self
             .pending_restore
             .lock_or_recover()
             .as_ref()
-            .and_then(Self::restore_digest)
-        {
+            .and_then(Self::restore_digest);
+        if let Some(digest) = queued_digest {
             if document.payload_already_merged(digest) {
                 *self.pending_restore.lock_or_recover() = None;
                 self.reset_restore_budget();
@@ -1476,6 +1481,51 @@ mod restore_identity_tests {
                 || false,
             ),
             "还有载荷挂着没合入时，不许把新到的那份判成重复"
+        );
+        document.close();
+    }
+
+    /// **回归：pending 的组件状态与刚合入的存档是同一份用户数据时，不得自锁。**
+    ///
+    /// 【为什么】宿主重开工程时，组件 `setState` 先把一份载荷放进
+    /// `pending_restore`（模型图还没收口，合不动）；随后文档级 ARA 存档到达并合入，
+    /// `note_payload_merged` 把这份**相同摘要**记成"已经在位"。下一次
+    /// `merge_pending_restore` 若在 `if let` scrutinee 里仍持有 `pending_restore` 的
+    /// guard，块内的第二次 `lock_or_recover()` 就会把宿主线程锁死。
+    /// 载荷必须被消费（清掉），且调用必须返回。
+    #[test]
+    fn a_pending_payload_equal_to_the_merged_archive_is_consumed_without_deadlock() {
+        let (model, owners, _ids) = crate::editor::session::tests::workspace_fixture();
+        let document = model.session();
+        document.model_settled.store(false, Ordering::Release);
+        let state = payload();
+        owners[0].restore_state(&state.encode().unwrap()).unwrap();
+        assert!(
+            owners[0].has_pending_restore(),
+            "模型未收口时载荷必须留在 pending 里"
+        );
+        let digest = {
+            let pending = owners[0].pending_restore.lock_or_recover();
+            ExtensionOwner::restore_digest(pending.as_ref().expect("pending")).expect("digest")
+        };
+        // 存档合入成功之后的水位（merge_archive_restore_locked 的 note_payload_merged）。
+        document.note_payload_merged(digest);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let owner = owners[0].clone();
+        let doc = document.clone();
+        let worker = std::thread::spawn(move || {
+            let ok = owner.merge_pending_restore(&doc).is_ok();
+            let _ = done_tx.send(ok);
+        });
+        let done = done_rx.recv_timeout(std::time::Duration::from_secs(3));
+        assert!(
+            done.is_ok(),
+            "merge_pending_restore 在 pending_restore 上自锁"
+        );
+        worker.join().unwrap();
+        assert!(
+            !owners[0].has_pending_restore(),
+            "同一份用户数据已经在位 ⇒ pending 必须被消费掉"
         );
         document.close();
     }
