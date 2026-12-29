@@ -82,8 +82,8 @@ describe("automatic block analysis batching", () => {
             onSkipped: () => {},
         });
         expect(results).toEqual([
-            { clipId: "a", analyzed: false },
-            { clipId: "b", analyzed: false },
+            { clipId: "a", analyzed: false, error: "batch_failed" },
+            { clipId: "b", analyzed: false, error: "batch_failed" },
         ]);
     });
 
@@ -100,7 +100,7 @@ describe("automatic block analysis batching", () => {
         });
         expect(results).toEqual([
             { clipId: "a", analyzed: true },
-            { clipId: "b", analyzed: false },
+            { clipId: "b", analyzed: false, error: "analysis_missing" },
         ]);
     });
 });

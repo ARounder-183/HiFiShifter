@@ -175,38 +175,338 @@ pub(super) fn analyze_clip_syllables(
     Ok(reply)
 }
 
-/// Analyse a batch of clips with one command. The inner function already
-/// writes the block view per clip; the batch emits one view update per root
-/// after the whole batch, instead of one per clip.
+/// 一条批量分析候选 Clip 的快照身份（时间线只读克隆，提交时再对身份闸）。
+struct BatchSyllableCandidate {
+    index: usize,
+    clip: crate::state::Clip,
+    take_id: String,
+    window: (f64, f64),
+    digest: String,
+}
+
+fn batch_windows(candidates: &[BatchSyllableCandidate], members: &[usize]) -> Vec<(f64, f64)> {
+    members
+        .iter()
+        .map(|index| {
+            let window = candidates[*index].window;
+            (window.0.min(window.1), window.0.max(window.1))
+        })
+        .collect()
+}
+
+fn make_take_analysis(
+    spans: Vec<(f64, f64, Option<f32>)>,
+    algorithm: String,
+    algorithm_version: u32,
+    digest: &str,
+    window: (f64, f64),
+) -> Option<TakeSyllableAnalysis> {
+    if spans.is_empty() {
+        return None;
+    }
+    Some(TakeSyllableAnalysis {
+        algorithm,
+        algorithm_version,
+        source_digest: digest.to_string(),
+        source_spans_sec: hifishifter_kernel::pitch_analysis::normalize_source_spans(
+            spans
+                .into_iter()
+                .map(
+                    |(start, end, note)| hifishifter_kernel::pitch_analysis::SyllableSpan {
+                        start_sec: start,
+                        end_sec: end,
+                        midi_note: note,
+                        event_id: None,
+                    },
+                )
+                .collect(),
+        ),
+        analyzed_window_sec: [window.0.min(window.1), window.0.max(window.1)],
+    })
+}
+
+fn record_batch_reply(
+    state: &State<'_, AppState>,
+    index: usize,
+    reply: &ClipSyllableAnalysisPayload,
+    views: &mut Vec<(String, hifishifter_kernel::param_blocks::ParamBlockView)>,
+    results: &mut Vec<Option<serde_json::Value>>,
+) -> Result<(), String> {
+    if let (Some(root), Some(layout)) = (&reply.root_track_id, &reply.block_layout) {
+        if !views.iter().any(|(known, _)| known == root) {
+            views.push((root.clone(), layout.clone()));
+        }
+    }
+    emit_syllable_result(state, reply, false);
+    results[index] = Some(serde_json::to_value(reply).map_err(|error| error.to_string())?);
+    Ok(())
+}
+
+fn commit_batch_candidate(
+    state: &State<'_, AppState>,
+    candidate: &BatchSyllableCandidate,
+    frame_period_ms: f64,
+    analysis: Option<TakeSyllableAnalysis>,
+    views: &mut Vec<(String, hifishifter_kernel::param_blocks::ParamBlockView)>,
+    results: &mut Vec<Option<serde_json::Value>>,
+) -> Result<(), String> {
+    let result = {
+        let mut guard = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        commit_analysis_metadata(
+            &mut guard,
+            &candidate.clip.id,
+            &candidate.take_id,
+            &candidate.digest,
+            frame_period_ms,
+            candidate.window,
+            analysis,
+        )
+    };
+    match result {
+        Ok(reply) => record_batch_reply(state, candidate.index, &reply, views, results),
+        Err(error) => {
+            log::warn!("batch syllable analysis failed for one clip: {error}");
+            results[candidate.index] = Some(serde_json::json!({
+                "clipId": candidate.clip.id,
+                "analyzed": false,
+                "error": error,
+            }));
+            Ok(())
+        }
+    }
+}
+
+/// Analyse a batch of clips with one command.
+///
+/// 【为什么按源文件分组】`analyze_source_windows` 每次调用都会把整份源解码并
+/// 重采样（`decode_audio_f32_interleaved` + `prepare_mono_44k`）。52 条 Clip
+/// 共享同一份 332 s 的 FLAC 时，逐条调用会把这份源解码 52 次（实测每条 ~0.3 s，
+/// 光解码就 16 s），窗口也无法合并成一次推理。插件侧早已按源分组
+/// （`analyze_syllables_batch`），App 侧这里补上同一份语义：一个源只解码一次，
+/// 窗口先按 pad 合并再推理，结果按原窗口切回各自的 Clip。
+///
+/// 每条 Clip 仍各自提交、各自过身份闸；块视图每个 root 只在整批结束后发一次。
 pub(super) fn analyze_clip_syllables_batch(
     state: State<'_, AppState>,
     clip_ids: Vec<String>,
 ) -> Result<Vec<serde_json::Value>, String> {
     // 一轮批量请求只复位一次：取消到来后循环内的后续 Clip 必须继续看到它。
     begin_syllable_analysis_request();
-    let mut results = Vec::with_capacity(clip_ids.len());
+
+    let snapshot = {
+        let guard = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        guard.clone()
+    };
+    let fp = snapshot.frame_period_ms().max(0.1);
+
+    let mut results: Vec<Option<serde_json::Value>> = vec![None; clip_ids.len()];
     let mut views: Vec<(String, hifishifter_kernel::param_blocks::ParamBlockView)> = Vec::new();
-    for clip_id in clip_ids {
-        match analyze_clip_syllables_inner(state.clone(), clip_id.clone()) {
-            Ok(reply) => {
-                if let (Some(root), Some(layout)) = (&reply.root_track_id, &reply.block_layout) {
-                    if !views.iter().any(|(known, _)| known == root) {
-                        views.push((root.clone(), layout.clone()));
+    let mut candidates: Vec<BatchSyllableCandidate> = Vec::new();
+
+    for (index, clip_id) in clip_ids.iter().enumerate() {
+        let Some(clip) = snapshot
+            .clips
+            .iter()
+            .find(|clip| clip.id == *clip_id)
+            .cloned()
+        else {
+            results[index] = Some(serde_json::json!({
+                "clipId": clip_id,
+                "analyzed": false,
+                "error": "clip_not_found",
+            }));
+            continue;
+        };
+        let take = clip.active_take().clone();
+        let window =
+            hifishifter_kernel::param_blocks::projection::clip_audible_source_window(&clip);
+        let digest = source_digest(&clip, fp);
+
+        // MIDI 内容已有精确音符边界；不要用音频估计覆盖它。
+        // 已有覆盖当前窗口的缓存时同样直接返回（幂等）。
+        let skip = take.midi_note_data.as_ref().is_some_and(|n| !n.is_empty())
+            || clip.source_path.is_none()
+            || take.syllable_analysis.as_ref().is_some_and(|analysis| {
+                analysis.is_current_for_window(&digest, window)
+                    && !analysis.source_spans_sec.is_empty()
+            });
+        if skip {
+            let reply = payload(
+                &clip,
+                &take.id,
+                take.syllable_analysis.as_ref(),
+                [window.0, window.1],
+            );
+            record_batch_reply(&state, index, &reply, &mut views, &mut results)?;
+            continue;
+        }
+        candidates.push(BatchSyllableCandidate {
+            index,
+            clip,
+            take_id: take.id,
+            window,
+            digest,
+        });
+    }
+
+    if !candidates.is_empty() {
+        let mut groups: std::collections::BTreeMap<String, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for (candidate_index, candidate) in candidates.iter().enumerate() {
+            groups
+                .entry(candidate.clip.source_path.clone().unwrap_or_default())
+                .or_default()
+                .push(candidate_index);
+        }
+        let model_dir = hifishifter_kernel::game_onnx::resolve_model_dir();
+        let total_windows: usize = groups
+            .values()
+            .map(|members| {
+                hifishifter_kernel::game_onnx::merged_window_count(
+                    &batch_windows(&candidates, members),
+                    hifishifter_kernel::game_onnx::GAME_WINDOW_PAD_SEC,
+                )
+            })
+            .sum::<usize>()
+            .max(1);
+        let mut completed_windows = 0usize;
+
+        'groups: for (source_path, members) in &groups {
+            let windows = batch_windows(&candidates, members);
+            let first = &candidates[members[0]];
+            let group_windows = hifishifter_kernel::game_onnx::merged_window_count(
+                &windows,
+                hifishifter_kernel::game_onnx::GAME_WINDOW_PAD_SEC,
+            );
+            let game = match model_dir.as_deref() {
+                Some(dir) => hifishifter_kernel::game_onnx::analyze_source_windows(
+                    std::path::Path::new(source_path),
+                    dir,
+                    &windows,
+                    hifishifter_kernel::game_onnx::GAME_WINDOW_PAD_SEC,
+                    hifishifter_kernel::game_onnx::GameInferenceConfig::default(),
+                    &hifishifter_kernel::pitch_analysis::syllable_analysis_cancelled,
+                    &|done, _total| {
+                        let fraction =
+                            (completed_windows + done) as f32 / total_windows.max(1) as f32;
+                        set_syllable_analysis_progress(Some(SyllableAnalysisProgress {
+                            active: true,
+                            clip_id: first.clip.id.clone(),
+                            clip_name: first.clip.name.clone(),
+                            progress: (0.02 + 0.9 * fraction).min(0.94),
+                            stage: "diffusion".into(),
+                            algorithm: hifishifter_kernel::game_onnx::GAME_ALGORITHM.into(),
+                            message: Some(format!(
+                                "{}/{} window(s)",
+                                completed_windows + done,
+                                total_windows
+                            )),
+                            completed_clips: None,
+                            total_clips: None,
+                        }));
+                    },
+                )
+                .map(Some),
+                None => Ok(None),
+            };
+            match game {
+                Ok(Some(per_window)) => {
+                    for (offset, member) in members.iter().enumerate() {
+                        let candidate = &candidates[*member];
+                        let events = per_window.get(offset).map(Vec::as_slice).unwrap_or(&[]);
+                        let spans = hifishifter_kernel::game_onnx::full_source_voiced_spans(events)
+                            .into_iter()
+                            .filter(|(start, end, _)| {
+                                *end > candidate.window.0.min(candidate.window.1)
+                                    && *start < candidate.window.0.max(candidate.window.1)
+                            })
+                            .map(|(start, end, note)| (start, end, Some(note)))
+                            .collect();
+                        let analysis = make_take_analysis(
+                            spans,
+                            hifishifter_kernel::game_onnx::GAME_ALGORITHM.to_string(),
+                            hifishifter_kernel::game_onnx::GAME_ALGORITHM_VERSION,
+                            &candidate.digest,
+                            candidate.window,
+                        );
+                        commit_batch_candidate(
+                            &state,
+                            candidate,
+                            fp,
+                            analysis,
+                            &mut views,
+                            &mut results,
+                        )?;
                     }
                 }
-                emit_syllable_result(&state, &reply, false);
-                results.push(serde_json::to_value(&reply).map_err(|error| error.to_string())?);
+                Ok(None) => {
+                    for member in members {
+                        let candidate = &candidates[*member];
+                        let (spans, algorithm, version) = fallback_vad_spans(&candidate.clip, fp);
+                        let analysis = make_take_analysis(
+                            spans,
+                            algorithm,
+                            version,
+                            &candidate.digest,
+                            candidate.window,
+                        );
+                        commit_batch_candidate(
+                            &state,
+                            candidate,
+                            fp,
+                            analysis,
+                            &mut views,
+                            &mut results,
+                        )?;
+                    }
+                }
+                Err(error) => {
+                    // 【取消不是降级信号】与插件侧同一语义：取消时绝不写 VAD
+                    // 结果（那会把取消变成一次“成功”的假分析），也不继续解码
+                    // 后续源；把剩余候选标记为带 error 的失败，交给前端在
+                    // 下一次真正需要时重试。
+                    if hifishifter_kernel::pitch_analysis::syllable_analysis_cancelled() {
+                        log::info!("batch syllable analysis cancelled");
+                        break 'groups;
+                    }
+                    log::warn!("GAME syllable analysis failed, falling back to VAD: {error}");
+                    for member in members {
+                        let candidate = &candidates[*member];
+                        let (spans, algorithm, version) = fallback_vad_spans(&candidate.clip, fp);
+                        let analysis = make_take_analysis(
+                            spans,
+                            algorithm,
+                            version,
+                            &candidate.digest,
+                            candidate.window,
+                        );
+                        commit_batch_candidate(
+                            &state,
+                            candidate,
+                            fp,
+                            analysis,
+                            &mut views,
+                            &mut results,
+                        )?;
+                    }
+                }
             }
-            Err(error) => {
-                log::warn!("batch syllable analysis failed for one clip: {error}");
-                results.push(serde_json::json!({
-                    "clipId": clip_id,
+            completed_windows += group_windows;
+        }
+        // 被取消而没有提交的候选都是真实失败（不是“成功空分析”），带 error
+        // 返回，前端因此会保留重试资格。
+        for candidate in &candidates {
+            if results[candidate.index].is_none() {
+                results[candidate.index] = Some(serde_json::json!({
+                    "clipId": candidate.clip.id,
                     "analyzed": false,
-                    "error": error,
+                    "error": "analysis_cancelled",
                 }));
             }
         }
     }
+
+    set_syllable_analysis_progress(None);
     state.mark_project_dirty_and_retitle();
     if let Some(app) = state.app_handle.get() {
         for (root, layout) in views {
@@ -216,7 +516,14 @@ pub(super) fn analyze_clip_syllables_batch(
             );
         }
     }
-    Ok(results)
+    Ok(results
+        .into_iter()
+        .map(|result| {
+            result.unwrap_or_else(|| {
+                serde_json::json!({"clipId": "", "analyzed": false, "error": "analysis_missing"})
+            })
+        })
+        .collect())
 }
 
 fn analyze_clip_syllables_inner(
@@ -344,29 +651,7 @@ fn analyze_clip_syllables_inner(
         }
         None => fallback_vad_spans(&clip, fp),
     };
-    let analysis = if spans.is_empty() {
-        None
-    } else {
-        Some(TakeSyllableAnalysis {
-            algorithm,
-            algorithm_version: version,
-            source_digest: digest.clone(),
-            source_spans_sec: hifishifter_kernel::pitch_analysis::normalize_source_spans(
-                spans
-                    .into_iter()
-                    .map(
-                        |(start, end, note)| hifishifter_kernel::pitch_analysis::SyllableSpan {
-                            start_sec: start,
-                            end_sec: end,
-                            midi_note: note,
-                            event_id: None,
-                        },
-                    )
-                    .collect(),
-            ),
-            analyzed_window_sec: [window.0.min(window.1), window.0.max(window.1)],
-        })
-    };
+    let analysis = make_take_analysis(spans, algorithm, version, &digest, window);
     let result = {
         let mut guard = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
         commit_analysis_metadata(

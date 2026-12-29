@@ -6,6 +6,8 @@ export interface SyllableAnalysisClip {
 export interface SyllableAnalysisResult {
     readonly clipId: string;
     readonly analyzed: boolean;
+    /** 失败才有（取消 / 传输失败 / 缺项）；空分析是成功，不算错误。 */
+    readonly error?: string;
 }
 
 /**
@@ -42,10 +44,15 @@ export function createSyllableAnalysisQueue() {
                     // 后端按输入顺序返回；缺项仍要给出终态，否则那条 Clip 的
                     // “已尝试”标记不会被清理，下一次永远不会重试。
                     return args.clips.map(
-                        (clip) => byId.get(clip.id) ?? ({ clipId: clip.id, analyzed: false } as R),
+                        (clip) =>
+                            byId.get(clip.id) ??
+                            ({ clipId: clip.id, analyzed: false, error: "analysis_missing" } as R),
                     );
                 } catch {
-                    return args.clips.map((clip) => ({ clipId: clip.id, analyzed: false }) as R);
+                    return args.clips.map(
+                        (clip) =>
+                            ({ clipId: clip.id, analyzed: false, error: "batch_failed" }) as R,
+                    );
                 }
             });
             tail = run.catch(() => undefined);

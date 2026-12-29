@@ -149,6 +149,8 @@ export interface ClipSyllableAnalysisResult {
     ok: boolean;
     clipId: string;
     takeId: string;
+    /** 只有失败（取消 / 身份过期 / 模型不可用）才有：空分析是成功，不是错误。 */
+    error?: string;
     /** 源域 [start, end]；空数组 = 尚无结果 / 回退整段。 */
     sourceSpansSec: Array<{ startSec: number; endSec: number }>;
     /** Parallel array of source notes; one entry per span. */

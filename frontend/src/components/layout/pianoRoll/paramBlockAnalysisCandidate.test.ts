@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { paramBlockStaleAnalysisCandidates } from "./paramBlockAnalysisCandidate";
+import {
+    paramBlockStaleAnalysisCandidates,
+    shouldRetrySyllableAnalysis,
+} from "./paramBlockAnalysisCandidate";
 import { paramBlockAnalysisRequestKey } from "./paramBlockProjection";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
 
@@ -83,5 +86,13 @@ describe("paramBlockStaleAnalysisCandidates", () => {
             audible: { startSec: 0.054, endSec: 2 },
         });
         expect(after).not.toBe(before);
+    });
+
+    it("retries only failed analyses, not a successful empty result", () => {
+        expect(shouldRetrySyllableAnalysis({ analyzed: false })).toBe(false);
+        expect(shouldRetrySyllableAnalysis({ analyzed: false, error: "analysis_cancelled" })).toBe(
+            true,
+        );
+        expect(shouldRetrySyllableAnalysis({ analyzed: true })).toBe(false);
     });
 });

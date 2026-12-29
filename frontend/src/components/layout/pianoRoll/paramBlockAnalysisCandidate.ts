@@ -37,3 +37,18 @@ export function paramBlockStaleAnalysisCandidates(args: {
     });
     return { clips, keysByClipId };
 }
+
+/**
+ * 一次自动分析结果是否应当清掉“已尝试”标记、允许下一次重试。
+ *
+ * 【只有真失败才重试】`analyzed:false` 且没有 `error` 是一次**成功**的空分析
+ * （这个窗口里没有浊音音符）——请求键没变，立刻重试只会拿到同一个空结果，
+ * 于是无限重放（现场：52 条里 39 条空转 9 分钟，状态栏一直停在「音符块分析」）。
+ * 带 `error` 的才是失败（取消 / 身份过期 / 模型不可用），值得重试。
+ */
+export function shouldRetrySyllableAnalysis(result: {
+    readonly analyzed: boolean;
+    readonly error?: string;
+}): boolean {
+    return !result.analyzed && result.error !== undefined;
+}

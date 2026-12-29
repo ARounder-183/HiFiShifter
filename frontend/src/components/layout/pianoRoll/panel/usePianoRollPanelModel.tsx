@@ -76,7 +76,10 @@ import {
     audibleSourceWindow,
 } from "../paramBlockProjection";
 import { frontendLog } from "../../../../services/frontendLog";
-import { paramBlockStaleAnalysisCandidates } from "../paramBlockAnalysisCandidate";
+import {
+    paramBlockStaleAnalysisCandidates,
+    shouldRetrySyllableAnalysis,
+} from "../paramBlockAnalysisCandidate";
 import { reportParamBlockDiagnostic } from "../paramBlockDiagnostics";
 import { publishParamBlockWriteFailure } from "../paramBlockFeedback";
 import { paramBlockStructureToken } from "../paramBlockStructureToken";
@@ -3437,7 +3440,12 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
             .then((results) => {
                 if (autoAnalysisRootRef.current === rootTrackId) publishBlockAnalysisProgress(null);
                 for (const result of results) {
-                    if (!result.analyzed) {
+                    // 【只有真失败才清“已尝试”标记】`analyzed:false` 且无 `error` 是
+                    // 一次**成功**的空分析（这个窗口里没有浊音音符）——它的请求键
+                    // 没变，立刻重试只会拿到同一个空结果，于是无限重放（现场：52
+                    // 条里 39 条空转 9 分钟，状态栏一直停在「音符块分析」）。
+                    // 带 error 的才是失败（取消 / 身份过期 / 模型不可用），值得重试。
+                    if (shouldRetrySyllableAnalysis(result)) {
                         const key = staleKeys.get(result.clipId);
                         if (key !== undefined) autoAnalysisAttemptsRef.current.delete(key);
                     }

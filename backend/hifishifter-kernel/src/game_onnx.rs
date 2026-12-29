@@ -773,8 +773,8 @@ pub const GAME_MAX_WINDOW_SEC: f64 = 30.0;
 /// 窗口两端各扩多少秒上下文。
 ///
 /// 【为什么必须扩】D3PM 的边界判定看的是前后文：贴着窗口边缘切一刀，模型会把
-/// "被切断"读成一个边界。扩 1 s 之后再把结果**裁剪回原窗口**，两端被截断的
-/// 伪分段就落在窗口外，被丢弃。
+/// "被切断"读成一个边界。扩 1 s 之后再把结果**切回原窗口**：只保留与窗口相交
+/// 的事件（边界保持完整，不裁剪），与窗口不相交的才丢弃。
 pub const GAME_WINDOW_PAD_SEC: f64 = 1.0;
 
 /// 窗口缓存：按"内容 + 区间 + 模型 + 推理参数"记账。
@@ -913,7 +913,8 @@ pub fn merged_window_count(windows: &[(f64, f64)], pad_sec: f64) -> usize {
 /// 模式。代价必须与**请求的窗口**成正比，这是本条 API 存在的全部理由。
 ///
 /// 窗口会先按 `pad_sec` 扩张、再合并重叠 / 相邻的区间，每个合并后的区间只跑一次
-/// 推理；返回值按**原窗口**切分（两端被 pad 截断的伪分段因此落在窗口外，被丢弃）。
+/// 推理；返回值按**原窗口**切分：与窗口相交的事件原样保留（不裁剪它的源域边界），
+/// 不与窗口相交的丢弃。
 ///
 /// `cancelled` 在每个区间边界检查；被取消时返回 `Err("analysis cancelled")`，
 /// 并且**不写任何缓存** —— 半份结果比没有结果更糟。
@@ -1060,18 +1061,42 @@ pub fn analyze_source_windows(
     }
     drop(cache);
     collected.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
-    // 按**原窗口**切分：两端被 pad 截断的伪分段落在窗口外，因此被丢弃。
+    // 按**原窗口**切分：只保留与窗口**相交**的事件，并保留它的完整源域边界。
+    //
+    // 【为什么不能要求整条事件落在窗口内】旧实现用 `start >= window.start &&
+    // end <= window.end` 过滤。GAME 的音符通常比 Clip 的可见窗口长：短 Clip
+    // （0.1–0.3 s）的窗口里几乎没有一条事件能完整落进去，结果整窗被丢成空，
+    // 前端拿到的 `analyzed=false` 又被当成可重试 ⇒ 同一条 Clip 无限重分析
+    // （现场日志：52 条 Clip 里 39 条永远空转，状态栏一直停在「音符块分析」）。
+    // 事件边界是源域真值，绝不能为了塞进窗口而裁剪（见 full_source_voiced_spans）；
+    // 可见范围由后续投影裁剪。
+    //
+    // 1e-6 与前端 `applyClipSyllableAnalysis` 的相交判据一致：留一条比它更窄的
+    // 缝，结果会被前端按 `analysis_window_stale` 拒收。
     for (index, (start, end)) in windows.iter().enumerate() {
         if !(start.is_finite() && end.is_finite() && *end > *start + 1e-9) {
             continue;
         }
-        out[index] = collected
-            .iter()
-            .filter(|event| event.start_sec >= *start - 1e-9 && event.end_sec <= *end + 1e-9)
-            .cloned()
-            .collect();
+        out[index] = events_intersecting_window(&collected, (*start, *end));
     }
     Ok(out)
+}
+
+/// 选出与 `window` 相交的事件（**不**裁剪事件边界）。
+///
+/// 事件边界是源域真值（`full_source_voiced_spans`）：一条从窗口前开始、在窗口
+/// 后结束的音符仍然是这个窗口里看得见的音符。旧实现要求事件完整落在窗口内，
+/// 短 Clip 的窗口几乎永远为空 ⇒ `analyzed=false` ⇒ 前端按可重试无限重放。
+fn events_intersecting_window(events: &[GameNoteEvent], window: (f64, f64)) -> Vec<GameNoteEvent> {
+    let (start, end) = window;
+    if !(start.is_finite() && end.is_finite() && end > start + 1e-9) {
+        return Vec::new();
+    }
+    events
+        .iter()
+        .filter(|event| event.end_sec > start + 1e-6 && event.start_sec < end - 1e-6)
+        .cloned()
+        .collect()
 }
 
 static GAME_WINDOW_CACHE: std::sync::OnceLock<std::sync::Mutex<GameWindowCache>> =
@@ -1538,7 +1563,7 @@ mod tests {
 
 #[cfg(test)]
 mod window_tests {
-    use super::{merge_windows, GAME_MAX_WINDOW_SEC};
+    use super::{events_intersecting_window, merge_windows, GameNoteEvent, GAME_MAX_WINDOW_SEC};
 
     /// 相邻 / 重叠的窗口合并成**一次**推理：52 条紧挨着的 Clip 不该跑 52 次。
     #[test]
@@ -1580,6 +1605,37 @@ mod window_tests {
         for (lo, hi, _) in &ranges {
             assert!(hi - lo <= GAME_MAX_WINDOW_SEC + 1e-9);
         }
+    }
+
+    /// 短 Clip 的窗口里几乎没有 GAME 事件能完整落进去（事件通常比窗口长）。
+    /// 切窗只按“相交”判定，并保留事件的完整源域边界：旧的全包含过滤会把
+    /// 整窗丢成空 → `analyzed=false` → 前端无限重试。
+    #[test]
+    fn window_slicing_keeps_intersecting_events_without_clipping_their_bounds() {
+        let events = vec![
+            GameNoteEvent {
+                start_sec: 21.9472,
+                end_sec: 22.1472,
+                midi_note: 72.0,
+                voiced: false,
+            },
+            GameNoteEvent {
+                start_sec: 22.1472,
+                end_sec: 22.8972,
+                midi_note: 68.0,
+                voiced: true,
+            },
+            GameNoteEvent {
+                start_sec: 22.8972,
+                end_sec: 24.1672,
+                midi_note: 69.0,
+                voiced: true,
+            },
+        ];
+        let out = events_intersecting_window(&events, (22.9472287, 23.1763678));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].start_sec, 22.8972);
+        assert_eq!(out[0].end_sec, 24.1672);
     }
 
     /// 无效窗口（零宽 / 非有限）不产生推理，也不占下标。
