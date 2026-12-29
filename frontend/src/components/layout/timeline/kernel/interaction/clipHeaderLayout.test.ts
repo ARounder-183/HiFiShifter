@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { isClipHeaderControlVisible, resolveClipHeaderLayout } from "./clipHeaderLayout";
+import {
+    isClipHeaderControlVisible,
+    resolveClipHeaderLayout,
+    resolveClipHeaderViewportGeometry,
+} from "./clipHeaderLayout";
 
 describe("resolveClipHeaderLayout", () => {
     it("无重叠时名称与右侧标签保持原位置", () => {
@@ -121,5 +125,101 @@ describe("控件可见性", () => {
     it("跨过尾部重叠边界或完全被覆盖的控件不可见", () => {
         expect(isClipHeaderControlVisible({ leftPx: 192, widthPx: 20 }, layout)).toBe(false);
         expect(isClipHeaderControlVisible({ leftPx: 210, widthPx: 20 }, layout)).toBe(false);
+    });
+});
+
+describe("resolveClipHeaderViewportGeometry（sticky 视口几何）", () => {
+    it("clip 完全可见：锚点为 0，可用宽度 = clip 宽度", () => {
+        const geometry = resolveClipHeaderViewportGeometry({
+            clipLeftPx: 100,
+            clipWidthPx: 300,
+            trailingOverlapPx: 0,
+            viewportLeftPx: 0,
+            viewportWidthPx: 800,
+        });
+        expect(geometry.contentLeftPx).toBe(0);
+        expect(geometry.availableWidthPx).toBe(300);
+        expect(geometry.sticky).toBe(false);
+    });
+
+    it("clip 左缘滚出视口后，锚点跟随视口左缘（sticky）", () => {
+        const geometry = resolveClipHeaderViewportGeometry({
+            clipLeftPx: 0,
+            clipWidthPx: 1000,
+            trailingOverlapPx: 0,
+            viewportLeftPx: 250,
+            viewportWidthPx: 500,
+        });
+        expect(geometry.contentLeftPx).toBe(250);
+        expect(geometry.availableWidthPx).toBe(500);
+        expect(geometry.sticky).toBe(true);
+    });
+
+    it("clip 右缘超出视口：可用宽度截到视口右缘", () => {
+        const geometry = resolveClipHeaderViewportGeometry({
+            clipLeftPx: 0,
+            clipWidthPx: 1000,
+            trailingOverlapPx: 0,
+            viewportLeftPx: 0,
+            viewportWidthPx: 500,
+        });
+        expect(geometry.contentLeftPx).toBe(0);
+        expect(geometry.availableWidthPx).toBe(500);
+    });
+
+    it("尾部遮挡参与可见右缘：可用宽度 = 遮挡前宽度", () => {
+        const geometry = resolveClipHeaderViewportGeometry({
+            clipLeftPx: 0,
+            clipWidthPx: 300,
+            trailingOverlapPx: 100,
+            viewportLeftPx: 0,
+            viewportWidthPx: 800,
+        });
+        expect(geometry.availableWidthPx).toBe(200);
+    });
+
+    it("sticky 锚点与尾部遮挡同时生效", () => {
+        const geometry = resolveClipHeaderViewportGeometry({
+            clipLeftPx: 0,
+            clipWidthPx: 300,
+            trailingOverlapPx: 100,
+            viewportLeftPx: 150,
+            viewportWidthPx: 500,
+        });
+        expect(geometry.contentLeftPx).toBe(150);
+        expect(geometry.availableWidthPx).toBe(50);
+    });
+
+    it("视口与 clip 不相交时可用宽度为 0", () => {
+        const outside = resolveClipHeaderViewportGeometry({
+            clipLeftPx: 1000,
+            clipWidthPx: 200,
+            trailingOverlapPx: 0,
+            viewportLeftPx: 0,
+            viewportWidthPx: 400,
+        });
+        expect(outside.availableWidthPx).toBe(0);
+
+        const passed = resolveClipHeaderViewportGeometry({
+            clipLeftPx: 0,
+            clipWidthPx: 200,
+            trailingOverlapPx: 0,
+            viewportLeftPx: 400,
+            viewportWidthPx: 400,
+        });
+        expect(passed.availableWidthPx).toBe(0);
+    });
+
+    it("非有限输入按 0 处理，不产生 NaN 几何", () => {
+        const geometry = resolveClipHeaderViewportGeometry({
+            clipLeftPx: Number.NaN,
+            clipWidthPx: Number.NaN,
+            trailingOverlapPx: Number.NaN,
+            viewportLeftPx: Number.NaN,
+            viewportWidthPx: Number.NaN,
+        });
+        expect(Number.isFinite(geometry.contentLeftPx)).toBe(true);
+        expect(Number.isFinite(geometry.availableWidthPx)).toBe(true);
+        expect(geometry.availableWidthPx).toBe(0);
     });
 });

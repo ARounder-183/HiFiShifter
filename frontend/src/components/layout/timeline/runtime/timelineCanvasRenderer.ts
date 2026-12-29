@@ -1,9 +1,12 @@
 /**
  * Clip 细节层（Canvas2D）渲染器。
  *
- * 【主要内容】在**内容坐标**下绘制 clip 的细节，并按批次合批提交块面：
- * 旋钮 / 徽标 / 名称 / 淡入淡出曲线 / 吸附三角 / 静音覆盖 / lane 分界线，
+ * 【主要内容】在**内容坐标**下绘制 clip 的 body 级细节，并按批次合批提交块面：
+ * 淡入淡出曲线 / 吸附三角 / 静音覆盖 / lane 分界线，
  * 以及 MIDI / 音高参考块的音高折线与 "▽" 回绕标记。
+ *
+ * 【header 内容不在这里】clip header 的控件 / 名称 / 读数要随 scrollLeft 重排
+ * （sticky），由 `timelineClipHeaderRenderer` 的视口层每帧绘制。
  *
  * 【作用】内核把 clip 的**主体块面**交给 GL（`glBodies`）后，本函数仍作为
  * Canvas2D 细节层被每帧调用（`kernel/host/timelineKernelHost.redrawDetails`）。
@@ -22,14 +25,10 @@
 import {
     buildTimelineClipVisualStyle,
     CLIP_CORNER_RADIUS_PX,
-    CLIP_HEADER_LABEL_FONT_STYLE,
-    ellipsizeClipNameToWidth,
-    measureTextWidth,
     resolveFontFamily,
     resolveThemeColor,
     timelineLaneBackgroundCss,
 } from "./timelineCanvasStyle.js";
-import { midiChipBars, midiChipGeometry } from "../kernel/interaction/clipMidiChip.js";
 import {
     fadeCornerHandleBoxPx,
     isFadeCornerBandReachable,
@@ -43,10 +42,6 @@ import {
 } from "./timelineClipGlRenderer.js";
 import { hostFadeDisplay, visualFadeGain } from "../hostFadeDisplay.js";
 import { drawLoopMarkers } from "../../../../utils/loopRender.js";
-import {
-    isClipHeaderControlVisible,
-    resolveClipHeaderLayout,
-} from "../kernel/interaction/clipHeaderLayout.js";
 import {
     midiChannelMutedFill,
     midiChannelPaint,
@@ -389,8 +384,9 @@ export function drawTimelineCanvas(
          * GL 块面渲染器（P3，dev 开关控制）。
          *
          * 提供时，clip 的**主体块面**（header / body / 前导重叠区 / 分隔线 /
-         * 分隔缝 / 描边）改由它实例化绘制，本函数只画细节层（旋钮 / 徽标 /
-         * 文字 / 淡变 / 吸附三角）。不提供时全部走 Canvas2D 合批路径。
+         * 分隔缝 / 描边）改由它实例化绘制，本函数只画 body 级细节（淡变 / 吸附
+         * 三角）。header 内容由 `timelineClipHeaderRenderer` 的视口层另行绘制。
+         * 不提供时全部走 Canvas2D 合批路径。
          *
          * 编组激活的 clip 会自动退回 Canvas2D：它的外圈描边伸出矩形 2px，
          * 超出 GL 渲染器的单矩形模型。
@@ -804,289 +800,15 @@ export function drawTimelineCanvas(
         };
     }
 
-    /** 绘制无法合批的逐 clip 细节（旋钮 / 徽标 / 文字 / 淡变 / 吸附三角）。 */
+    /**
+     * 绘制无法合批的逐 clip body 细节（淡变 / 吸附三角）。
+     *
+     * 【header 内容不在这里】它要随视口滚动重排（sticky），由
+     * `timelineClipHeaderRenderer.drawTimelineClipHeaderLayer` 在独立的视口层
+     * 每帧重画；细节层继续「内容坐标 + 窗口平移」的滚动零重绘。
+     */
     function drawClipDetails(item: PreparedClip): void {
-        // 后序 Clip 在自己的前导重叠区**仍显示 header**；只有前序 Clip 的尾部
-        // 需要收边。因此绘制端不再用前导遮挡区隐藏控件。
-
-        /*
-         * 「等待宿主音频」占位：body 画斜纹底。
-         *
-         * 【为什么用纹样而不是文字】时间轴上的标记一律是**语言无关**的符号（见
-         * `muteBadgeLabel: "M"`），本地化文案在 DOM 侧（提示条 + 悬停浮标）。纹样让
-         * "没有内容"与"有内容但静音 / 负增益"一眼可分，又不随语系变化。
-         *
-         * 裁剪到 body 的圆角矩形：斜线不能溢到 header 或相邻 clip 上。
-         */
-        drawClipHeader(item);
         drawClipBodyDetails(item);
-    }
-
-    /** 重叠区最后一遍只重绘 header，避免把 body 的淡变/吸附标记搬到 header 上层。 */
-    function drawClipHeader(item: PreparedClip): void {
-        const { clip, style } = item;
-        const { left: clipLeft, top: clipTop, width: clipWidth } = item;
-        /*
-         * 事实读数（F-5）的宽度**在这里量**：字符串由模型侧按宽度决定好（§8.3 的
-         * 120 / 200 两档），绘制端只负责量它、排版、落笔。把它放进样式解析器意味着
-         * 样式层要知道「片段里有哪些音符」，那是另一件事的输入。
-         */
-        const factsLabel = clip.midiFactsLabel ?? null;
-        const factsWidth =
-            factsLabel === null
-                ? 0
-                : measureTextWidth(factsLabel, CLIP_HEADER_LABEL_FONT_STYLE, fontFamily);
-        const headerLayout = resolveClipHeaderLayout({
-            clipWidthPx: clipWidth,
-            trailingOverlapPx: item.trailingHeaderOverlapPx,
-            leadingControlsWidth: style.leadingControlsWidth,
-            showGainLabel: style.showGainLabel,
-            showPlaybackRate: style.showPlaybackRate,
-            gainLabelWidth: style.gainLabelWidth,
-            rateLabelWidth: style.rateLabelWidth,
-            showMidiFacts: factsLabel !== null,
-            midiFactsWidth: factsWidth,
-        });
-        ctx.globalAlpha = style.mutedAlpha;
-
-        if (
-            style.showGainKnob &&
-            isClipHeaderControlVisible(
-                {
-                    leftPx: style.gainKnobCenterOffsetX - style.gainKnobRadius,
-                    widthPx: style.gainKnobRadius * 2,
-                },
-                headerLayout,
-            )
-        ) {
-            const knobCenterX = clipLeft + style.gainKnobCenterOffsetX;
-            const knobCenterY = clipTop + style.gainKnobCenterOffsetY;
-            ctx.fillStyle = style.gainKnobFill;
-            ctx.strokeStyle = style.gainKnobStroke;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.arc(knobCenterX, knobCenterY, style.gainKnobRadius, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-            ctx.beginPath();
-            ctx.fillStyle = style.gainKnobCoreFill;
-            ctx.arc(knobCenterX, knobCenterY, 1.7, 0, Math.PI * 2);
-            ctx.fill();
-            const angle = ((style.gainKnobAngleDeg - 90) * Math.PI) / 180;
-            const outerX = knobCenterX + Math.cos(angle) * (style.gainKnobRadius - 1.1);
-            const outerY = knobCenterY + Math.sin(angle) * (style.gainKnobRadius - 1.1);
-            const innerX = knobCenterX + Math.cos(angle) * 1.6;
-            const innerY = knobCenterY + Math.sin(angle) * 1.6;
-            ctx.beginPath();
-            ctx.strokeStyle = style.gainKnobIndicator;
-            ctx.lineWidth = 1.2;
-            ctx.moveTo(innerX, innerY);
-            ctx.lineTo(outerX, outerY);
-            ctx.stroke();
-        }
-
-        if (
-            style.showChainBadge &&
-            isClipHeaderControlVisible(
-                { leftPx: style.chainBadgeOffsetX, widthPx: style.chainBadgeWidth },
-                headerLayout,
-            )
-        ) {
-            const badgeX = clipLeft + style.chainBadgeOffsetX;
-            const badgeY = clipTop + style.chainBadgeOffsetY;
-            const badgeW = style.chainBadgeWidth;
-            const badgeH = style.chainBadgeHeight;
-            const badgeR = style.chainBadgeRadius;
-            const badgeCx = badgeX + badgeW / 2;
-            const badgeCy = badgeY + badgeH / 2;
-            ctx.beginPath();
-            ctx.roundRect(badgeX, badgeY, badgeW, badgeH, badgeR);
-            ctx.fillStyle = style.chainBadgeFill;
-            ctx.fill();
-            ctx.strokeStyle = style.chainBadgeStroke;
-            ctx.lineWidth = 1;
-            ctx.stroke();
-            ctx.strokeStyle = style.chainBadgeTextFill;
-            ctx.lineWidth = 1.5;
-            ctx.lineCap = "round";
-            const leftCx = badgeCx - 3;
-            const rightCx = badgeCx + 3;
-            const linkR = 2.5;
-            ctx.beginPath();
-            ctx.ellipse(leftCx, badgeCy - 0.5, linkR, linkR * 0.7, 0, 0, Math.PI * 2);
-            ctx.stroke();
-            ctx.beginPath();
-            ctx.ellipse(rightCx, badgeCy + 0.5, linkR, linkR * 0.7, 0, 0, Math.PI * 2);
-            ctx.stroke();
-            ctx.beginPath();
-            ctx.moveTo(leftCx + linkR * 0.5, badgeCy - 1);
-            ctx.lineTo(rightCx - linkR * 0.5, badgeCy);
-            ctx.stroke();
-            ctx.lineCap = "butt";
-            if (item.isGroupDisabled) {
-                ctx.beginPath();
-                ctx.strokeStyle = style.chainBadgeStroke;
-                ctx.lineWidth = 1.5;
-                ctx.moveTo(badgeX + 3, badgeY + 2);
-                ctx.lineTo(badgeX + badgeW - 3, badgeY + badgeH - 2);
-                ctx.stroke();
-            }
-        }
-
-        /*
-         * 三类徽标走同一个循环：静音 / 共振峰 / **身份**（`SRC` 或 `MIDI`）。
-         *
-         * 【为什么身份也在这一行】徽标是**状态**，不是按钮：它们都不接指针事件，
-         * 只在 header 里回答"这条片段现在是什么"。把身份塞进控件条会让它看起来
-         * 可点，塞进名字里会被截断。
-         */
-        for (const badge of [
-            {
-                visible: style.showMuteBadge,
-                leftPx: style.muteBadgeOffsetX,
-                widthPx: style.muteBadgeWidth,
-                yPx: style.muteBadgeOffsetY,
-                heightPx: style.muteBadgeHeight,
-                radius: style.muteBadgeRadius,
-                label: style.muteBadgeLabel,
-                fillStyle: style.muteBadgeFill,
-                strokeStyle: style.muteBadgeStroke,
-                textFill: style.muteBadgeTextFill,
-            },
-            {
-                visible: style.showFormantBadge,
-                leftPx: style.formantBadgeOffsetX,
-                widthPx: style.formantBadgeWidth,
-                yPx: style.formantBadgeOffsetY,
-                heightPx: style.formantBadgeHeight,
-                radius: style.formantBadgeRadius,
-                label: style.formantBadgeLabel,
-                fillStyle: style.formantBadgeFill,
-                strokeStyle: style.formantBadgeStroke,
-                textFill: style.formantBadgeTextFill,
-            },
-        ]) {
-            if (
-                !badge.visible ||
-                !isClipHeaderControlVisible(
-                    { leftPx: badge.leftPx, widthPx: badge.widthPx },
-                    headerLayout,
-                )
-            ) {
-                continue;
-            }
-            const badgeX = clipLeft + badge.leftPx;
-            const badgeY = clipTop + badge.yPx;
-            ctx.beginPath();
-            ctx.roundRect(badgeX, badgeY, badge.widthPx, badge.heightPx, badge.radius);
-            ctx.fillStyle = badge.fillStyle;
-            ctx.fill();
-            ctx.strokeStyle = badge.strokeStyle;
-            ctx.lineWidth = 1;
-            ctx.stroke();
-            ctx.fillStyle = badge.textFill;
-            ctx.font = `bold 9px ${fontFamily}`;
-            ctx.textBaseline = "middle";
-            ctx.textAlign = "center";
-            ctx.fillText(
-                badge.label,
-                badgeX + badge.widthPx / 2,
-                badgeY + badge.heightPx / 2 + 0.5,
-            );
-            ctx.textAlign = "start";
-        }
-
-        /*
-         * MIDI 身份 chip（报告 4）：三段琴键 + 来源下划线 + 监听圆点。
-         *
-         * 【为什么不再是文字】它现在是**控件**：左键打开 MIDI 编辑器、右键出片段
-         * 菜单。绘制与命中读同一份矩形（midiChipGeometry），因此「看到的」与
-         * 「可点的」不会分叉。
-         */
-        if (style.showIdentityBadge) {
-            const chip = midiChipGeometry(style);
-            if (
-                chip.visible &&
-                isClipHeaderControlVisible({ leftPx: chip.x, widthPx: chip.width }, headerLayout)
-            ) {
-                const chipX = clipLeft + chip.x;
-                const chipY = clipTop + chip.y;
-                ctx.beginPath();
-                ctx.roundRect(chipX, chipY, chip.width, chip.height, style.identityBadgeRadius);
-                ctx.fillStyle = style.identityBadgeFill;
-                ctx.fill();
-                ctx.strokeStyle = style.identityBadgeStroke;
-                ctx.lineWidth = 1;
-                ctx.stroke();
-                ctx.fillStyle = style.identityBadgeGlyph;
-                for (const bar of midiChipBars(chip, style.identityBadgeKind)) {
-                    ctx.fillRect(clipLeft + bar.x, clipTop + bar.y, bar.width, bar.height);
-                }
-                // 来源：底部 2px 的 accent 下划线（与「普通 MIDI」在不看颜色时也能分开）。
-                if (style.identityBadgeKind === "midiPitchSource") {
-                    ctx.fillRect(chipX + 2, chipY + chip.height - 3, chip.width - 4, 2);
-                }
-                // 监听开：右上角 3px 圆点。
-                if (style.identityBadgeMonitor) {
-                    ctx.beginPath();
-                    ctx.arc(chipX + chip.width - 3.5, chipY + 3.5, 1.5, 0, Math.PI * 2);
-                    ctx.fill();
-                }
-            }
-        }
-
-        if (style.showGainLabel && headerLayout.gainLabelVisible) {
-            ctx.fillStyle = style.textFill;
-            ctx.font = `10px ${fontFamily}`;
-            ctx.textBaseline = "middle";
-            if (style.showPlaybackRate && headerLayout.rateLabelVisible) {
-                ctx.fillText(
-                    style.playbackRateLabel,
-                    clipLeft + headerLayout.rateLabelLeftPx,
-                    clipTop + 9,
-                );
-            }
-            ctx.fillText(style.gainLabel, clipLeft + headerLayout.gainLabelLeftPx, clipTop + 9);
-        }
-
-        /*
-         * MIDI 事实读数：`C3–C5 · 128`。
-         *
-         * 【为什么用 0.75 的透明度而不是另取一个颜色】Canvas2D 读不到 `--qt-text-muted`
-         * （那是一个 CSS 变量），而头部文字色已经是按主题算好的对比色；压到 75% 就是
-         * 「同一行里更次要的那一段」，与 `x1 0 dB` 并排但不同档 —— 不需要第二份色值。
-         */
-        if (factsLabel !== null && headerLayout.midiFactsVisible) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(clipLeft, clipTop, clipWidth, item.headerHeight);
-            ctx.clip();
-            ctx.fillStyle = style.textFill;
-            ctx.globalAlpha = style.mutedAlpha * 0.75;
-            ctx.font = CLIP_HEADER_LABEL_FONT_STYLE + " " + fontFamily;
-            ctx.textBaseline = "middle";
-            ctx.fillText(factsLabel, clipLeft + headerLayout.midiFactsLeftPx, clipTop + 9);
-            ctx.restore();
-            ctx.globalAlpha = style.mutedAlpha;
-        }
-
-        if (!clip.isRenaming && style.showName && headerLayout.nameVisible) {
-            const textStartX = clipLeft + headerLayout.nameLeftPx;
-            const availableWidth = headerLayout.nameWidthPx;
-            const name = ellipsizeClipNameToWidth(clip.name, availableWidth, fontFamily);
-            if (name.length > 0) {
-                ctx.save();
-                ctx.beginPath();
-                ctx.rect(textStartX, clipTop, availableWidth, item.headerHeight);
-                ctx.clip();
-                ctx.fillStyle = style.textFill;
-                ctx.font = `12px ${fontFamily}`;
-                ctx.textBaseline = "middle";
-                ctx.fillText(name, textStartX, clipTop + 9);
-                ctx.restore();
-            }
-        }
-        ctx.globalAlpha = 1;
     }
 
     /**
@@ -1289,7 +1011,7 @@ export function drawTimelineCanvas(
         // ── GL 路径：块面走实例化渲染 ────────────────────────────
         // 走 GL 的 clip 不再进入下方的 Path2D 合批（两种途径画同一块面
         // 会叠色）。退回 Canvas2D 的只有编组激活的 clip（数量很少）。
-        // 细节层（旋钮 / 徽标 / 文字…）无论哪条路径都照旧逐 clip 画在本
+        // body 细节层（淡变 / 吸附三角…）无论哪条路径都照旧逐 clip 画在本
         // canvas 上——它位于 GL canvas **之上**，所以块面先画、细节后画
         // 的顺序天然成立。
         const glBodies = args.glBodies ?? null;
@@ -1599,10 +1321,11 @@ export function drawTimelineCanvas(
     flushBatch();
 
     /*
-     * 重叠区 header 最后重绘：后一个 Clip 的 header 必须展示在重叠区上方。
-     * 只按“后序 Clip”自身范围裁剪，前序 Clip 的尾部文字已由共享布局收边。
-     * 每个 Clip 只在自己的可见 header 段内落笔：后序 Clip 覆盖前序尾部时，
-     * 前序 Clip 的 header 不会越过重叠起点。
+     * 重叠区 header **背景**最后重绘：后一个 Clip 的 header 必须展示在重叠区上方。
+     * 只按“后序 Clip”自身范围裁剪，前序 Clip 的尾部背景已由共享布局收边。
+     *
+     * header 的**内容**（控件 / 名称）已移到 `timelineClipHeaderRenderer` 的视口层
+     * 统一绘制（它按视口重排），这里只补背景，保持与块面的层叠顺序。
      */
     // 主体按长度叠放，header 独立沿用时间顺序：后开始的片段占重叠区。
     overlapHeaderItems.sort((a, b) => {
@@ -1627,7 +1350,6 @@ export function drawTimelineCanvas(
         ctx.fillStyle = style.headerFill;
         ctx.fillRect(item.left, item.top, visibleHeaderWidth, item.headerHeight);
         ctx.globalAlpha = 1;
-        drawClipHeader(item);
         ctx.restore();
     }
     if (silenceOverlays.length > 0) {

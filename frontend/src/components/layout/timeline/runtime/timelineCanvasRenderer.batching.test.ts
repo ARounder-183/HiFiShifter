@@ -270,19 +270,18 @@ describe("drawTimelineCanvas 合批", () => {
         expect(counts[2]!.stroke).toBeLessThan(20);
     });
 
-    it("宽 clip 的 clip() 只来自名称文本裁剪，与主体无关", async () => {
+    it("宽 clip 也没有 clip()：名称文本裁剪已随 header 迁到视口层", async () => {
         const { drawTimelineCanvas } = await load();
         const count = 12;
         drawTimelineCanvas(ctx as unknown as CanvasRenderingContext2D, {
             width: 4000,
             height: 90,
-            // 200px ≥ 152px ⇒ 每个 clip 会为名称文本裁剪一次。
             clips: backToBack(count, 0, 200),
             fontFamily: "sans-serif",
             darkMode: true,
         });
-        // 恰好等于 clip 数：不多（说明主体与吸附三角都没再引入遮罩）。
-        expect(ctx.clipCount).toBe(count);
+        // 名称的文本裁剪在 timelineClipHeaderRenderer 的视口层，本层不再有遮罩。
+        expect(ctx.clipCount).toBe(0);
         // 主体填充仍是合批的（远少于 clip 数）。
         expect(ctx.fillCalls.filter((call) => call.batched).length).toBeLessThan(20);
     });
@@ -374,33 +373,6 @@ describe("drawTimelineCanvas 合批", () => {
         expect(ctx.opSequence[ctx.opSequence.length - 1]).toBe("stroke");
     });
 
-    it("主体长片段先画，但重叠区 header 仍由后开始的片段占据", async () => {
-        const { drawTimelineCanvas } = await load();
-        drawTimelineCanvas(ctx as unknown as CanvasRenderingContext2D, {
-            width: 2200,
-            height: 90,
-            clips: [
-                clip({ id: "later", name: "Later", leftPx: 500, widthPx: 1500, hasOverlap: true }),
-                clip({
-                    id: "earlier",
-                    name: "Earlier",
-                    widthPx: 600,
-                    hasOverlap: true,
-                    trailingHeaderOverlapPx: 100,
-                }),
-            ],
-            fontFamily: "sans-serif",
-            darkMode: true,
-            glBodies: { render() {} },
-        });
-        expect(
-            ctx.fillTexts
-                .filter((item) => item.text === "Earlier" || item.text === "Later")
-                .slice(-2)
-                .map((item) => item.text),
-        ).toEqual(["Earlier", "Later"]);
-    });
-
     it("后一个 Clip 的 header 不因前导重叠被压暗", async () => {
         const { drawTimelineCanvas } = await load();
         drawTimelineCanvas(ctx as unknown as CanvasRenderingContext2D, {
@@ -449,34 +421,6 @@ describe("drawTimelineCanvas 合批", () => {
         );
         expect(headerFills).toContain(200);
         expect(headerFills).not.toContain(300);
-    });
-
-    it("前一个 Clip 的名称与右侧标签在尾部重叠边界前收边", async () => {
-        const { drawTimelineCanvas } = await load();
-        drawTimelineCanvas(ctx as unknown as CanvasRenderingContext2D, {
-            width: 600,
-            height: 90,
-            clips: [
-                clip({
-                    id: "earlier",
-                    leftPx: 0,
-                    widthPx: 300,
-                    name: "CONTROL ROOM",
-                    gain: 2,
-                    playbackRate: 2,
-                    trailingHeaderOverlapPx: 100,
-                }),
-            ],
-            fontFamily: "sans-serif",
-            darkMode: true,
-        });
-        const tailTexts = ctx.fillTexts.filter(
-            (item) => item.y === 9 && (item.text.includes("dB") || item.text.startsWith("x")),
-        );
-        expect(tailTexts.length).toBeGreaterThan(0);
-        for (const item of tailTexts) {
-            expect(item.x).toBeLessThanOrEqual(194);
-        }
     });
 
     it("编组激活会切断批次（外圈描边会伸出自身矩形）", async () => {

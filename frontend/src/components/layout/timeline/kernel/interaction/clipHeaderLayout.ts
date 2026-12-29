@@ -158,6 +158,74 @@ export function resolveClipHeaderLayout(args: ClipHeaderLayoutArgs): ClipHeaderL
 }
 
 /**
+ * 视口几何（sticky header）的输入。
+ *
+ * 【为什么需要它】此前 header 的排版宽度只看 clip 自身宽度——clip 左缘滚出
+ * 视口后，控件 / 名称仍画在内容坐标的 clip 左缘上（看不见），右侧却留着一整片
+ * 空白。现在 header 内容改为**按可见部分排版**：锚点在可见左缘，可用宽度到
+ * 可见右缘（并遵守后序 Clip 的尾部遮挡）。
+ */
+export interface ClipHeaderViewportGeometryArgs {
+    /** Clip 左缘（内容坐标，CSS px）。 */
+    readonly clipLeftPx: number;
+    /** Clip 自身宽度（CSS px）。 */
+    readonly clipWidthPx: number;
+    /** 右侧被后序同轨 Clip 覆盖的宽度（clip 内相对坐标，CSS px）。 */
+    readonly trailingOverlapPx: number;
+    /** 视口左缘（内容坐标，CSS px，= scrollLeft）。 */
+    readonly viewportLeftPx: number;
+    /** 视口宽度（CSS px）。 */
+    readonly viewportWidthPx: number;
+}
+
+/** 一个 Clip header 的视口几何。 */
+export interface ClipHeaderViewportGeometry {
+    /**
+     * 内容锚点（clip 内相对 x）：clip 左缘可见时为 0；被滚出左边后等于
+     * 「视口左缘 − clip 左缘」——header 内容粘在可见部分的开头。
+     */
+    readonly contentLeftPx: number;
+    /** 从锚点到可见右缘的可用宽度（已扣掉尾部遮挡与视口右缘）。 */
+    readonly availableWidthPx: number;
+    /** 是否处于 sticky 状态（clip 左缘已滚出视口）。 */
+    readonly sticky: boolean;
+}
+
+/**
+ * 计算一个 Clip header 的**可见部分**几何。
+ *
+ * 与「只看 clip 宽度」的旧口径相比，这里同时考虑视口左缘 / 右缘：
+ * - 左缘滚出后，内容锚点跟着视口左缘走（sticky），不再固定在 clip 左缘；
+ * - 右缘也会被视口截断：clip 延伸到视口外时，右侧标签贴在可见右缘上，
+ *   而不是画在屏幕外的 clip 右缘；
+ * - 后序 Clip 的尾部遮挡仍然有效（可见右缘取二者的较早者）。
+ *
+ * 所有输出都做了非负/有限夹取：视口与 clip 不相交时 availableWidthPx 为 0。
+ */
+export function resolveClipHeaderViewportGeometry(
+    args: ClipHeaderViewportGeometryArgs,
+): ClipHeaderViewportGeometry {
+    const clipLeft = Number.isFinite(args.clipLeftPx) ? args.clipLeftPx : 0;
+    const width = Math.max(1, Number.isFinite(args.clipWidthPx) ? args.clipWidthPx : 1);
+    const trailingOverlapPx = Math.min(width, finiteNonNegative(args.trailingOverlapPx));
+    const viewportLeft = Number.isFinite(args.viewportLeftPx) ? args.viewportLeftPx : 0;
+    const viewportWidth = finiteNonNegative(args.viewportWidthPx);
+    const viewportRight = viewportLeft + viewportWidth;
+
+    const visibleRightPx = Math.max(
+        0,
+        Math.min(width - trailingOverlapPx, viewportRight - clipLeft),
+    );
+    const contentLeftPx = Math.min(visibleRightPx, Math.max(0, viewportLeft - clipLeft));
+    const availableWidthPx = Math.max(0, visibleRightPx - contentLeftPx);
+    return {
+        contentLeftPx,
+        availableWidthPx,
+        sticky: contentLeftPx > 0,
+    };
+}
+
+/**
  * 控件是否完整落在自身 Clip 的可见 header 区里。
  *
  * 跨在尾部遮挡边界上的控件不画也不可点：半截按钮既看不清，也容易误触。

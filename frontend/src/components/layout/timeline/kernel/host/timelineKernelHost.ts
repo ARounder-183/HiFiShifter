@@ -74,6 +74,7 @@ import {
 import { createPlayheadElementWriter } from "../../../renderKernel/playheadElements";
 import { buildSparseClipRenderModel } from "../../runtime/timelineCanvasModel";
 import { drawTimelineCanvas } from "../../runtime/timelineCanvasRenderer";
+import { drawTimelineClipHeaderLayer } from "../../runtime/timelineClipHeaderRenderer";
 import { clearCanvasPhysical, rasterize } from "../../../renderKernel/canvasRaster";
 import { parseRgbaColor, type GlClipBodySink } from "../../runtime/timelineClipGlRenderer";
 import {
@@ -91,6 +92,7 @@ import { hitOverlapControl } from "../interaction/overlapControls";
 import { resolveOverlapPressTarget } from "../interaction/overlapPress";
 import {
     resolveClipHeaderLayout,
+    resolveClipHeaderViewportGeometry,
     CLIP_HEADER_RATE_BADGE_ANCHOR_WIDTH_PX,
 } from "../interaction/clipHeaderLayout";
 import { hitInactiveTakeLane } from "../../takeLanes";
@@ -1695,6 +1697,24 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
     container.appendChild(detailCanvas);
     const detailCtx = detailCanvas.getContext("2d");
 
+    // ── Clip header 内容层（视口坐标）────────────────────────────────
+    //
+    // 【为什么单开一层】header 的控件 / 名称 / 标签要随**视点**走：clip 左缘滚出
+    // 画面后内容锚定在可见左缘（sticky），可用宽度也改成可见部分的宽度。锚点是
+    // `scrollLeft` 的函数，细节层（内容坐标 + 窗口平移、滚动零重绘）做不了这件事，
+    // 因此 header 内容单独一层、视口大小，每帧按当前视口重画。
+    // 层序与细节层同为 z=2，但 DOM 在后 → 压在细节层之上；snap 高亮等 z-3 层
+    // 仍在它之上（与细节层既有的相对次序一致）。
+    const headerCanvas = document.createElement("canvas");
+    headerCanvas.setAttribute("aria-hidden", "true");
+    headerCanvas.style.position = "absolute";
+    headerCanvas.style.left = "0px";
+    headerCanvas.style.top = "0px";
+    headerCanvas.style.pointerEvents = "none";
+    headerCanvas.style.zIndex = "2";
+    container.appendChild(headerCanvas);
+    const headerCtx = headerCanvas.getContext("2d");
+
     // ── 框选矩形（DOM 虚线框）──────────────────────────────────────
     // 用 DOM 而不是 canvas 绘制：虚线框是瞬态 chrome，DOM 的 border-dashed 与主题
     // 变量天然一致；它只在拖拽期间可见，且位置每帧只写 4 个属性。
@@ -1788,6 +1808,37 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             groupOutlineOverGl: true,
             originXPx: detailWindowStartX,
             originYPx: detailWindowStartY,
+        });
+    }
+
+    /**
+     * 重画 clip header 内容层（视口坐标）。
+     *
+     * 【为什么每帧重画】header 的锚点与可用宽度都是 scrollLeft 的函数：clip 左缘
+     * 滚出后内容粘在可见左缘，滚动一下就要重排。这一层只含可见 clip 的 header
+     * 内容（十几个到几十个），远比细节层的淡变曲线 / 音高折线 / 音符预览便宜；
+     * 细节层仍保持滚动零重绘。
+     *
+     * @param view 当前视口状态（渲染吸附后的同一份快照）。
+     * @returns 无返回值。
+     */
+    function redrawClipHeaderLayer(view: TimelineViewportState): void {
+        if (headerCtx === null) return;
+        if (viewportWidthPx <= 0 || viewportHeightPx <= 0) return;
+        const target = rasterize(headerCanvas, viewportWidthPx, viewportHeightPx, readDpr());
+        headerCtx.setTransform(target.dpr, 0, 0, target.dpr, 0, 0);
+        clearCanvasPhysical(headerCtx, target);
+        headerCtx.translate(-view.scrollLeft, -view.scrollTop);
+        drawTimelineClipHeaderLayer(headerCtx, {
+            width: target.cssWidthPx,
+            height: target.cssHeightPx,
+            clips: detailDrawClips,
+            viewportLeftPx: view.scrollLeft,
+            viewportTopPx: view.scrollTop,
+            fontFamily: resolveFontFamily(),
+            darkMode: data().darkMode,
+            activeGroupIds: detailActiveGroupIds,
+            disabledGroupIds: detailDisabledGroupIds,
         });
     }
 
@@ -2833,6 +2884,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             // 独立画布图层（波形）：与 GL 同帧提交，避免两层在滚动时分离。
             // 它们内部自行判定重绘 / 复用（波形的平移帧只更新 uniform）。
             for (const layer of viewportLayers) layer.paint(axis);
+            // clip header 内容层（视口坐标）：锚点随 scrollLeft 变，因此与视口同帧重画。
+            redrawClipHeaderLayer(view);
         }
 
         updateScrollbars();
@@ -4356,14 +4409,28 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         if (hit.region !== "header") return null;
         const view = scroll.get();
         const clipWidthPx = Math.max(1, hit.clip.lengthSec * view.pxPerSec);
-        const style = buildHeaderStyle(hit.clip, clipWidthPx);
-        return hitClipHeaderControl({
-            localX: hit.localX,
-            localY: hit.localY,
+        const trailingHeaderOverlapPx = trailingHeaderOverlapPxOf(hit);
+        /*
+         * 与绘制端同一套**视口几何**：clip 左缘滚出后内容锚在可见左缘，可用宽度
+         * 是可见部分的宽度（sticky）。localX 先减掉锚点，样式也按可见宽度重建，
+         * 「看到的 = 可点的」才成立。
+         */
+        const geometry = resolveClipHeaderViewportGeometry({
+            clipLeftPx: hit.clip.startSec * view.pxPerSec,
             clipWidthPx,
+            trailingOverlapPx: trailingHeaderOverlapPx,
+            viewportLeftPx: view.scrollLeft,
+            viewportWidthPx,
+        });
+        if (geometry.availableWidthPx <= 0) return null;
+        const style = buildHeaderStyle(hit.clip, geometry.availableWidthPx);
+        return hitClipHeaderControl({
+            localX: hit.localX - geometry.contentLeftPx,
+            localY: hit.localY,
+            clipWidthPx: geometry.availableWidthPx,
             style,
             headerHeightPx: CLIP_HEADER_HEIGHT,
-            trailingHeaderOverlapPx: trailingHeaderOverlapPxOf(hit),
+            trailingHeaderOverlapPx: 0,
         });
     }
 
@@ -6612,52 +6679,52 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             const rowIndex = d.tracks.findIndex((item) => item.id === clip.trackId);
             if (rowIndex < 0) return null;
             const view = scroll.get();
-            const clipWidthPx = Math.max(1, clip.lengthSec * view.pxPerSec);
-            const style = buildHeaderStyle(
-                {
-                    id: clip.id,
-                    trackId: clip.trackId,
-                    startSec: clip.startSec,
-                    lengthSec: clip.lengthSec,
-                    muted: clip.muted,
-                    gain: clipItemGain(clip),
-                    playbackRate: clip.playbackRate,
-                    name: clip.name,
-                    groupId: clip.groupId,
-                    isMidiClip: resolveClipContentKind(clip) !== "audio",
-                    contentKind: resolveClipContentKind(clip),
-                },
-                clipWidthPx,
-            );
             const clipLeftPx = clip.startSec * view.pxPerSec;
+            const clipWidthPx = Math.max(1, clip.lengthSec * view.pxPerSec);
+            const hitClip: HitTestClip = {
+                id: clip.id,
+                trackId: clip.trackId,
+                startSec: clip.startSec,
+                lengthSec: clip.lengthSec,
+                muted: clip.muted,
+                gain: clipItemGain(clip),
+                playbackRate: clip.playbackRate,
+                name: clip.name,
+                groupId: clip.groupId,
+                isMidiClip: resolveClipContentKind(clip) !== "audio",
+                contentKind: resolveClipContentKind(clip),
+            };
+            /*
+             * 与绘制 / 命中同一套视口几何：clip 左缘滚出后锚点跟着视口左缘走
+             * （sticky），宽度用可见部分的重排档位。行内编辑浮层必须落在这块
+             * 可见布局上，否则滚动后输入框会停在屏幕外的旧内容坐标。
+             */
+            const trailingOverlapPx = trailingHeaderOverlapPxOf({
+                clip: hitClip,
+                trackIndex: rowIndex,
+            });
+            const geometry = resolveClipHeaderViewportGeometry({
+                clipLeftPx,
+                clipWidthPx,
+                trailingOverlapPx,
+                viewportLeftPx: view.scrollLeft,
+                viewportWidthPx,
+            });
+            if (geometry.availableWidthPx <= 0) return null;
+            const style = buildHeaderStyle(hitClip, geometry.availableWidthPx);
+            const anchorLeftPx = clipLeftPx + geometry.contentLeftPx;
             const rowTopPx = rowIndex * view.rowHeight;
+            const headerLayout = resolveClipHeaderLayout({
+                clipWidthPx: geometry.availableWidthPx,
+                trailingOverlapPx: 0,
+                leadingControlsWidth: style.leadingControlsWidth,
+                showGainLabel: style.showGainLabel,
+                showPlaybackRate: style.showPlaybackRate,
+                gainLabelWidth: style.gainLabelWidth,
+                rateLabelWidth: style.rateLabelWidth,
+            });
             if (field === "name") {
-                const hitClip: HitTestClip = {
-                    id: clip.id,
-                    trackId: clip.trackId,
-                    startSec: clip.startSec,
-                    lengthSec: clip.lengthSec,
-                    muted: clip.muted,
-                    gain: clipItemGain(clip),
-                    playbackRate: clip.playbackRate,
-                    name: clip.name,
-                    groupId: clip.groupId,
-                    isMidiClip: resolveClipContentKind(clip) !== "audio",
-                    contentKind: resolveClipContentKind(clip),
-                };
-                const headerLayout = resolveClipHeaderLayout({
-                    clipWidthPx,
-                    trailingOverlapPx: trailingHeaderOverlapPxOf({
-                        clip: hitClip,
-                        trackIndex: rowIndex,
-                    }),
-                    leadingControlsWidth: style.leadingControlsWidth,
-                    showGainLabel: style.showGainLabel,
-                    showPlaybackRate: style.showPlaybackRate,
-                    gainLabelWidth: style.gainLabelWidth,
-                    rateLabelWidth: style.rateLabelWidth,
-                });
-                const left = clipLeftPx + headerLayout.nameLeftPx;
+                const left = anchorLeftPx + headerLayout.nameLeftPx;
                 const available = headerLayout.nameWidthPx;
                 return {
                     contentLeftPx: left,
@@ -6666,48 +6733,14 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                 };
             }
             if (field === "gain") {
-                const headerLayout = resolveClipHeaderLayout({
-                    clipWidthPx,
-                    trailingOverlapPx: trailingHeaderOverlapPxOf({
-                        clip: {
-                            id: clip.id,
-                            trackId: clip.trackId,
-                            startSec: clip.startSec,
-                            lengthSec: clip.lengthSec,
-                        },
-                        trackIndex: rowIndex,
-                    }),
-                    leadingControlsWidth: style.leadingControlsWidth,
-                    showGainLabel: style.showGainLabel,
-                    showPlaybackRate: style.showPlaybackRate,
-                    gainLabelWidth: style.gainLabelWidth,
-                    rateLabelWidth: style.rateLabelWidth,
-                });
                 return {
-                    contentLeftPx: clipLeftPx + headerLayout.gainLabelLeftPx,
+                    contentLeftPx: anchorLeftPx + headerLayout.gainLabelLeftPx,
                     contentTopPx: rowTopPx,
                     widthPx: CLIP_HEADER_RATE_BADGE_ANCHOR_WIDTH_PX,
                 };
             }
-            const headerLayout = resolveClipHeaderLayout({
-                clipWidthPx,
-                trailingOverlapPx: trailingHeaderOverlapPxOf({
-                    clip: {
-                        id: clip.id,
-                        trackId: clip.trackId,
-                        startSec: clip.startSec,
-                        lengthSec: clip.lengthSec,
-                    },
-                    trackIndex: rowIndex,
-                }),
-                leadingControlsWidth: style.leadingControlsWidth,
-                showGainLabel: style.showGainLabel,
-                showPlaybackRate: style.showPlaybackRate,
-                gainLabelWidth: style.gainLabelWidth,
-                rateLabelWidth: style.rateLabelWidth,
-            });
             return {
-                contentLeftPx: clipLeftPx + headerLayout.rateLabelLeftPx,
+                contentLeftPx: anchorLeftPx + headerLayout.rateLabelLeftPx,
                 contentTopPx: rowTopPx,
                 widthPx: CLIP_HEADER_RATE_BADGE_ANCHOR_WIDTH_PX,
             };
@@ -6846,6 +6879,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             window.removeEventListener("resize", onWindowResize);
             unsubscribeDpr();
             detailCanvas.remove();
+            headerCanvas.remove();
             // 这两个属性写在**调用方**的容器上（见创建时的 tooltip 锚点说明），
             // 不属于内核自建的 DOM。重挂载（StrictMode / HMR / 面板重建）会复用
             // 同一个容器，残留的空 `data-tooltip` 会让 AppTooltip 的 closest 命中

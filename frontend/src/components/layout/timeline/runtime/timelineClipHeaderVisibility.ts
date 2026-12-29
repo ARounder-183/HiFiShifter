@@ -18,6 +18,13 @@ export type TimelineClipHeaderContentKind = "audio" | "pitch_reference" | "midi_
 export type TimelineClipIdentityKind =
     "audio" | "midiNotes" | "midiPitchSource" | "midiPitchReference";
 
+/**
+ * 【宽度阶梯就是优先级】档位阈值按“空间不够时先牺牲谁”排定：
+ * 增益旋钮 → 链 → 静音 → 共振峰 → 增益读数 → 倍率 → 名称。
+ * 传进来的 `widthPx` 是**可见宽度**（sticky header 下的可用宽度）时，这个阶梯
+ * 就是「尽量多展示控件」的取舍结果：放得下的档位全开，放不下的档位整组隐藏，
+ * 不会出现半截控件。
+ */
 export function resolveTimelineClipHeaderVisibility(
     widthPx: number,
     contentKind: TimelineClipHeaderContentKind | boolean = "audio",
