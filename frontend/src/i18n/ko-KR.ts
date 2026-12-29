@@ -830,8 +830,6 @@ export const koKR = {
     about_copy_commit_link: "Commit 링크 복사",
     about_copied: "클립보드에 복사됨",
     about_third_party_title: "서드파티 라이선스",
-    about_third_party_note:
-        "번들된 라이브러리와 모델 가중치는 각자의 원래 라이선스를 따릅니다 (구성 요소 목록은 LICENSE 파일, 전문은 licenses 폴더 참조). NSF-HiFiGAN 보코더 가중치는 CC BY-NC-SA 4.0 라이선스로 비상업적 용도로만 사용할 수 있습니다.",
     clip_badge_rate_tip: "속도",
     clip_badge_gain_tip: "게인",
     clip_midi_chip_tooltip: "{count}개 음표 · 길이 {length} · 소스: {mode}",

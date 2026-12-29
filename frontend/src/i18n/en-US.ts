@@ -907,8 +907,6 @@ export const enUS = {
     about_copy_commit_link: "Copy commit link",
     about_copied: "Copied to clipboard",
     about_third_party_title: "Third-party licenses",
-    about_third_party_note:
-        "Bundled libraries and model weights keep their own licenses (component list in the LICENSE file, full texts in the licenses folder). The NSF-HiFiGAN vocoder weights are CC BY-NC-SA 4.0 - non-commercial use only.",
     clip_badge_rate_tip: "Rate",
     clip_badge_gain_tip: "Gain",
     clip_midi_chip_tooltip: "{count} notes · {length} · Source: {mode}",

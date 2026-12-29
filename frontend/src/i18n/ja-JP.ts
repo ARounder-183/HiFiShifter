@@ -769,8 +769,6 @@ export const jaJP = {
     about_copy_commit_link: "Commit のリンクをコピー",
     about_copied: "クリップボードにコピーしました",
     about_third_party_title: "サードパーティライセンス",
-    about_third_party_note:
-        "同梱ライブラリとモデル重みはそれぞれ元のライセンスが適用されます（一覧は LICENSE ファイル、全文は licenses フォルダー参照）。NSF-HiFiGAN ボコーダー重みは CC BY-NC-SA 4.0 で、非商用用途に限ります。",
     clip_badge_rate_tip: "レート",
     clip_badge_gain_tip: "ゲイン",
     clip_midi_chip_tooltip: "{count} 音 · 長さ {length} · ソース：{mode}",

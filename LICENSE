@@ -83,9 +83,10 @@ point there name the exact file.
 9. GAME - Generative Adaptive MIDI Extractor (bundled ONNX models under models/GAME/)
    Model architecture/training code: MIT License
    https://github.com/openvpi/GAME
-   Model weights: CC BY-NC-SA 4.0 (Attribution-NonCommercial-ShareAlike 4.0
-   International). The model files are NOT covered by this project's MIT
-   license and may not be used for commercial purposes.
+   Model weights (GAME-1.0.3-small-onnx): CC BY-NC-SA 4.0
+   (Attribution-NonCommercial-ShareAlike 4.0 International). The model files
+   are NOT covered by this project's MIT license and may not be used for
+   commercial purposes without a separate license from the upstream authors.
    Notice: licenses/GAME-NOTICE.txt
 
 10. rusty_mp3 - Pure-Rust MP3 (MPEG-1/2/2.5 Layer III) decoder + encoder
@@ -98,18 +99,18 @@ point there name the exact file.
    License: Apache License 2.0
    https://github.com/Remade-With-Rust/rusty_flac
 
-11. id3 - Rust library for reading and writing ID3v2 metadata tags
+12. id3 - Rust library for reading and writing ID3v2 metadata tags
    Copyright (c) 2016 James Hurst
    License: MIT
    https://github.com/piedoom/rust-id3
 
-12. ARA SDK (ARA_API headers)
+13. ARA SDK (ARA_API headers)
    Copyright (c) Celemony Software & Melodyne development team
    License: Apache License 2.0 (text: licenses/Apache-2.0.txt). Built from the
    revision pinned in scripts/env/plugin-sdks.json; source at
    https://github.com/Celemony/ARA_SDK
 
-13. VST3 SDK (pluginterfaces headers)
+14. VST3 SDK (pluginterfaces headers)
    Copyright (c) Steinberg Media Technologies GmbH
    License: MIT (VST SDK 3.8.0 and later are licensed MIT; the pinned
    revision in scripts/env/plugin-sdks.json is 3.8.0). The VST3 SDK is used in
@@ -117,27 +118,40 @@ point there name the exact file.
    applies to these headers.
    https://github.com/steinbergmedia/vst3sdk
 
-14. ONNX Runtime (onnxruntime / ort bindings)
+15. ONNX Runtime (onnxruntime / ort bindings)
    Copyright (c) Microsoft Corporation
    License: MIT
    https://github.com/microsoft/onnxruntime
 
-15. Microsoft DirectML (Windows GPU execution provider for ONNX Runtime)
+16. Microsoft DirectML (Windows GPU execution provider for ONNX Runtime)
    Copyright (c) Microsoft Corporation
    License: MIT
    https://github.com/microsoft/DirectML
 
-* Subsequent component numbers in this list are historical and may not be
-  contiguous after model additions; names and upstream links are authoritative.
-
-16. CLAP (CLever Audio Plugin) headers
+17. CLAP (CLever Audio Plugin) headers
    Copyright (c) 2021-2025 Timo Kaluza and the CLAP contributors
    License: MIT. The SDK headers are pinned to tag 1.1.9 by
    scripts/env/plugin-sdks.json and used in source form to define the CLAP ABI.
    https://github.com/free-audio/clap
 
-NON-COMMERCIAL WEIGHTS NOTE: item 8 (pc_nsf_hifigan) is CC BY-NC-SA 4.0 and
-therefore ships under a non-commercial license. Redistribution of this
-application (including the VST3 installer) is for non-commercial use with
-respect to that model; commercial redistribution requires a separate license
-from the OpenVPI Team.
+18. Fraunhofer FDK AAC Codec Library (bundled via fdk-aac-sys, statically linked)
+   Copyright (c) 1995-2018 Fraunhofer-Gesellschaft zur Foerderung der
+   angewandten Forschung e.V. All rights reserved.
+   License: Software License for The Fraunhofer FDK AAC Codec Library for
+   Android (copyright license with binary-form source offer and NO PATENT
+   LICENSE; patent licenses must be obtained separately via Via Licensing or
+   the patent owners). Full text: licenses/Fraunhofer-FDK-AAC-NOTICE.txt.
+   https://github.com/haileys/fdk-aac-rs
+
+19. libopus (bundled via opusic-sys, statically linked)
+   Copyright (c) 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin,
+   Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de
+   Castro Lopo, Mozilla, Amazon.
+   License: BSD-3-Clause. Full text: licenses/Libopus-COPYING.txt.
+   https://github.com/DoumanAsh/opusic-sys
+
+NON-COMMERCIAL WEIGHTS NOTE: items 8 (pc_nsf_hifigan) and 9 (GAME) are CC
+BY-NC-SA 4.0 and therefore ship under non-commercial licenses. Redistribution
+of this application (including the VST3 installer) is for non-commercial use
+with respect to those models; commercial redistribution requires a separate
+license from the OpenVPI Team / upstream model authors.

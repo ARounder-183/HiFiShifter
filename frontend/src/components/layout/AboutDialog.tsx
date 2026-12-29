@@ -35,21 +35,30 @@ const FALLBACK_REPO_URL = "https://github.com/ARounder-183/HiFiShifter";
 /**
  * 随发行物分发的第三方组件与其许可（专名与许可证号，不翻译）。
  *
- * 与根 `LICENSE` 的 Third-Party Notices 同源 —— 那里是**权威**完整清单（含 URL
- * 与 NC 权重的详细条款）；这里只做「关于」里的速览。
+ * 与根 `LICENSE` 的 Third-Party Notices 逐项同步 —— 那里是**权威**完整清单
+ * （含版权、URL 与非商业权重的详细条款）；这里只做「关于」里的逐行速览。
+ * 新增/移除发行物里的第三方组件时，必须同时更新这两处。
  */
-const THIRD_PARTY_COMPONENTS: [string, string][] = [
+const THIRD_PARTY_COMPONENTS: readonly (readonly [string, string])[] = [
     ["Signalsmith Stretch", "MIT"],
     ["vslib (VocalShifter)", "Freeware (individual-developed freeware)"],
     ["WORLD", "Modified BSD (3-clause)"],
-    ["SoundTouch", "LGPL-2.1 (dynamic link)"],
+    ["SoundTouch (SoundTouchDLL)", "LGPL-2.1 (dynamic link)"],
     ["OpenVPI derived code", "MIT"],
     ["vocal-remover / HNSEP", "MIT"],
     ["FCPE", "MIT"],
-    ["NSF-HiGAN vocoder weights", "CC BY-NC-SA 4.0 (non-commercial)"],
+    ["GAME (models & derived code)", "MIT / CC BY-NC-SA 4.0 (non-commercial)"],
+    ["DiffSinger Community Vocoder (NSF-HiFiGAN weights)", "CC BY-NC-SA 4.0 (non-commercial)"],
+    ["rusty_mp3", "Apache-2.0"],
+    ["rusty_flac", "Apache-2.0"],
+    ["id3", "MIT"],
+    ["Fraunhofer FDK AAC Codec Library", "Fraunhofer FDK AAC License (patent notice)"],
+    ["libopus (bundled)", "BSD-3-Clause"],
     ["ARA SDK", "Apache-2.0"],
     ["VST3 SDK (3.8.0)", "MIT"],
-    ["ONNX Runtime / DirectML", "MIT"],
+    ["ONNX Runtime", "MIT"],
+    ["Microsoft DirectML", "MIT"],
+    ["CLAP headers (1.1.9)", "MIT"],
 ];
 
 interface AboutDialogProps {
@@ -219,12 +228,32 @@ export function AboutDialog({ open, onOpenChange }: AboutDialogProps) {
                      */}
                     <Flex direction="column" gap="1">
                         <span className="hs-type-muted">{tf("about_third_party_title")}</span>
-                        <span className="hs-type-caption" data-hs-selectable="true">
-                            {THIRD_PARTY_COMPONENTS.map(
-                                ([name, license]) => `${name} — ${license}`,
-                            ).join(" · ")}
-                        </span>
-                        <span className="hs-type-caption">{tf("about_third_party_note")}</span>
+                        {/*
+                         * 一行一项："组件 — 许可"。此前把全部条目拼成一个 ` · `
+                         * 分隔的长段落，视觉上糊成一团、也没法逐项扫读；列表本身
+                         * 可整体选中，方便用户整段复制给第三方许可审查。
+                         *
+                         * 19 项完整铺开会把「关于」撑成整屏高，用户为了看版本/commit
+                         * 和关闭按钮被迫滚一大段。这里给列表一个固定上限高度
+                         * （约 8 行）并允许内部竖直滚动：对话框其余部分保持紧凑，
+                         * 完整清单依然逐项可读、可复制。
+                         *
+                         * 每个 <li> 仍允许折行（不能用 whitespace-nowrap）：长条目
+                         * 在 520px 的 md 对话框里会超过内容宽，nowrap 会把正文撑出
+                         * 横向滚动条。max-h 与 overflow-y-auto 必须同时存在，
+                         * 否则高度限制只会裁掉内容。
+                         */}
+                        <ul
+                            className="hs-type-caption hs-scroll-gutter m-0 max-h-40 min-w-0 list-none overflow-y-auto p-0"
+                            data-hs-selectable="true"
+                            data-testid="about-third-party-list"
+                        >
+                            {THIRD_PARTY_COMPONENTS.map(([name, license]) => (
+                                <li key={name} className="break-words">
+                                    {name} — {license}
+                                </li>
+                            ))}
+                        </ul>
                     </Flex>
                 </Flex>
             </AppForm>

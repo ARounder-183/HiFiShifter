@@ -89,7 +89,9 @@ Test-Invariant 'bundled license manifest complete (LICENSE + licenses\ directory
         'licenses\COPYING.LGPL-2.1',
         'licenses\Apache-2.0.txt',
         'licenses\NSF-HiGAN-vocoder-NOTICE.txt',
-        'licenses\GAME-NOTICE.txt'
+        'licenses\GAME-NOTICE.txt',
+        'licenses\Fraunhofer-FDK-AAC-NOTICE.txt',
+        'licenses\Libopus-COPYING.txt'
     )
     foreach ($file in $required) {
         if (!(Test-Path -LiteralPath (Join-Path $root $file))) { throw "missing bundled license file: $file" }
@@ -102,6 +104,12 @@ Test-Invariant 'bundled license manifest complete (LICENSE + licenses\ directory
     if ($license -notmatch 'CLAP \(CLever Audio Plugin\) headers') { throw 'LICENSE does not credit the CLAP SDK third-party license' }
     if ($license -notmatch 'GAME - Generative Adaptive MIDI Extractor') {
         throw 'GAME model license not credited in LICENSE'
+    }
+    if ($license -notmatch 'Fraunhofer FDK AAC Codec Library') {
+        throw 'Fraunhofer FDK AAC license not credited in LICENSE'
+    }
+    if ($license -notmatch 'libopus \(bundled via opusic-sys') {
+        throw 'libopus license not credited in LICENSE'
     }
     'LICENSE + licenses\ (LGPL-2.1 / Apache-2.0 / CC BY-NC-SA notices)'
 }

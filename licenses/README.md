@@ -13,8 +13,10 @@ which is also the authoritative component list (names, versions, upstream links)
 | `Apache-2.0.txt` | ARA SDK headers, `rusty_mp3`, `rusty_flac` - Apache License 2.0 |
 | `NSF-HiGAN-vocoder-NOTICE.txt` | DiffSinger Community Vocoder weights - CC BY-NC-SA 4.0 |
 | `GAME-NOTICE.txt` | GAME note segmentation ONNX weights - CC BY-NC-SA 4.0 |
+| `Fraunhofer-FDK-AAC-NOTICE.txt` | Fraunhofer FDK AAC Codec Library (statically linked via `fdk-aac-sys`) - Fraunhofer FDK AAC License, including the binary-form source offer and no-patent-license notice |
+| `Libopus-COPYING.txt` | libopus (statically linked via `opusic-sys`) - BSD-3-Clause |
 
-CLAP is a header-only MIT SDK; its upstream license text travels in the pinned SDK checkout and the authoritative component list in `../LICENSE`.
+CLAP is a header-only MIT SDK; its upstream license text travels in the pinned SDK checkout and the authoritative component list in `../LICENSE`. Full texts for MIT / BSD / MPL / ISC / CC0 Rust and frontend crates ship in their upstream crate packages and `frontend/package-lock.json`; `../LICENSE` names every bundled component.
 
 ## SoundTouch (LGPL-2.1) - dynamically linked, unmodified upstream
 
@@ -58,6 +60,8 @@ contains those weights.
   Apache License 2.0 全文。
 - `NSF-HiGAN-vocoder-NOTICE.txt`：DiffSinger 社区声码器权重的 **CC BY-NC-SA 4.0**
   声明（署名、许可链接、训练数据致谢）。该权重仅限**非商业使用**，再分发时请保留此文件。
+- `Fraunhofer-FDK-AAC-NOTICE.txt`：Fraunhofer FDK AAC 编解码库许可全文（含二进制分发源码提供条款与无专利授权声明）。
+- `Libopus-COPYING.txt`：libopus 的 BSD-3-Clause 许可全文。
 
 # 第三方授權（繁體中文）
 
@@ -73,6 +77,8 @@ contains those weights.
   Apache License 2.0 全文。
 - `NSF-HiGAN-vocoder-NOTICE.txt`：DiffSinger 社群聲碼器權重的 **CC BY-NC-SA 4.0**
   聲明（姓名標示、授權連結、訓練資料致謝）。該權重僅限**非商業使用**，再散佈時請保留此檔案。
+- `Fraunhofer-FDK-AAC-NOTICE.txt`：Fraunhofer FDK AAC 編解碼器函式庫授權全文（含二進位散佈原始碼提供條款與無專利授權聲明）。
+- `Libopus-COPYING.txt`：libopus 的 BSD-3-Clause 授權全文。
 
 # サードパーティライセンス（日本語）
 
@@ -91,6 +97,8 @@ contains those weights.
 - `NSF-HiGAN-vocoder-NOTICE.txt`：DiffSinger コミュニティ製ボコーダー重みの
   **CC BY-NC-SA 4.0** 告知（表示・ライセンスへのリンク・学習データの謝辞）。
   この重みは**非商用利用に限られ**ます。再配布時はこのファイルを残してください。
+- `Fraunhofer-FDK-AAC-NOTICE.txt`：Fraunhofer FDK AAC コーデックライブラリのライセンス全文（バイナリ配布時のソース提供条項と無特許ライセンス告知を含む）。
+- `Libopus-COPYING.txt`：libopus の BSD-3-Clause ライセンス全文。
 
 # 서드파티 라이선스（한국어）
 
@@ -108,3 +116,5 @@ contains those weights.
 - `NSF-HiGAN-vocoder-NOTICE.txt`：DiffSinger 커뮤니티 보코더 가중치의
   **CC BY-NC-SA 4.0** 고지(저작자 표시, 라이선스 링크, 학습 데이터 감사의 글).
   이 가중치는 **비상업적 용도로만** 사용할 수 있습니다. 재배포 시 이 파일을 유지하십시오.
+- `Fraunhofer-FDK-AAC-NOTICE.txt`：Fraunhofer FDK AAC 코덱 라이브러리 라이선스 전문(바이너리 배포 시 소스 제공 조항 및 무특허 라이선스 고지 포함).
+- `Libopus-COPYING.txt`：libopus 의 BSD-3-Clause 라이선스 전문.

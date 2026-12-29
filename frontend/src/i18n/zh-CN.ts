@@ -735,8 +735,6 @@ export const zhCN = {
     about_copy_commit_link: "复制 Commit 链接",
     about_copied: "已复制到剪贴板",
     about_third_party_title: "第三方许可",
-    about_third_party_note:
-        "随附的库与模型权重各自保留其原有许可（组件清单见 LICENSE 文件，许可全文见 licenses 文件夹）。NSF-HiFiGAN 声码器权重为 CC BY-NC-SA 4.0，仅限非商业使用。",
     clip_badge_rate_tip: "速率",
     clip_badge_gain_tip: "增益",
     clip_midi_chip_tooltip: "{count} 音符 · 长度 {length} · 来源：{mode}",

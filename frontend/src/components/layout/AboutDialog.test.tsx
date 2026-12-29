@@ -163,3 +163,44 @@ test("a build without a commit says so instead of hiding the row", async () => {
     // 没有 commit 就没有可点的永久链接。
     expect(buttonNamed(enUS.about_copy_commit_link)).toBeUndefined();
 });
+
+test("third-party licenses are rendered one component per line", async () => {
+    await render();
+    const items = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-testid="about-third-party-list"] > li'),
+    ).map((li) => li.textContent ?? "");
+
+    expect(items.length).toBeGreaterThanOrEqual(19);
+    // 一行一项，不再把全部条目拼成一个用分隔符连接的段落。
+    for (const line of items) {
+        expect(line).toMatch(/^.+ — .+$/);
+        expect(line).not.toContain(" · ");
+    }
+    // 与根 LICENSE 同步后，之前漏掉的组件与 NC 权重都要出现。
+    expect(items).toContain(
+        "GAME (models & derived code) — MIT / CC BY-NC-SA 4.0 (non-commercial)",
+    );
+    expect(items).toContain(
+        "DiffSinger Community Vocoder (NSF-HiFiGAN weights) — CC BY-NC-SA 4.0 (non-commercial)",
+    );
+    expect(items).toContain("rusty_mp3 — Apache-2.0");
+    expect(items).toContain("rusty_flac — Apache-2.0");
+    expect(items).toContain("id3 — MIT");
+    expect(items).toContain("CLAP headers (1.1.9) — MIT");
+    expect(items).toContain(
+        "Fraunhofer FDK AAC Codec Library — Fraunhofer FDK AAC License (patent notice)",
+    );
+    expect(items).toContain("libopus (bundled) — BSD-3-Clause");
+    // 列表自身限高并允许竖直滚动：19 项全部铺开会把关于框撑成整屏高。
+    const list = document.querySelector<HTMLElement>('[data-testid="about-third-party-list"]');
+    expect(list).toBeTruthy();
+    expect(list!.classList.contains("overflow-y-auto")).toBe(true);
+    expect(list!.classList.contains("max-h-40")).toBe(true);
+
+    // 行内必须允许折行：nowrap 会把长条目撑出横向滚动条。
+    for (const li of document.querySelectorAll<HTMLElement>(
+        '[data-testid="about-third-party-list"] > li',
+    )) {
+        expect(li.classList.contains("whitespace-nowrap")).toBe(false);
+    }
+});

@@ -736,8 +736,6 @@ export const zhTW = {
     about_copy_commit_link: "複製 Commit 連結",
     about_copied: "已複製到剪貼簿",
     about_third_party_title: "第三方授權",
-    about_third_party_note:
-        "隨附的程式庫與模型權重各自保留其原有授權（元件清單見 LICENSE 檔案，授權全文見 licenses 資料夾）。NSF-HiFiGAN 聲碼器權重為 CC BY-NC-SA 4.0，僅限非商業使用。",
     clip_badge_rate_tip: "速率",
     clip_badge_gain_tip: "增益",
     clip_midi_chip_tooltip: "{count} 音符 · 長度 {length} · 來源：{mode}",
