@@ -9,12 +9,8 @@
  * 「10 轨 / 400 clip / 1 分钟音频」这类真实规模，因此这里把时长、间距、视口
  * 宽度与缩放模式全部开放为参数。
  *
- * 【投影模式的必要性】UI 的缩放下限由 `resolveTimelineMinPxPerSec` 决定：
- * 内容装不下视口时取 `base`（4 px/s），装得下才降到 0.5 px/s。这意味着
- * 「长时间轴缩到能看全」在 UI 中往往**不可达**。为了同时覆盖「UI 可达的
- * 最坏情况」与「理论最坏情况」，本文件提供三种模式：
- * - `"fitContent"`：把所有内容压进视口（可能低于 UI 下限，用于探底）；
- * - `"zoomFloor"`：UI 真实可缩到的最小值（经 `resolveTimelineMinPxPerSec`）；
+ * 【投影模式】水平缩放没有上下限，因此「缩到能看全」永远可达。本文件提供两种模式：
+ * - `"fitContent"`：把所有内容压进视口（UI 也能缩到这个程度）；
  * - 数值：直接指定 pxPerSec。
  *
  * 【与其他模块的关系】
@@ -25,16 +21,6 @@
  */
 
 import { createTimelineAxis, type TimelineAxis } from "../../renderKernel/timelineAxis.js";
-import { resolveTimelineMinPxPerSec } from "./timelineZoomBounds.js";
-
-/**
- * 缩放下限的基准值。
- *
- * 与 `constants.ts` 的 `MIN_PX_PER_SEC` 同值：本文件位于 `runtime/`，
- * 若从 `../constants` 导入会把整个时间线常量表（含大量与布局无关的定义）
- * 拖进基准链路，这里按值复制并注明来源。
- */
-const BASE_MIN_PX_PER_SEC = 4;
 
 /** 历史默认行为：clip 时长 1.2s、步距 1.5s（即间隙 0.3s）。 */
 const DEFAULT_CLIP_LENGTH_SEC = 1.2;
@@ -52,12 +38,11 @@ export interface TimelinePerfScenarioArgs {
     viewportWidthPx?: number;
     /**
      * 缩放模式：
-     * - `"fitContent"`：内容刚好铺满视口（可能低于 UI 缩放下限）；
-     * - `"zoomFloor"`：UI 实际可缩到的最小值；
+     * - `"fitContent"`：内容刚好铺满视口；
      * - 数值：直接指定 pxPerSec。
      * 默认 `"fitContent"`。
      */
-    pxPerSec?: number | "fitContent" | "zoomFloor";
+    pxPerSec?: number | "fitContent";
 }
 
 export interface TimelinePerfScenario {
@@ -131,24 +116,14 @@ export function buildTimelinePerfScenario(args: TimelinePerfScenarioArgs): Timel
 /**
  * 按模式求出 pxPerSec。
  *
- * 特殊说明：`"fitContent"` 的结果可能远低于 UI 允许的缩放下限
- * （例如 2400 秒内容压进 1500 px 得到 0.625 px/s，而 UI 下限是 4）。
- * 这是**故意**的——它给出理论上界，用于判断最坏情况是否值得优化；
- * 真实可达的最坏情况请用 `"zoomFloor"`。
+ * `"fitContent"` 就是 UI 可缩到的最小量级（水平缩放无限制）。
  */
 function resolvePxPerSec(
-    mode: number | "fitContent" | "zoomFloor" | undefined,
+    mode: number | "fitContent" | undefined,
     contentEndSec: number,
     viewportWidthPx: number,
 ): number {
     if (typeof mode === "number") return mode;
-    if (mode === "zoomFloor") {
-        return resolveTimelineMinPxPerSec({
-            baseMinPxPerSec: BASE_MIN_PX_PER_SEC,
-            projectSec: contentEndSec,
-            viewportWidthPx,
-        });
-    }
     // 默认 "fitContent"
     return viewportWidthPx / Math.max(1e-6, contentEndSec);
 }

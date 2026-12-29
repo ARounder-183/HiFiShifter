@@ -10,9 +10,8 @@
 import { isModifierActive, isNoneBinding } from "../../../../features/keybindings/keybindingsSlice";
 import { nativeScrollbarZoneAt } from "../../../../utils/nativeScrollbar";
 import { accumulatePinchSteps, pinchDeltaFromWheel } from "../../../../utils/pinchGesture";
-import { MAX_PX_PER_SEC, MIN_PX_PER_SEC, clamp } from "../../timeline";
+import { clamp } from "../../timeline";
 import { resolveHorizontalWheelZoom } from "../../timeline/runtime/timelineScrollRange";
-import { resolveTimelineMinPxPerSec } from "../../timeline/runtime/timelineZoomBounds";
 import { getParamEditorWheelAction, getVibratoDragWheelTarget } from "../wheelGesture";
 import { centerForPanDelta, centerForZoomAnchor } from "../paramAxisProjection";
 import type { Keybinding } from "../../../../features/keybindings/types";
@@ -332,11 +331,6 @@ export function handleScrollerWheel(
     const dir = e.deltaY < 0 ? 1 : -1;
     const factor = dir > 0 ? 1.1 : 0.9;
     const totalSec = Math.max(0, dynamicProjectSec);
-    const minPxPerSec = resolveTimelineMinPxPerSec({
-        baseMinPxPerSec: MIN_PX_PER_SEC,
-        projectSec: totalSec,
-        viewportWidthPx: el.clientWidth,
-    });
     // 与轨道视图共用同一套水平缩放逻辑（秒为单位）：
     // 鼠标锚点 / 播放光标锚点 / 平滑右延滚动范围全部一致。
     const pendingZoom = horizontalZoomChainRef.current;
@@ -349,8 +343,6 @@ export function handleScrollerWheel(
         playheadZoomEnabled: Boolean(playheadZoomEnabled),
         playheadSec: getPlayheadSec?.() ?? null,
         anchorScreenX: pointerXRaw,
-        minPxPerSec,
-        maxPxPerSec: MAX_PX_PER_SEC,
         minScrollLeft: syncTimelineEnabled ? -timelineOffsetRef.current : 0,
         anchorOffsetPx: syncTimelineEnabled ? timelineOffsetRef.current : 0,
     });

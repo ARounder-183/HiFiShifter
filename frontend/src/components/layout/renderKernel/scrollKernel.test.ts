@@ -184,8 +184,7 @@ describe("scrollKernel", () => {
 
     describe("状态与通知契约", () => {
         it("下限支持函数形式：钳制随返回值实时变化", () => {
-            // 下限随工程长度 / 视口宽度变化（见 resolveTimelineMinPxPerSec）：
-            // 冻结成常量会让内核钳制与滚轮解析不一致。
+            // 下限是可选参数，支持函数形式（缺省则是 1e-9 的数值保护）。
             let min = 10;
             const k = makeKernel({ minPxPerSec: () => min });
             expect(k.setZoom(1, 0)).toBe(10);

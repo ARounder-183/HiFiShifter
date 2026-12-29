@@ -59,14 +59,14 @@ export interface TimelineAxis {
 export const MIN_FEATURE_WIDTH_PX = 1;
 
 /** pxPerSec 的下限，避免 0 或负值导致除零与反向坐标。 */
-const MIN_PX_PER_SEC = 1e-9;
+const MIN_SAFE_PX_PER_SEC = 1e-9;
 
 /**
  * 构造一个 axis。
  *
  * 流程：对 pxPerSec 做下限保护后冻结所有字段。
  *
- * @param init.pxPerSec 每秒像素数，必填，内部会夹到 >= MIN_PX_PER_SEC。
+ * @param init.pxPerSec 每秒像素数，必填，内部会夹到 >= MIN_SAFE_PX_PER_SEC。
  * @param init.scrollLeftPx 水平绘制坐标偏移，缺省 0。
  * @param init.scrollTopPx 竖直绘制坐标偏移，缺省 0。
  * @param init.viewportWidthPx 视口宽度，缺省 1（避免除零）。
@@ -78,8 +78,8 @@ export function createTimelineAxis(
     init: Partial<TimelineAxis> & { pxPerSec: number },
 ): TimelineAxis {
     const pxPerSec = Number.isFinite(init.pxPerSec)
-        ? Math.max(MIN_PX_PER_SEC, init.pxPerSec)
-        : MIN_PX_PER_SEC;
+        ? Math.max(MIN_SAFE_PX_PER_SEC, init.pxPerSec)
+        : MIN_SAFE_PX_PER_SEC;
     const scrollLeftPx = Number.isFinite(init.scrollLeftPx) ? (init.scrollLeftPx as number) : 0;
     const scrollTopPx = Number.isFinite(init.scrollTopPx) ? (init.scrollTopPx as number) : 0;
     const viewportWidthPx = Number.isFinite(init.viewportWidthPx)

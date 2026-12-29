@@ -44,12 +44,11 @@ import {
     timelineViewportSync,
     type SyncViewportAlignment,
 } from "../../../../utils/timelineViewportSync";
-import { DEFAULT_PX_PER_SEC, MAX_PX_PER_SEC, MIN_PX_PER_SEC } from "../../timeline";
+import { DEFAULT_PX_PER_SEC, MIN_SAFE_PX_PER_SEC } from "../../timeline";
 import {
     resolveHorizontalWheelZoom,
     resolveTimelineScrollRange,
 } from "../../timeline/runtime/timelineScrollRange";
-import { resolveTimelineMinPxPerSec } from "../../timeline/runtime/timelineZoomBounds";
 import type { PianoRollKernelHost } from "../kernel/host/pianoRollKernelHost";
 import { PIANO_ROLL_SYNC_ORIGIN } from "./panelHelpers";
 
@@ -104,7 +103,7 @@ export function usePianoRollViewport({
     const [pxPerSec, setPxPerSec] = useState(() => {
         const stored = Number(readUiValue("hifishifter.paramPxPerSec"));
         return Number.isFinite(stored) && stored > 0
-            ? Math.min(MAX_PX_PER_SEC, Math.max(MIN_PX_PER_SEC, stored))
+            ? Math.max(MIN_SAFE_PX_PER_SEC, stored)
             : DEFAULT_PX_PER_SEC;
     });
     // 渲染时根 ?BPM 换算 pxPerBeat：pxPerBeat = pxPerSec × (60 / bpm)
@@ -648,12 +647,6 @@ export function usePianoRollViewport({
                 playheadZoomEnabled: true,
                 playheadSec: getVisualPlayheadSec(),
                 anchorScreenX: 0,
-                minPxPerSec: resolveTimelineMinPxPerSec({
-                    baseMinPxPerSec: MIN_PX_PER_SEC,
-                    projectSec,
-                    viewportWidthPx: scroller.clientWidth,
-                }),
-                maxPxPerSec: MAX_PX_PER_SEC,
                 minScrollLeft: syncEnabled ? -timelineOffsetRef.current : 0,
                 anchorOffsetPx: syncEnabled ? timelineOffsetRef.current : 0,
             });

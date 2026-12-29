@@ -43,10 +43,11 @@
 /**
  * pxPerSec 的默认下限。
  *
- * 与 `runtime/timelineAxis.ts` 的 MIN_PX_PER_SEC 取同一量级：0 或负的 pxPerSec 会让
+ * 与 `renderKernel/timelineAxis.ts` 的换算守卫取同一量级：0 或负的 pxPerSec 会让
  * 「时间 × pxPerSec」退化为零宽内容，并让锚点换算出现除零 / 反向坐标。
+ * 这是数值保护，不是交互缩放的硬性下限（水平缩放没有人为的上下限）。
  */
-const DEFAULT_MIN_PX_PER_SEC = 1e-9;
+const DEFAULT_SAFE_MIN_PX_PER_SEC = 1e-9;
 
 /** 滚动位置（px）的变化判定容差：差异小于此值视为未变化（滤掉滚轮亚像素噪声）。 */
 const SCROLL_EPSILON_PX = 1e-6;
@@ -54,7 +55,7 @@ const SCROLL_EPSILON_PX = 1e-6;
 /**
  * pxPerSec 的变化判定容差（相对比例）。
  *
- * 必须用**相对**容差而非绝对容差：pxPerSec 跨度大（生产区间约 0.5–8000），
+ * 必须用**相对**容差而非绝对容差：pxPerSec 跨度极大（可一直缩到 1e-9 的数值守卫），
  * 绝对容差在极小缩放下会把真实的缩放步进误判为「未变化」，导致缩放卡死。
  */
 const ZOOM_EPSILON_RATIO = 1e-9;
@@ -135,11 +136,10 @@ export interface ScrollKernelOptions {
      */
     viewportHeightPx: () => number;
     /**
-     * pxPerSec 下限，缺省 1e-9。
+     * 可选 pxPerSec 下限，缺省 1e-9（纯数值保护，防除零）。
      *
-     * 支持函数形式：下限随**工程长度与视口宽度**变化（工程短于视口时允许缩得更小），
-     * 必须与滚轮缩放解析所用的 `resolveTimelineMinPxPerSec` 同源——冻结成常量会让
-     * 内核钳制与解析结果不一致（标尺能缩得比网格更小）。
+     * 生产调用方不传：水平缩放没有任何人为的上下限。保留这个可选参数只为
+     * 调用方（含测试）显式约束时使用；支持函数形式。
      */
     minPxPerSec?: number | (() => number);
     /** pxPerSec 上限，缺省 +Infinity；同样支持函数形式。 */
@@ -337,7 +337,7 @@ function nearlyEqual(a: number, b: number): boolean {
  * @returns 相对差异不超过 ZOOM_EPSILON_RATIO 时为 true（视为未变化）。
  */
 function zoomEquals(a: number, b: number): boolean {
-    return Math.abs(a - b) <= ZOOM_EPSILON_RATIO * Math.max(1, Math.abs(a), Math.abs(b));
+    return Math.abs(a - b) <= ZOOM_EPSILON_RATIO * Math.max(Math.abs(a), Math.abs(b));
 }
 
 /**
@@ -360,7 +360,7 @@ function sanitizePxPerSec(value: number, min: number, max: number): number {
  * 创建滚动内核。
  *
  * 流程：
- * 1. 解析 minPxPerSec / maxPxPerSec（非法值回退到默认），据此规范化初始 pxPerSec；
+ * 1. 解析可选的 minPxPerSec / maxPxPerSec（非法值回退到数值保护 / +Infinity），据此规范化初始 pxPerSec；
  * 2. 建立冻结的初始状态（scrollLeft / scrollTop 恒从 0 起步）与订阅者集合；
  * 3. 返回写入 API：所有写入先算目标值 → 用**目标 pxPerSec**对应的上限钳制 → 变化才提交。
  *
@@ -374,10 +374,8 @@ export function createScrollKernel(options: ScrollKernelOptions): ScrollKernel {
     /**
      * 读取缩放下限。
      *
-     * 特殊说明：下限**不是常量**——它随工程长度与视口宽度变化（见
-     * `resolveTimelineMinPxPerSec`：工程短于视口时允许缩到 0.5，否则用基础下限）。
-     * 若在这里冻结成常量，内核的钳制就会与滚轮缩放解析所用的下限不一致，
-     * 表现为「标尺能缩得更小而网格缩不动」。因此支持函数形式，每次读取现算。
+     * 特殊说明：缺省只有 1e-9 的数值保护（防除零）；生产调用方不再传入人为下限。
+     * 可选参数仍支持函数形式，每次读取现算。
      *
      * @returns 当前下限（CSS px/秒）。
      */
@@ -385,12 +383,12 @@ export function createScrollKernel(options: ScrollKernelOptions): ScrollKernel {
         const raw =
             typeof options.minPxPerSec === "function" ? options.minPxPerSec() : options.minPxPerSec;
         return Number.isFinite(raw)
-            ? Math.max(DEFAULT_MIN_PX_PER_SEC, raw as number)
-            : DEFAULT_MIN_PX_PER_SEC;
+            ? Math.max(DEFAULT_SAFE_MIN_PX_PER_SEC, raw as number)
+            : DEFAULT_SAFE_MIN_PX_PER_SEC;
     }
 
     /**
-     * 读取缩放上限（与下限同源的惰性解析，保证上限恒不低于下限）。
+     * 读取可选缩放上限（与下限同源的惰性解析，保证上限恒不低于下限）；缺省 +Infinity。
      *
      * @returns 当前上限（CSS px/秒）。
      */
@@ -556,9 +554,8 @@ export function createScrollKernel(options: ScrollKernelOptions): ScrollKernel {
                 maxScrollLeftFor(nextPxPerSec),
             );
             commit({ pxPerSec: nextPxPerSec, scrollLeft: nextScrollLeft });
-            // 返回**实际生效**值：钳制可能改变请求值（下限随工程长度变化），
-            // 调用方必须用这个值同步 React 侧派生量，否则标尺会显示成未钳制的
-            // 请求值（表现为「标尺能缩得比网格更小」）。
+            // 返回**实际生效**值：钳制（显式传入的上下限或数值保护）可能改变
+            // 请求值，调用方必须用这个值同步 React 侧派生量。
             return nextPxPerSec;
         },
 

@@ -43,9 +43,8 @@ import {
 import {
     DEFAULT_PX_PER_SEC,
     DEFAULT_ROW_HEIGHT,
-    MAX_PX_PER_SEC,
     MAX_ROW_HEIGHT,
-    MIN_PX_PER_SEC,
+    MIN_SAFE_PX_PER_SEC,
     MIN_ROW_HEIGHT,
     TRACK_ADD_ROW_HEIGHT,
 } from "../";
@@ -460,7 +459,7 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
     const [pxPerSec, setPxPerSec] = useState(() => {
         const stored = Number(readUiValue("hifishifter.pxPerSec"));
         return Number.isFinite(stored) && stored > 0
-            ? Math.min(MAX_PX_PER_SEC, Math.max(MIN_PX_PER_SEC, stored))
+            ? Math.max(MIN_SAFE_PX_PER_SEC, stored)
             : DEFAULT_PX_PER_SEC;
     });
     const pxPerSecRef = useRef(pxPerSec);

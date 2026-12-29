@@ -1,3 +1,5 @@
+import { MIN_SAFE_PX_PER_SEC } from "../constants";
+
 /**
  * 水平时间轴的“虚拟滚动范围”。
  *
@@ -61,6 +63,7 @@ function clampNumber(value: number, min: number, max: number): number {
 
 /**
  * 统一的水平滚轮缩放计算（以“秒”为单位，轨道视图与参数编辑器共用）。
+ * 水平缩放没有人为上下限（只有 1e-9 的数值保护，防除零）。
  *
  * - 未启用“基于播放光标缩放”：以鼠标所在位置为锚点；
  * - 启用后：播放光标在画面内以光标当前位置为锚点，不在画面内则校正到画面正中心；
@@ -75,8 +78,6 @@ export function resolveHorizontalWheelZoom(args: {
     playheadZoomEnabled: boolean;
     playheadSec: number | null;
     anchorScreenX: number;
-    minPxPerSec: number;
-    maxPxPerSec: number;
     /** 有效滚动位置的最小值；轨道视图为 0，参数编辑器同步时为 -偏移。 */
     minScrollLeft?: number;
     /** 参数编辑器相对轨道视图的水平屏幕偏移（同步对齐用）；轨道视图传 0。 */
@@ -91,15 +92,16 @@ export function resolveHorizontalWheelZoom(args: {
         playheadZoomEnabled,
         playheadSec,
         anchorScreenX,
-        minPxPerSec,
-        maxPxPerSec,
         minScrollLeft,
         anchorOffsetPx,
     } = args;
     if (!Number.isFinite(basePxPerSec) || basePxPerSec <= 0) return null;
     if (!Number.isFinite(factor) || factor <= 0) return null;
 
-    const nextPxPerSec = clampNumber(basePxPerSec * factor, minPxPerSec, maxPxPerSec);
+    // 不设人为上下限：水平缩放只有非有限输入与 1e-9 的数值保护（0 / 负值会除零）。
+    const rawNextPxPerSec = basePxPerSec * factor;
+    if (!Number.isFinite(rawNextPxPerSec)) return null;
+    const nextPxPerSec = Math.max(MIN_SAFE_PX_PER_SEC, rawNextPxPerSec);
     if (Math.abs(nextPxPerSec - basePxPerSec) < 1e-9) return null;
 
     const viewport = Math.max(1, viewportWidth);

@@ -23,10 +23,8 @@
  * 【运行】`npm run bench`（等价于 `vitest bench`），或
  * `npx vitest bench waveformPerf` 只跑本文件。
  *
- * 【为什么分多个缩放档】UI 的缩放下限由 `resolveTimelineMinPxPerSec` 决定：
- * 内容装不下视口时固定在 4 px/s。因此"缩到能看全 400 个 clip"在 UI 中未必
- * 可达。这里同时测量 `"fitContent"`（理论最坏）与 `"zoomFloor"`（UI 可达
- * 最坏），避免基于错误前提做优化决策。
+ * 【缩放档】水平缩放没有人为上下限，`"fitContent"`（整段铺满视口）是
+ * 真实可达的最坏情况。
  */
 
 import { describe, test } from "vitest";
@@ -55,7 +53,7 @@ interface ScenarioSpec {
     label: string;
     trackCount: number;
     clipsPerTrack: number;
-    pxPerSec: number | "fitContent" | "zoomFloor";
+    pxPerSec: number | "fitContent";
     /** 每侧淡变时长（秒）；缺省 0。见 `buildSceneRows` 的 `fadeSec`。 */
     fadeSec?: number;
 }
@@ -180,14 +178,6 @@ registerScenario({
     trackCount: 10,
     clipsPerTrack: 40,
     pxPerSec: "fitContent",
-});
-
-// 2) 目标场景（UI 可达最坏）：UI 缩放下限，视口被 clip 填满但只看到一部分。
-registerScenario({
-    label: "400 clip / zoomFloor",
-    trackCount: 10,
-    clipsPerTrack: 40,
-    pxPerSec: "zoomFloor",
 });
 
 // 3) 中等缩放：clip 远宽于视口，用于对比"clip 数量少但每列扫描量大"的情形。

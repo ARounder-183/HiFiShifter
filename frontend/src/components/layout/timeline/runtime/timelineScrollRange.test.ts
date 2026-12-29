@@ -206,8 +206,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
                 playheadZoomEnabled: false,
                 playheadSec: null,
                 anchorScreenX,
-                minPxPerSec: 0.5,
-                maxPxPerSec: 8000,
             });
             assertNear(
                 (zoom!.nextScrollLeft + anchorScreenX) / zoom!.nextPxPerSec,
@@ -228,8 +226,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: false,
             playheadSec: null,
             anchorScreenX: 250,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
         });
         assertNear(zoom!.nextPxPerSec, 110, "zoom in scale");
         // 锚点秒 = 250/100 = 2.5，缩放后 scrollLeft = 2.5*110 - 250 = 25
@@ -247,8 +243,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: true,
             playheadSec: 10,
             anchorScreenX: 999,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
         });
         // 光标屏幕 x = 600，缩放后保持 600
         assertNear(zoom!.nextScrollLeft, 10 * 110 - 600, "playhead anchored while visible");
@@ -265,8 +259,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: true,
             playheadSec: 10,
             anchorScreenX: 0,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
         });
         assertNear(zoom!.nextScrollLeft, 10 * 90 - 500, "off-screen playhead centered on zoom");
     }
@@ -283,8 +275,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: false,
             playheadSec: null,
             anchorScreenX: 200,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
             minScrollLeft: -206,
         });
         assertNear(zoom!.nextScrollLeft, -206, "synced param zoom keeps negative drawing offset");
@@ -301,8 +291,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: false,
             playheadSec: null,
             anchorScreenX: 200,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
         });
         assertNear(zoom!.nextScrollLeft, 0, "track zoom clamps to zero minimum");
     }
@@ -318,8 +306,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: false,
             playheadSec: null,
             anchorScreenX: 50,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
             minScrollLeft: -206,
             anchorOffsetPx: 206,
         });
@@ -334,8 +320,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: false,
             playheadSec: null,
             anchorScreenX: 50,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
             minScrollLeft: -206,
             anchorOffsetPx: 206,
         });
@@ -358,8 +342,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: false,
             playheadSec: null,
             anchorScreenX: 50,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
             minScrollLeft: -offset,
             anchorOffsetPx: offset,
         });
@@ -378,8 +360,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: false,
             playheadSec: null,
             anchorScreenX: 50,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
             minScrollLeft: -offset,
             anchorOffsetPx: offset,
         });
@@ -409,8 +389,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
                 playheadZoomEnabled: false,
                 playheadSec: null,
                 anchorScreenX: cursorX,
-                minPxPerSec: 0.5,
-                maxPxPerSec: 8000,
                 minScrollLeft: -offset,
                 anchorOffsetPx: offset,
             });
@@ -442,8 +420,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
                 playheadZoomEnabled: false,
                 playheadSec: null,
                 anchorScreenX: cursorX,
-                minPxPerSec: 0.5,
-                maxPxPerSec: 8000,
                 minScrollLeft: -offset,
                 anchorOffsetPx: offset,
             });
@@ -474,8 +450,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: true,
             playheadSec: 45,
             anchorScreenX: 0,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
         });
         // 真实中心 45s 居中 → 45*110 - 500 = 4450，超出允许最大 30*110 =
         // 3300 → 钳到 3300（旧逻辑：中心钳到 30s → 画面内锚定 → 3200，
@@ -498,8 +472,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: true,
             playheadSec,
             anchorScreenX: 0,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
         });
         // 光标屏幕 x = 45*40 - 1000 = 800（画面内）→ 锚定：45*44 - 800 =
         // 1180，仍在允许范围内（30*44 = 1320）不触发钳制。
@@ -526,10 +498,36 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: true,
             playheadSec: Number.NaN,
             anchorScreenX: 0,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
         });
         assertNear(zoom!.nextScrollLeft, 0, "non-finite playhead falls back to zero scroll");
+    }
+
+    // 水平缩放没有人为上下限：不传 minPxPerSec / maxPxPerSec 时可以一路缩小，
+    // 10 分钟工程也能缩到一屏以内（旧实现会被 4 px/s 的"遗留下限"卡在 ~6 分钟）。
+    {
+        let pxPerSec = 150;
+        let scrollLeft = 0;
+        for (let step = 0; step < 300; step += 1) {
+            const zoom = resolveHorizontalWheelZoom({
+                factor: 0.9,
+                basePxPerSec: pxPerSec,
+                baseScrollLeft: scrollLeft,
+                totalSec: 600,
+                viewportWidth: 1440,
+                playheadZoomEnabled: false,
+                playheadSec: null,
+                anchorScreenX: 720,
+            });
+            if (zoom === null) break;
+            pxPerSec = zoom.nextPxPerSec;
+            scrollLeft = zoom.nextScrollLeft;
+        }
+        if (!(pxPerSec < 0.5)) {
+            throw new Error(`zoom must pass the legacy floor: received ${pxPerSec}`);
+        }
+        if (!(600 * pxPerSec <= 1440)) {
+            throw new Error(`10 minute project must fit one screen: width=${600 * pxPerSec}`);
+        }
     }
 
     void checks;

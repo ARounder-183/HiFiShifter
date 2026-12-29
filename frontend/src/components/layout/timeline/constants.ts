@@ -1,12 +1,18 @@
 export const DEFAULT_PX_PER_BEAT = 75;
-export const MIN_PX_PER_BEAT = 8;
-export const MAX_PX_PER_BEAT = 2000;
 
 // 以秒为单位的缩放常量（pxPerSec = pxPerBeat / secPerBeat = pxPerBeat * bpm / 60）
 // DEFAULT_PX_PER_SEC = 240 对应 120 BPM 时 pxPerBeat = 240 * (60/120) = 120
 export const DEFAULT_PX_PER_SEC = 150;
-export const MIN_PX_PER_SEC = 4;
-export const MAX_PX_PER_SEC = 8000;
+
+/**
+ * pxPerSec 的**数值保护**下限（不是交互缩放的硬性下限）。
+ *
+ * 水平缩放本身没有任何人为的上下限：用户可以一直缩小到整段内容只占一个像素，
+ * 也可以一直放大。这里只兜住 0 / 负值：pxPerSec 一旦为 0，「时间 × pxPerSec」
+ * 就退化成零宽内容，锚点换算还会除零。1e-9 与 timelineAxis 的换算守卫同值，
+ * 物理上不可能被用户按到（600 秒的内容也会只剩 6e-7 像素）。
+ */
+export const MIN_SAFE_PX_PER_SEC = 1e-9;
 
 export const DEFAULT_ROW_HEIGHT = 96;
 export const MIN_ROW_HEIGHT = 80;

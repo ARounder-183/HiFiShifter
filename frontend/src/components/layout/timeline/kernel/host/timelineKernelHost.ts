@@ -100,15 +100,12 @@ import { isPluginMode } from "../../../../../services/hostCapabilities";
 import { resolveHorizontalWheelZoom } from "../../runtime/timelineScrollRange";
 import { shouldNotifySharedViewport } from "../../runtime/sharedViewportNotify";
 import { subscribeDevicePixelRatio } from "../../../../../hooks/useDevicePixelRatio";
-import { resolveTimelineMinPxPerSec } from "../../runtime/timelineZoomBounds";
 import {
     CLIP_BODY_PADDING_Y,
     CLIP_HEADER_HEIGHT,
     DEFAULT_PX_PER_SEC,
     DEFAULT_ROW_HEIGHT,
-    MAX_PX_PER_SEC,
     MAX_ROW_HEIGHT,
-    MIN_PX_PER_SEC,
     MIN_ROW_HEIGHT,
     NEW_TRACK_SENTINEL,
     TRACK_ADD_ROW_HEIGHT,
@@ -1874,8 +1871,9 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         // 初始缩放取 React 侧恢复的持久化值（旧实现从 localStorage 恢复，
         // 内核直接用固定值会让用户每次启动都回到默认缩放）。
         pxPerSec:
-            clampNumber(data().initialPxPerSec, MIN_PX_PER_SEC, MAX_PX_PER_SEC) ||
-            DEFAULT_PX_PER_SEC,
+            Number.isFinite(data().initialPxPerSec) && data().initialPxPerSec > 0
+                ? data().initialPxPerSec
+                : DEFAULT_PX_PER_SEC,
         // 行高与左侧轨道头同源（data().rowHeight），否则左右两列行错位。
         rowHeight: Math.max(1, data().rowHeight || DEFAULT_ROW_HEIGHT),
         projectSec: () => Math.max(0, data().projectSec),
@@ -1898,16 +1896,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                 ? Math.max(1, data().rowHeight || DEFAULT_ROW_HEIGHT)
                 : 0),
         viewportHeightPx: () => viewportHeightPx,
-        // 下限必须与滚轮缩放解析（resolveHorizontalWheelZoom 的 minPxPerSec）
-        // **同源且动态**：工程短于视口时解析会允许缩到 0.5，若内核仍按固定常量
-        // 钳制，就会出现「标尺能缩得更小而网格缩不动」。
-        minPxPerSec: () =>
-            resolveTimelineMinPxPerSec({
-                baseMinPxPerSec: MIN_PX_PER_SEC,
-                projectSec: data().projectSec,
-                viewportWidthPx,
-            }),
-        maxPxPerSec: MAX_PX_PER_SEC,
+        // 不传 minPxPerSec / maxPxPerSec：水平缩放没有上下限（内核只保留
+        // 1e-9 的数值保护，防除零）。
     });
 
     // ── 场景缓存（内容坐标常驻；滚动在余量内不重建）─────────────────────
@@ -3272,11 +3262,6 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
     function applyHorizontalWheelZoom(factor: number, anchorScreenX: number): void {
         const d = data();
         const totalSec = Math.max(0, d.projectSec);
-        const minPxPerSec = resolveTimelineMinPxPerSec({
-            baseMinPxPerSec: MIN_PX_PER_SEC,
-            projectSec: totalSec,
-            viewportWidthPx,
-        });
         // 累计基准：如果有尚未被 React 落地的缩放请求，就从**它**继续算下一步
         // （否则连续滚轮每一步都从内核的旧缩放重算，中间步进会被丢掉）。
         if (pendingZoom !== null && Math.abs(scroll.get().pxPerSec - pendingZoom.pxPerSec) < 1e-9) {
@@ -3296,8 +3281,6 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             // 缩放锚点会让"以播放头为锚"的缩放在播放时锚在旧位置上。
             playheadSec: readPlayheadSec(),
             anchorScreenX,
-            minPxPerSec,
-            maxPxPerSec: MAX_PX_PER_SEC,
         });
         if (zoom === null) return;
         // 缩放**不在内核侧立即生效**：标尺是 DOM、由 React 用 `pxPerSec` 布局，而

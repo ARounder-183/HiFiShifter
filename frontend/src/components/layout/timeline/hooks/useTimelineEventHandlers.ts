@@ -36,10 +36,9 @@ import {
 } from "../../../../features/session/sessionSlice";
 import { getActiveSurface } from "../../../../features/uiFocus/focusSurface";
 import { resolveHorizontalWheelZoom } from "../runtime/timelineScrollRange";
-import { gridStepBeats, MIN_PX_PER_SEC, MAX_PX_PER_SEC } from "../";
+import { gridStepBeats } from "../";
 import { beatToSec, secToBeat } from "../../../../utils/tempoMap";
 import { computeFocusCursorScrollLeft } from "../../../../utils/autoFollowScroll";
-import { resolveTimelineMinPxPerSec } from "../runtime/timelineZoomBounds";
 import { resolveScrollableProjectSec } from "../../../../features/session/projectBoundary";
 import { resolveCaptureScrollExtentSec } from "../../../../features/capture/captureRange";
 import { expandClipIdsWithGroups } from "./useGroupExpansion";
@@ -428,12 +427,6 @@ export function useTimelineEventHandlers(args: UseTimelineEventHandlersArgs): vo
                     ? getPlayheadSec()
                     : Number(sessionRef.current.playheadSec ?? 0) || 0,
                 anchorScreenX: 0,
-                minPxPerSec: resolveTimelineMinPxPerSec({
-                    baseMinPxPerSec: MIN_PX_PER_SEC,
-                    projectSec: totalSec,
-                    viewportWidthPx,
-                }),
-                maxPxPerSec: MAX_PX_PER_SEC,
             });
             if (!zoom) return;
 
@@ -573,17 +566,6 @@ export function useTimelineEventHandlers(args: UseTimelineEventHandlersArgs): vo
                 1,
                 kernelMode ? viewport.getViewportWidth() : scroller!.clientWidth,
             );
-            const totalSec = resolveScrollableProjectSec(
-                sessionRef.current.projectSec,
-                sessionRef.current.clips,
-                resolveCaptureScrollExtentSec(sessionRef.current.projectSec),
-            );
-            const minScale = resolveTimelineMinPxPerSec({
-                baseMinPxPerSec: MIN_PX_PER_SEC,
-                projectSec: totalSec,
-                viewportWidthPx,
-            });
-
             let nextScale = pxPerSecRef.current;
             let anchorSec = Math.max(0, startSec ?? endSec ?? 0);
             if (
@@ -595,10 +577,8 @@ export function useTimelineEventHandlers(args: UseTimelineEventHandlersArgs): vo
             ) {
                 const spanSec = endSec - startSec;
                 const paddedSpan = Math.max(0.05, spanSec * 1.2);
-                nextScale = Math.min(
-                    MAX_PX_PER_SEC,
-                    Math.max(minScale, viewportWidthPx / paddedSpan),
-                );
+                // 不设人为上下限：聚焦区间就是把这段长度铺满视口。
+                nextScale = viewportWidthPx / paddedSpan;
                 anchorSec = Math.max(0, startSec - spanSec * 0.1);
             }
             const nextScrollLeft = Math.max(0, anchorSec * nextScale);
