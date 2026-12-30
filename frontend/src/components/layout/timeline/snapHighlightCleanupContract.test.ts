@@ -120,3 +120,59 @@ describe("吸附高亮的收尾门禁", () => {
         }
     });
 });
+
+/**
+ * ★ DOM 文件拖放（WebView2 的 HTML5 通道）也必须清吸附高亮。
+ *
+ * `handleTimelineDragOver` 的吸附同样来自 `snapDropStartSec`（它带 `highlight`），
+ * 但这两个回调不是 `useCallback` 手势，上面那组 `handleKernel*` 的扫描看不到它们 ——
+ * 于是这条通道整条漏掉：松手 / 拖出时间轴后吸附竖线留在画面上。用同样的文本事实
+ * 门禁钉住，且必须钉住**时序**：`handleTimelineDrop` 的 `dropTargetAt()` 会再次发布
+ * 高亮，清理只能在它之后。
+ */
+const FILE_DROP_SOURCE = readFileSync(
+    join("src", "components", "layout", "timeline", "hooks", "useTimelineFileDrop.ts"),
+    "utf8",
+);
+const FILE_DROP_CODE = stripComments(FILE_DROP_SOURCE);
+
+/** 按名字取一个普通箭头函数（`const name = (…) => { … }`）的源码区间。 */
+function fileDropHandlerBlock(name: string): string {
+    const start = FILE_DROP_CODE.indexOf(`const ${name} = (`);
+    expect(start, `找不到 ${name} 的函数体`).toBeGreaterThanOrEqual(0);
+    const braceStart = FILE_DROP_CODE.indexOf("{", start);
+    let depth = 0;
+    for (let i = braceStart; i < FILE_DROP_CODE.length; i += 1) {
+        if (FILE_DROP_CODE[i] === "{") depth += 1;
+        else if (FILE_DROP_CODE[i] === "}") {
+            depth -= 1;
+            if (depth === 0) return FILE_DROP_CODE.slice(start, i + 1);
+        }
+    }
+    throw new Error(`${name} 的函数体没有闭合`);
+}
+
+describe("DOM 文件拖放的吸附高亮收尾门禁", () => {
+    it("★ drop 与 dragover 的拒绝分支必须清掉吸附高亮", () => {
+        expect(fileDropHandlerBlock("handleTimelineDrop")).toContain("clearSnapHighlights(");
+        expect(fileDropHandlerBlock("handleTimelineDragOver")).toContain("clearSnapHighlights(");
+    });
+
+    it("★ drop 的清理必须晚于 dropTargetAt（它自己会再发布一次高亮）", () => {
+        const body = fileDropHandlerBlock("handleTimelineDrop");
+        const targetAt = body.indexOf("dropTargetAt(");
+        const clearAt = body.indexOf("clearSnapHighlights(");
+        expect(targetAt).toBeGreaterThanOrEqual(0);
+        expect(clearAt).toBeGreaterThan(targetAt);
+    });
+
+    it("★ TimelinePanel 的 onDragLeave 也要清（拖出 / 取消拖放没有 pointerup）", () => {
+        const panel = stripComments(
+            readFileSync(join("src", "components", "layout", "TimelinePanel.tsx"), "utf8"),
+        );
+        const leaveAt = panel.indexOf("onDragLeave={");
+        expect(leaveAt).toBeGreaterThanOrEqual(0);
+        const block = panel.slice(leaveAt, leaveAt + 800);
+        expect(block).toContain("clearSnapHighlights(");
+    });
+});

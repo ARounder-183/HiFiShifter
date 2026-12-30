@@ -95,7 +95,7 @@ import { ClipContextMenu, TrackAreaContextMenu, TimeRuler, TrackList } from "./t
 import { beginMiddlePan } from "./shared/middlePan";
 import { timeRulerHeightPx } from "./timeline/rulerHeight";
 import { requestResetFadeCurvature } from "./timeline/fadeContextMenuBus";
-import { clearSnapHighlights } from "../../utils/snapHighlight";
+import { SNAP_HIGHLIGHT_GROUP, clearSnapHighlights } from "../../utils/snapHighlight";
 import { TimelineKernelView } from "./timeline/kernel/TimelineKernelView";
 import { isKernelAvailable } from "./timeline/kernel/kernelAvailability";
 import { KernelUnavailableNotice } from "./timeline/kernel/KernelUnavailableNotice";
@@ -1300,6 +1300,9 @@ export const TimelinePanel: React.FC = () => {
                         return;
                     }
                     setDropPreview(null);
+                    // 拖出时间轴 / 取消拖放：悬停时由 `snapDropStartSec` 发布的吸附竖线
+                    // 没有别的收尾者（DOM 拖放没有 pointerup），只能在这里清。
+                    clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
                 }}
             >
                 {/*

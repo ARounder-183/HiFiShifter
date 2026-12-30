@@ -14,6 +14,11 @@ import {
     readDropPreviewDuration,
     resetDropPreviewDurationCache,
 } from "../../../../features/timeline/dropPreviewDuration";
+import {
+    SNAP_HIGHLIGHT_GROUP,
+    getSnapHighlightSnapshot,
+    publishSnapHighlights,
+} from "../../../../utils/snapHighlight";
 
 const native = vi.hoisted(() => ({
     listener: null as null | ((event: { payload: unknown }) => Promise<void>),
@@ -431,5 +436,49 @@ describe("repeated drag of the same media file", () => {
         expect(preview?.durationSec).toBe(12.5);
         expect(args.dropPreviewRef.current?.style.width).toBe("1250px");
         expect(native.getAudioFileInfo).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe("DOM file drop clears snap highlights", () => {
+    function seedHighlight() {
+        publishSnapHighlights(SNAP_HIGHLIGHT_GROUP, [
+            {
+                id: "seed",
+                kind: "grid",
+                markers: [
+                    { role: "target", position: 1, axis: "time", trackId: null, clipId: null },
+                ],
+                surface: "timeline",
+            },
+        ]);
+        expect(getSnapHighlightSnapshot().entries.length).toBeGreaterThan(0);
+    }
+
+    it("clears after a drop (cleanup runs after dropTargetAt)", async () => {
+        seedHighlight();
+        await act(async () => {
+            domHandlers.handleTimelineDrop({
+                preventDefault: vi.fn(),
+                clientX: 400,
+                clientY: 120,
+                currentTarget: container,
+                dataTransfer: { files: [], types: ["Files"], getData: () => "" },
+            } as unknown as React.DragEvent<HTMLDivElement>);
+        });
+        expect(getSnapHighlightSnapshot().entries).toEqual([]);
+    });
+
+    it("clears when dragover has no target", async () => {
+        seedHighlight();
+        await act(async () => {
+            domHandlers.handleTimelineDragOver({
+                preventDefault: vi.fn(),
+                clientX: 10,
+                clientY: 10,
+                currentTarget: container,
+                dataTransfer: { files: [], types: ["Files"], getData: () => "" },
+            } as unknown as React.DragEvent<HTMLDivElement>);
+        });
+        expect(getSnapHighlightSnapshot().entries).toEqual([]);
     });
 });

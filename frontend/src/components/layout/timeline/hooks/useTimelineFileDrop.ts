@@ -1,5 +1,6 @@
 // 时间轴 DOM 拖入预览与落点导入。拆自 TimelinePanel。
 import { isPluginMode, canImportHostAudio } from "../../../../services/hostCapabilities";
+import { SNAP_HIGHLIGHT_GROUP, clearSnapHighlights } from "../../../../utils/snapHighlight";
 import { isTauriRuntime } from "../../../../services/hostDetect";
 import {
     importAudioAtPosition,
@@ -139,8 +140,10 @@ export function useTimelineFileDrop({
         const info = extractLocalFilePath(dt);
         const target = dropTargetAt(e);
         // 不是我的落点（面板外 / 参数编辑器）⇒ 不认领这次拖放，预览清掉。
+        // 吸附高亮也一起清：`dropTargetAt` 刚刚可能又点亮了它。
         if (!target) {
             if (dropPreview !== null) setDropPreview(null);
+            clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
             return;
         }
         e.preventDefault();
@@ -159,10 +162,12 @@ export function useTimelineFileDrop({
         // 未知类型（`dragAction === null`）会一路穿透到音频导入分支并建出 Clip。
         if (path && !isAcceptedDropPath(path)) {
             if (dropPreview !== null) setDropPreview(null);
+            clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
             return;
         }
         if (path && dragAction !== "importAudio" && dragAction !== "importMidi") {
             if (dropPreview !== null) setDropPreview(null);
+            clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
             return;
         }
         // 插件模式也保留 MIDI 落点预览：松手会打开导入对话框，而对话框里的
@@ -241,6 +246,9 @@ export function useTimelineFileDrop({
          * 而两条通道各自判断"是不是我的"，又会让同一个文件被导入两次。
          */
         const target = dropTargetAt(e);
+        // 【时序】`dropTargetAt` 的吸附会**再次**发布高亮（`snapDropStartSec` 带
+        // `highlight`），所以清理必须放在它之后 —— 放在函数开头会被这一帧重新点亮。
+        clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
         const beat = target?.startSec ?? playheadSec();
         const trackId = target?.trackId ?? null;
         setDropPreview(null);
