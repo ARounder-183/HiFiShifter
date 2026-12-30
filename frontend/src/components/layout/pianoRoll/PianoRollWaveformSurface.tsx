@@ -243,6 +243,8 @@ export function makeLoudnessAmplitudeMap(
     live: {
         volume: () => LoudnessLiveCurve | null;
         dyn: () => LoudnessLiveCurve | null;
+        /** 当前 live 覆盖的修订号（缓冲版本）；变了则即使快照没换也必须重建 LUT。 */
+        revision?: () => number;
     },
     revision: () => number,
     /**
@@ -514,7 +516,9 @@ export function makeLoudnessAmplitudeMap(
      * @param frameF 帧位置（可为小数）。
      */
     const factorAtDirect = (frameF: number): number | null => {
-        const s = resolveFrame(readWarp?.() ?? null, frameF, live.volume(), live.dyn());
+        const liveVolume = live.volume();
+        const liveDyn = live.dyn();
+        const s = resolveFrame(readWarp?.() ?? null, frameF, liveVolume, liveDyn);
         let dynGain = 1;
         if (hasBaseline && s.target !== null && s.base !== null) {
             dynGain = dynLevelTargetingGain(s.target, s.base) * s.fade;
@@ -586,6 +590,7 @@ export function makeLoudnessAmplitudeMap(
      */
     let lutKeySnapshot: LoudnessAutomationSource | null = null;
     let lutKeyRevision = -1;
+    let lutKeyLiveRevision = -1;
     let lutKeyWarp: LoudnessGeometryWarp | null = null;
     let lutCoverStart = 0;
     let lutCoverEnd = -1;
@@ -793,6 +798,7 @@ export function makeLoudnessAmplitudeMap(
         const fLo = Math.max(0, Math.floor(lo * secToFrame) - 2);
         const fHi = Math.ceil(hi * secToFrame) + 2;
         const rev = revision();
+        const liveRev = live.revision?.() ?? rev;
         // 几何映射在这里解析**一次**：它既决定建表用什么映射取样，也是复用键的
         // 一部分（拖拽期间它逐帧换对象，见 `lutKeyWarp` 的说明）。
         const w = readWarp?.() ?? null;
@@ -800,6 +806,7 @@ export function makeLoudnessAmplitudeMap(
             lutReady &&
             lutKeySnapshot === source &&
             lutKeyRevision === rev &&
+            lutKeyLiveRevision === liveRev &&
             lutKeyWarp === w &&
             lutCoverStart <= fLo &&
             lutCoverEnd >= fHi
@@ -808,6 +815,7 @@ export function makeLoudnessAmplitudeMap(
         }
         lutKeySnapshot = source;
         lutKeyRevision = rev;
+        lutKeyLiveRevision = liveRev;
         lutKeyWarp = w;
         buildLut(fLo, fHi, w);
     };

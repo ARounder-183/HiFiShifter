@@ -52,6 +52,14 @@ describe("createLiveOverrideReader", () => {
         expect(reader.read("dyn", live, window)).toBeNull();
     });
 
+    it("recognizes current v3 scopes (v3 only appends paramsEpoch to the old v2 key)", () => {
+        const reader = createLiveOverrideReader();
+        const { live, window } = makeLive([0.75], { scope: "v3|track-1|volume" });
+
+        expect(reader.affectsWaveform(live)).toBe(true);
+        expect(Array.from(reader.read("volume", live, window)?.values ?? [])).toEqual([0.75]);
+    });
+
     it("treats the dyn legacy alias as dyn", () => {
         const reader = createLiveOverrideReader();
         const { live, window } = makeLive([1, 2], { scope: "v2|track-1|dyn_edit" });

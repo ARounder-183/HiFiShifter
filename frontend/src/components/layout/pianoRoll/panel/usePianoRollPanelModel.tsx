@@ -151,8 +151,7 @@ import { projectLiveEdit } from "../strokeBuffer";
 import { pianoRollViewportBus } from "../pianoRollViewportBus";
 import { pianoRollGestureViewportBus } from "../pianoRollGestureViewportBus";
 import { createLoudnessGeometryWarp, type LoudnessGeometryWarp } from "../loudnessGeometryWarp";
-import { isWarpSettled, shouldRebaseWarpBasis } from "../loudnessWarpSettle";
-import { createRenderLoop, type RenderLoop } from "../../renderKernel/renderLoop.js";
+import { isWarpSettled, isWarpWindowOpen, shouldRebaseWarpBasis } from "../loudnessWarpSettle";
 import {
     createTimelineAxis,
     playheadLineLeftPx,
@@ -281,6 +280,14 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
     const hostRef = useRef<PianoRollKernelHost | null>(null);
     const drawRef = useRef<() => void>(() => {});
     /**
+     * 宿主帧消费「波形重绘标脏」的入口（见 `requestWaveformRepaintNow`）。
+     *
+     * 【为什么声明在这里】`invalidate` 的兜底 rAF 也要消费（无宿主时它与标脏
+     * 请求共用一个 `rafRef` 槽，谁先排到都一样）；且 `usePianoRollScrollKernel`
+     * 的调用点在 `requestWaveformRepaintNow` 之前，只能经稳定 ref 转交。
+     */
+    const consumeWaveformRepaintRef = useRef<() => boolean>(() => false);
+    /**
      * 请求重绘（所有会改变画面的数据/状态变更都经此入口）。
      *
      * 【为什么要转交宿主】曲线层在 GL 上，画面由**两个**渲染循环驱动：
@@ -291,6 +298,8 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
      *
      * 特殊说明：`drawRef.current()` 自身不调用 `invalidate()`，所以这条链不会自激。
      * 宿主尚未创建（挂载前 / 卸载后）时退回面板自己的 rAF，避免丢失首次绘制。
+     * 波形重绘（`requestWaveformRepaint`）标脏后也经本入口并入宿主同一帧，
+     * 旧版独立 rAF 循环会让波形净晚曲线层一轮。
      */
     const invalidate = useCallback(() => {
         const host = hostRef.current;
@@ -301,7 +310,10 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         if (rafRef.current != null) return;
         rafRef.current = requestAnimationFrame(() => {
             rafRef.current = null;
+            // 无宿主时该 rAF 可能同时承担「波形标脏」的消费（两条路径共用一个槽）。
+            consumeWaveformRepaintRef.current();
             drawRef.current();
+            pianoRollViewportBus.invalidate();
         });
     }, []);
 
@@ -1390,6 +1402,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         rulerContentRef,
         gridLayerRef,
         drawRef,
+        consumeWaveformRepaintRef,
         kernelDataRef,
         editParamRef,
         pitchViewRef,
@@ -1736,6 +1749,8 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
      * 卡顿」。读取器把稳态压缩成一次身份比较，零分配。
      */
     const liveOverrideReaderRef = useRef<LiveOverrideReader | null>(null);
+    /** live 覆盖缓冲版本镜像（渲染期同步，供幅度映射 LUT 复用键惰性读取）。 */
+    const liveOverrideBufferVersionRef = useRef(0);
     if (liveOverrideReaderRef.current === null) {
         liveOverrideReaderRef.current = createLiveOverrideReader();
     }
@@ -1751,7 +1766,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         return (
             liveOverrideReaderRef.current?.read(
                 param,
-                liveEditOverrideRef.current,
+                liveEditOverrideRefFromAssembly.current,
                 paramViewRef.current,
             ) ?? null
         );
@@ -1834,70 +1849,79 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
     const readLoudnessWarp = useCallback(() => loudnessWarpRef.current, []);
 
     /**
-     * 波形重绘的**帧内合并**调度（与曲线层同用 `renderKernel/renderLoop` 语义）。
+     * 波形重绘的**帧内合并**调度（与曲线层同帧）。
      *
-     * 【为什么需要】一次全量重建要重算两千余列 × 16 切片的包络并上传数百 KB
-     * 顶点（实测典型窗口 ~2.7ms）。而绘制中的 live 覆盖在**同一帧内可能被更新
-     * 多次**：手绘工具会把一个 `pointermove` 的 coalesced 采样全部展开处理
-     * （`usePianoRollInteractions` 的 `flushPendingMoves`），高刷鼠标 / 笔一帧
-     * 可积 2~8 个采样。此前每个采样都**同步**强制提交一次全量重建 —— 单帧
-     * 8~30ms 的几何工作，正是用户报告的"编辑音量/动态时卡顿"。
+     * 【为什么必须合并】一次全量重建要重算可见窗口的列包络并上传顶点缓冲；
+     * pointermove 在高刷鼠标 / 笔下可达 125–1000Hz，而手势路径本身已把同一帧
+     * 内的采样合成一次 live 预览提交。若每次请求都同步重建，单帧会做多次
+     * 重复几何工作（用户报告的「编辑音量/动态时卡顿」）。
      *
-     * 改为标脏 + rAF 合并后一帧至多重建一次，且与曲线层（面板自己的
-     * `invalidate()` → 宿主 renderLoop）落在**同一帧**，两层不再错帧。
-     *
-     * 【为什么不用同帧 `flush()`】滚动路径要求同帧提交，是因为要与原生滚动的
-     * DOM 内容层对齐（见 PianoRollWaveformSurface / viewportBus 的契约）。绘制
-     * 参数曲线的路径没有随滚动移动的 DOM 层，与曲线层同帧即可。
+     * 【为什么不能再挂一条独立 rAF 循环】此前 `waveformRepaintLoopRef` 自己
+     * 排一条 rAF，与曲线层（宿主 `invalidate()` → `onFrame`）分属两条队列：
+     * 波形净晚曲线层一轮，手势期间表现为「波形不跟手、松手才更新」。现在
+     * 统一由宿主帧回调 `onFrame` 消费标脏：同一帧内多次请求只重建一次，且
+     * 与曲线层、标尺、网格落在同一帧。
      */
-    const waveformRepaintLoopRef = useRef<RenderLoop | null>(null);
-    if (waveformRepaintLoopRef.current === null) {
-        waveformRepaintLoopRef.current = createRenderLoop({
-            draw: () => pianoRollViewportBus.invalidate(),
-        });
-    }
-    useEffect(() => {
-        const loop = waveformRepaintLoopRef.current;
-        loop?.start();
-        return () => loop?.stop();
+    const waveformRepaintDirtyRef = useRef(false);
+    /**
+     * 消费一次「波形重绘标脏」：推进幅度映射修订号 / 缓冲版本镜像，返回是否消费了。
+     *
+     * 【只能由帧内统一绘制路径调用】宿主帧的 `onFrame` → `applyScrollLayers`
+     * （见 `usePianoRollScrollKernel`），或宿主未挂载时的兜底 rAF。**不能**在
+     * `requestWaveformRepaint` 里直接调用：那会在 pointermove 的同一任务里同步
+     * 重建，高刷输入下单帧多次全量几何重建。
+     *
+     * 【为什么不在这里 invalidate】由调用方决定：`applyScrollLayers` 还要继续
+     * `pianoRollViewportBus.emit`（投影变了时 emit 自己会重绘）；只有 emit 被
+     * 去重（投影没变）时才补一次强制提交，避免同一帧画两次。
+     */
+    const requestWaveformRepaintNow = useCallback((): boolean => {
+        if (!waveformRepaintDirtyRef.current) return false;
+        waveformRepaintDirtyRef.current = false;
+        // 同步镜像 live 覆盖缓冲版本供幅度映射 LUT 复用键惰性读取；笔画期间
+        // 完全不经过 React 渲染，不能等到下一次 render 才同步。
+        const version = liveEditOverrideRefFromAssembly.current?.buffer.version ?? 0;
+        liveOverrideBufferVersionRef.current = version;
+        // 修订号在**绘制时**推进（不是请求时）：同一帧内可能多次写 live 覆盖，
+        // 但只需一次重建。必须严格递增，不能派生自缓冲版本：新笔画换新缓冲后
+        // 版本归零，派生值会倒退，几何缓存便误判为可复用。
+        loudnessWaveformRevisionRef.current += 1;
+        return true;
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- live 覆盖经 ref 读取，本回调必须保持引用稳定
     }, []);
+    // 宿主帧 / 兜底 rAF 都经这个稳定 ref 消费标脏（调用点在声明之前）。
+    consumeWaveformRepaintRef.current = requestWaveformRepaintNow;
 
     /**
-     * 强制重绘参数面板波形（**仅当绘制中的 live 覆盖会改变波形时**）。
+     * 请求重绘参数面板波形（**仅当绘制中的 live 覆盖会影响波形时**）。
      *
-     * 必要性：绘制中的响度曲线只写在 `liveEditOverrideRef`（ref 变更不触发
-     * React 渲染），而波形面是 memo 组件 + 几何缓存，既收不到 ref 变更、
-     * 也不会因 props 未变而重绘。故显式强制重绘一次：总线以同一份投影 force
-     * commit，波形图层命中重绘并因修订号变化而重建几何（其余图层内容未变，
-     * 开销可忽略）。
+     * 波形画的是「可听结果」`源峰值 × clip增益×淡化 × volume(t) × dyn增益(t)`，
+     * 与音高 / 共振峰 / 齿度等参数无关；按当前 live 覆盖的参数 id 做闸门，
+     * 避免绘制音高时逐帧重建两千余列的包络。
      *
-     * 【为什么必须按参数过滤】波形画的是「可听结果」
-     * （`源峰值 × clip增益×淡化 × volume(t) × dyn增益(t)`，见
-     * `makeLoudnessAmplitudeMap`）—— 它**不依赖音高 / 共振峰 / 齿度**等参数。
-     * 而波形面的几何重建在总线驱动下是**每次全量**（`WaveformSurface.draw`：
-     * 总线驱动的 `canReuse` 恒为 false，见该函数的说明），一次重建要重算
-     * 两千余列 × 16 切片的包络。绘制音高时逐帧触发它纯属浪费 —— 一次重建
-     * 在参数面板的典型窗口下约 2.7ms（响度映射），叠加曲线自身重绘后会
-     * 明显抬高指针帧成本。因此这里用当前 live 覆盖的参数 id 做闸门：
-     * 只有编辑 volume / dyn 时才推进修订号并请求重绘。
-     *
-     * 【与曲线绘制的关系】曲线（选区、绘制中的参数线）由面板自己的
-     * `invalidate()` → 宿主帧提交驱动，**不经过本函数**；因此本闸门只影响波形
-     * 面，绘制音高时曲线仍然逐帧更新。
+     * 标脏后由宿主帧回调消费（见 `requestWaveformRepaintNow` 的说明）；宿主
+     * 尚未挂载时退回面板自己的 rAF，避免丢失首次绘制。
      */
     const requestWaveformRepaint = useCallback(() => {
-        // 闸门：只有编辑 volume / dyn 时波形才可能变（波形画的是可听结果，
-        // 与音高 / 共振峰等参数无关）。判定复用读取器的解析缓存，零分配。
-        if (!liveOverrideReaderRef.current?.affectsWaveform(liveEditOverrideRef.current)) {
+        if (
+            !liveOverrideReaderRef.current?.affectsWaveform(liveEditOverrideRefFromAssembly.current)
+        ) {
             return;
         }
-        // 修订号在**请求时**推进（不是绘制时）：同一帧内其它路径触发的绘制也要
-        // 看到"上次重建之后 live 覆盖变过"，否则几何缓存会误判为可复用。
-        loudnessWaveformRevisionRef.current += 1;
-        // 绘制请求帧内合并：同一帧内多次请求只重绘一次（见 waveformRepaintLoop）。
-        waveformRepaintLoopRef.current?.invalidate();
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- liveOverrideReaderRef / waveformRepaintLoopRef 是稳定引用（惰性创建）；live 覆盖经 ref 读取，故本回调必须保持引用稳定（它进入 usePianoRollInteractions 的依赖链）
-    }, []);
+        if (waveformRepaintDirtyRef.current) return;
+        waveformRepaintDirtyRef.current = true;
+        const host = hostRef.current;
+        if (host != null) {
+            host.invalidate();
+            return;
+        }
+        if (rafRef.current != null) return;
+        rafRef.current = requestAnimationFrame(() => {
+            rafRef.current = null;
+            if (requestWaveformRepaintNow()) pianoRollViewportBus.invalidate();
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- 全部经稳定 ref 读取，本回调必须保持引用稳定（进入 usePianoRollInteractions 的依赖链）
+    }, [requestWaveformRepaintNow]);
 
     /**
      * 参数面板波形的幅度映射（**所有参数统一**）。
@@ -1912,17 +1936,24 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
      * 只在快照对象真正变化时换引用。绘制中的 live 覆盖不改变本对象
      * （延迟取值 + 修订号），由 `requestWaveformRepaint` 驱动重建。
      *
-     * 【恒等快化】volume 恒 1 且动态无基线（未使用响度自动化的工程）时
-     * `identity = true` → 不挂映射，与时间线及既有行为逐像素一致。
+     * 【恒等快化】仅当 volume 恒 1 且动态无基线时 `identity = true`。此时稳态
+     * 波形与线性直投逐像素一致，但**仍挂映射**：音量 / 动态曲线可随时落笔，
+     * 笔画期间快照被推迟落地，若等到快照变成非恒等才挂映射，第一笔就会停在
+     * 旧波形、松手后才更新（见 `useLoudnessCurves` 的同类说明）。
      */
     const pianoRollAmplitudeMap = useMemo(() => {
-        if (!loudnessSnapshot || loudnessSnapshot.identity) return undefined;
+        if (!loudnessSnapshot) return undefined;
         if (loudnessSnapshot.volume.length === 0) return undefined;
         return makeLoudnessAmplitudeMap(
             loudnessSnapshot,
             {
                 volume: () => readLiveOverrideFor("volume"),
                 dyn: () => readLiveOverrideFor("dyn"),
+                // 响度快照在笔画期间是被推迟落地的（useLoudnessCurves 的 liveEditActiveRef
+                // 保护），而 live 覆盖写在 ref 上 —— 若 LUT 只看快照与面板修订号，笔画
+                // 期间的每一帧都会命中旧表，波形不动、松手才更新。这里用覆盖缓冲版本
+                // 进 LUT 复用键，让波形与曲线层逐帧同步。
+                revision: () => liveOverrideBufferVersionRef.current,
             },
             () => loudnessWaveformRevisionRef.current,
             // 拖拽期间的几何映射：把基线/曲线搬到 clip 的当前位置，消除
@@ -2152,13 +2183,29 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
 
     /** Drag-time loudness warp from the frozen geometry to the current one. */
     const loudnessSnapshotKey = loudnessSnapshot?.baselineKey ?? null;
-    const gestureInFlight = clipGeometryPreview !== null || hadClipGeometryPreviewRef.current;
+    /**
+     * 「拖拽映射窗口」是否仍开着。
+     *
+     * 【为什么不能只看 `clipGeometryPreview`】手势结束的 dispatch 一执行 preview 就变
+     * null，而体现新几何的权威快照是异步取数、通常更晚才落地。这中间仍是「映射还
+     * 挂着」的窗口：基准必须继续冻结，等快照的键（或身份）变了才能由 `warpSettled`
+     * 同批撤下。只看 preview 会在窗口里把基准重定到新快照上 ⇒ `warpSettled` 永远
+     * 为假 ⇒ 映射一直套在新基线上 —— 松手瞬间波形严重跳变（且要等别的操作刷新）。
+     * 本地保存的 `clipGeometryPreviewOrigin` 正是「映射还活着」的渲染期事实。
+     */
+    const warpWindowOpen = isWarpWindowOpen({
+        previewActive: clipGeometryPreview !== null,
+        previewWasActive: hadClipGeometryPreviewRef.current,
+        originHeld: clipGeometryPreviewOrigin !== null,
+    });
     if (
         shouldRebaseWarpBasis({
             basisKey: warpBasisKeyRef.current,
             snapshotKey: loudnessSnapshotKey,
+            basisSnapshot: warpBasisSnapshotRef.current,
+            snapshot: loudnessSnapshot,
             settling: false,
-            gestureInFlight,
+            gestureInFlight: warpWindowOpen,
         })
     ) {
         warpBasisKeyRef.current = loudnessSnapshotKey;
@@ -2169,7 +2216,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
      * 必须同批撤下映射，否则会多出一帧「新基线 × 旧映射」= `gainScale²` 的错误
      * 波形（松手瞬间先闪到错误大小，再闪回正确大小）。
      *
-     * 手势在飞期间键若变了，`shouldRebaseWarpBasis` 会冻结基准（不重定），因此
+     * 拖拽映射窗口内键若变了，`shouldRebaseWarpBasis` 会冻结基准（不重定），因此
      * 这里的判据不会因拖拽期试听重算而提前撤下。
      */
     const warpSettled = isWarpSettled({
@@ -2209,22 +2256,21 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
     }, [warpSettled]);
 
     /**
-     * 映射变化 ⇒ **渲染期**推进修订号。
+     * 渲染期同步镜像 + 修订号推进。
      *
-     * 【为什么必须在渲染期】映射引用在渲染期写入 `loudnessWarpRef`（读取方在绘制期
-     * 惰性读取），而修订号此前在被动 effect 里推进 —— 两者不同步：`WaveformSurface`
-     * 的 layout effect 会在同一次提交里同步全量重建，它读到的将是「新映射 / 旧修订号」，
-     * 几何缓存据此误判"可复用"从而画出上一帧的顶点。这里把修订号与引用一起在渲染期
-     * 更新，任何一次绘制看到的 `(amplitudeMap, revision)` 都与当前映射一致。
-     * 重绘**请求**仍交给下面的 effect（那只影响"什么时候画"，不影响"画得对不对"）。
+     * 【为什么在渲染期】`loudnessWarpRef` 在渲染期写入，而 `WaveformSurface` 的
+     * layout effect 会在同一次 commit 里同步重建 —— 修订号若留在被动 effect 里
+     * 推进，那次绘制会读到「新映射 / 旧修订号」，几何缓存误判可复用、画出上一帧
+     * 顶点。
      */
+    // 渲染期同步镜像（本文件既有的取值新鲜度模式：读取方在绘制期惰性读取）。
+    loudnessWarpRef.current = loudnessGeometryWarp;
+    // 几何映射对象换了（拖拽期间逐帧换新，收尾时换回 null）⇒ 修订号 +1。
     const warpRevisionRef = useRef<LoudnessGeometryWarp | null>(null);
     if (warpRevisionRef.current !== loudnessGeometryWarp) {
         warpRevisionRef.current = loudnessGeometryWarp;
         loudnessWaveformRevisionRef.current += 1;
     }
-    // 渲染期同步镜像（本文件既有的取值新鲜度模式：读取方在绘制期惰性读取）。
-    loudnessWarpRef.current = loudnessGeometryWarp;
 
     /**
      * 映射变化 ⇒ 请求一次重绘。
@@ -2238,8 +2284,12 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
     useEffect(() => {
         if (lastLoudnessWarpRef.current === loudnessGeometryWarp) return;
         lastLoudnessWarpRef.current = loudnessGeometryWarp;
-        waveformRepaintLoopRef.current?.invalidate();
-    }, [loudnessGeometryWarp]);
+        // 映射变化本身也标脏并请求一帧：rows 不变的收尾帧（手势结束 / 权威快照
+        // 追上）只有映射变了。只标脏不请求帧会让标脏永远没人消费，还会把后续
+        // `requestWaveformRepaint` 的 `dirty` 早退闸门卡死（波形从此不再更新）。
+        waveformRepaintDirtyRef.current = true;
+        invalidate();
+    }, [invalidate, loudnessGeometryWarp]);
 
     // 帧装配（轴投影 → 峰值 → live 覆盖 → 曲线/选区图层 → `drawRef.current`）整块在
     // `usePianoRollFrameAssembly` 里（见该文件头）。调用点必须留在原位：`useClipsPeaksForPianoRoll`
@@ -2249,7 +2299,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         prTickAxis,
         clipPeaks,
         paramViewRef,
-        liveEditOverrideRef,
+        liveEditOverrideRef: liveEditOverrideRefFromAssembly,
         ensureLiveEditBase,
         applyDenseToLiveEdit,
         resetLiveEditPreview,
@@ -2319,6 +2369,12 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         valueToY,
         invalidate,
     });
+
+    // 渲染期同步 live 覆盖缓冲版本（与曲线层读同一份 ref）：保证任何帧上的
+    // `(amplitudeMap, liveRevision, geometryRevision)` 都一致；笔画期间由
+    // `requestWaveformRepaintNow` 在绘制期即时同步，不等 React 渲染。
+    liveOverrideBufferVersionRef.current =
+        liveEditOverrideRefFromAssembly.current?.buffer.version ?? 0;
 
     const handleEditActionRef = useRef<(op: string) => void>(() => {});
     const paramBlockSpecForDragSnapshotRef = useRef<
@@ -2440,7 +2496,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         ) {
             kernelDataRef.current.paramBlocks =
                 paramBlockSpecForDragSnapshotRef.current?.(snapshot) ?? null;
-            const live = liveEditOverrideRef.current;
+            const live = liveEditOverrideRefFromAssembly.current;
             const interactionCurve = paramBlockInteractionCurveRef.current;
             kernelDataRef.current.paramBlockSamples = {
                 /*
@@ -2472,7 +2528,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         editParam,
         invalidate,
         kernelDataRef,
-        liveEditOverrideRef,
+        liveEditOverrideRefFromAssembly,
         paramBlockInteractionCurveRef,
         paramViewRef,
     ]);
@@ -2647,7 +2703,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         requestWaveformRepaint,
         commitStroke,
         setParamView,
-        liveEditOverrideRef,
+        liveEditOverrideRef: liveEditOverrideRefFromAssembly,
         liveEditActiveRef,
         prVerticalZoomKb,
         horizontalZoomKb,
@@ -4546,7 +4602,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
              */
             const frameView = resolveParamBlockFrameView({
                 interaction: paramBlockInteractionCurveRef.current,
-                live: liveEditOverrideRef.current,
+                live: liveEditOverrideRefFromAssembly.current,
                 paramView: paramViewRef.current,
                 param: editParam,
             });
@@ -4563,7 +4619,13 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
                       };
             invalidate();
         },
-        [editParam, invalidate, liveEditOverrideRef, paramBlockInteractionCurveRef, paramViewRef],
+        [
+            editParam,
+            invalidate,
+            liveEditOverrideRefFromAssembly,
+            paramBlockInteractionCurveRef,
+            paramViewRef,
+        ],
     );
     useLayoutEffect(() => {
         /*
@@ -4582,7 +4644,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         drawParamBlocks,
         paramBlockSpec,
         paramView,
-        liveEditOverrideRef,
+        liveEditOverrideRefFromAssembly,
         paramBlockDragSnapshotRef,
     ]);
     useLayoutEffect(() => {
@@ -4965,7 +5027,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         hostRef,
         kernelDataRef,
         lastMirroredScrollTopRef,
-        liveEditOverrideRef,
+        liveEditOverrideRef: liveEditOverrideRefFromAssembly,
         loudnessAnalysisPending,
         paramMorphOverlays,
         paramViewsRef,

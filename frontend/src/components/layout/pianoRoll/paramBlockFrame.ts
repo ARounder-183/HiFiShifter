@@ -7,7 +7,7 @@ import {
 } from "./paramBlocks";
 import type { ParamViewSegment } from "./types";
 import { reportParamBlockDiagnostic } from "./paramBlockDiagnostics";
-import { paramWindowScope } from "./paramWindowKey";
+import { paramScopeParamId, paramWindowScope } from "./paramWindowKey";
 import { extendCurveViewToViewport, projectLiveEdit } from "./strokeBuffer";
 import type { CurveViewport, LiveEditOverride } from "./strokeBuffer";
 
@@ -200,9 +200,7 @@ export function resolveParamBlockFrameView(args: {
     if (
         interaction !== null &&
         sameScope &&
-        (!args.param ||
-            !interaction.key.startsWith("v2|") ||
-            interaction.key.split("|")[2] === args.param)
+        (!args.param || paramScopeParamId(paramWindowScope(interaction.key)) === args.param)
     )
         return interaction;
     // live 覆盖是绝对帧缓冲：只要作用域对得上，就按**当前窗口**投影出来。

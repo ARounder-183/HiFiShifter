@@ -284,6 +284,55 @@ describe("makeLoudnessAmplitudeMap · factor view", () => {
         return fn;
     }
 
+    it("★ rebuilds the LUT when live override buffer changes while panel revision stays put", () => {
+        // 笔画期间响度快照不落地（useLoudnessCurves 推迟），面板修订号也不变；
+        // 只有 live 覆盖的缓冲版本在涨。幅度映射的 LUT 复用键必须包含该版本，
+        // 否则波形停在按下那一刻、松手才更新。
+        let liveValues = [1, 1, 1, 1];
+        let liveRevision = 0;
+        const map = makeLoudnessAmplitudeMap(
+            source({ volume: [1, 1, 1, 1] }),
+            {
+                volume: () => ({ startFrame: 0, stride: 1, values: liveValues }),
+                dyn: noLive,
+                revision: () => liveRevision,
+            },
+            () => 0,
+        );
+        const factor = factorOf(map);
+        const beginWindow = (
+            map as WaveformAmplitudeMap & { beginWindow: (a: number, b: number) => void }
+        ).beginWindow;
+        beginWindow(0, 0.03);
+        expect(factor(0)).toBeCloseTo(1, 10);
+
+        liveValues = [0.25, 0.25, 0.25, 0.25];
+        liveRevision += 1;
+        beginWindow(0, 0.03);
+        expect(factor(0)).toBeCloseTo(0.25, 10);
+        expect(map(1, 1, 0)).toBeCloseTo(0.25, 10);
+    });
+
+    it("★ identity snapshot still applies live volume override on the first stroke", () => {
+        // 未使用响度自动化的工程快照 identity=true；面板仍挂映射，因此第一笔
+        // volume 就能实时改变波形，不必等松手后快照变成非恒等。
+        const map = makeLoudnessAmplitudeMap(
+            source({ volume: [1, 1, 1, 1] }),
+            {
+                volume: () => ({ startFrame: 0, stride: 1, values: [0.4, 0.4, 0.4, 0.4] }),
+                dyn: noLive,
+                revision: () => 3,
+            },
+            () => 1,
+        );
+        const factor = factorOf(map);
+        (map as WaveformAmplitudeMap & { beginWindow: (a: number, b: number) => void }).beginWindow(
+            0,
+            0.03,
+        );
+        expect(factor(0)).toBeCloseTo(0.4, 10);
+        expect(map(0.8, 1, 0)).toBeCloseTo(0.32, 10);
+    });
     it("★ is equivalent to the per-value map at every sampled time", () => {
         // 音量 + 动态同时生效，并带一段 live 覆盖：两条路径必须逐点相等。
         const live = { startFrame: 0, stride: 1, values: [0.5, 0.5, 0.25, 0.25] };

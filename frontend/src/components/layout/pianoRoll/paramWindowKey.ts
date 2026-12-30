@@ -1,5 +1,5 @@
 /**
- * 参数取数窗口的键（`v2|{trackId}|{paramId}|{startFrame}|{frameCount}|{stride}`）解析。
+ * 参数取数窗口的键（`v3|{trackId}|{paramId}|{startFrame}|{frameCount}|{stride}|{paramsEpoch}`；v2 兼容）解析。
  *
  * ## 为什么只剩"解析"
  *
@@ -19,7 +19,7 @@
  */
 
 export interface ParamWindowKey {
-    /** `v2|{trackId}|{paramId}` —— 作用域；变了就是换参数 / 换轨。 */
+    /** `v3|{trackId}|{paramId}`（或旧 `v2|...`）—— 作用域；变了就是换参数 / 换轨。 */
     readonly scope: string;
     /** 窗口首帧。 */
     readonly startFrame: number;
@@ -37,26 +37,36 @@ export interface ParamWindowKey {
 export function parseParamWindowKey(key: string): ParamWindowKey {
     const parts = key.split("|");
     return {
-        // [v2, trackId, paramId, startFrame, frameCount, stride]
+        // [version, trackId, paramId, startFrame, frameCount, stride, paramsEpoch?]
         scope: `${parts[0] ?? ""}|${parts[1] ?? ""}|${parts[2] ?? ""}`,
         startFrame: Number(parts[3]) || 0,
         stride: Number(parts[5]) || 1,
     };
 }
 
+/** 版本化窗口键的前缀。兼容 v2 与当前 v3（v3 只是在尾部追加了 paramsEpoch）。 */
+const VERSIONED_KEY_PREFIX = /^v\d+\|/;
+
 /**
- * 取窗口键的作用域（`v2|trackId|paramId`）。
+ * 取窗口键的作用域（`{version}|trackId|paramId`）。
  *
- * 【为什么非 `v2|` 的键原样返回】历史键格式（以及测试里手写的键）没有前缀，
+ * 【为什么非版本化的键原样返回】历史键格式（以及测试里手写的键）没有前缀，
  * 拆出来的 "a||" 会让两条本来不同的键撞成同一个作用域 —— 那比"按原样比较"更糟。
+ *
+ * 【为什么按 `v\d+` 而不是只认当前版本】键的版本由 paramRefreshPolicy 统一生成；
+ * 解析器若把版本写死，格式升级（v2→v3 已发生一次）就会让所有作用域退化成整条键，
+ * live 覆盖按参数归属的判定随之失效（波形不跟手）。
  */
 export function paramWindowScope(key: string): string {
-    if (!key.startsWith("v2|")) return key;
+    if (!VERSIONED_KEY_PREFIX.test(key)) return key;
     return parseParamWindowKey(key).scope;
 }
 
-/** 从作用域里取参数 id（`v2|trackId|paramId` 的最后一段）。 */
+/** 从作用域里取参数 id（`{version}|trackId|paramId` 的第三段）。 */
 export function paramScopeParamId(scope: string): string {
+    if (VERSIONED_KEY_PREFIX.test(scope)) {
+        return scope.split("|")[2] ?? scope;
+    }
     const separator = scope.lastIndexOf("|");
     return separator < 0 ? scope : scope.slice(separator + 1);
 }

@@ -42,16 +42,42 @@
 export function shouldRebaseWarpBasis(args: {
     basisKey: string | null;
     snapshotKey: string | null;
+    /** 键不可用（后端未提供）时退化为对象身份比较用。 */
+    basisSnapshot?: unknown;
+    snapshot?: unknown;
     settling: boolean;
     gestureInFlight: boolean;
 }): boolean {
     if (args.settling) return false;
     if (!args.gestureInFlight) return true;
-    if (args.basisKey !== null && args.snapshotKey !== null && args.snapshotKey !== args.basisKey) {
+    if (args.basisKey !== null && args.snapshotKey !== null) {
         // 手势在飞期间键变了（增益试听重算 / 提交先落地）⇒ 冻结基准，绝不能重定。
-        return false;
+        return args.snapshotKey === args.basisKey;
     }
-    return true;
+    // 键不可用：身份变了就是「新几何已落地」的唯一证据。此时也必须冻结基准，
+    // 否则同一次渲染里先把基准重定成新快照，`isWarpSettled` 的身份比较立刻变假，
+    // 映射永远撤不下来（松手后波形一直套着旧映射）。
+    return args.snapshot === args.basisSnapshot;
+}
+
+/**
+ * 「拖拽映射窗口」是否仍开着（判据供 `shouldRebaseWarpBasis` 的 gestureInFlight 使用）。
+ *
+ * 【为什么不能只看 Redux 的 preview】手势结束的 dispatch 一执行 `clipGeometryPreview`
+ * 就变 null，而体现新几何的权威快照是异步取数、通常更晚才落地。这中间仍是
+ * "映射还挂着"的窗口：必须继续冻结基准，等快照的键（或身份）变了才能由
+ * `isWarpSettled` 同批撤下。若只看 preview，窗口里会把基准重定到新快照上
+ * ⇒ `warpSettled` 永远为假，映射一直套在新基线上 ⇒ 松手瞬间波形严重跳变。
+ *
+ * `originHeld` = 本地保存的手势起点快照（`clipGeometryPreviewOrigin`）仍在：它
+ * 正是"映射还活着"的渲染期事实，直到 `warpSettled` 才清掉。
+ */
+export function isWarpWindowOpen(args: {
+    previewActive: boolean;
+    previewWasActive: boolean;
+    originHeld: boolean;
+}): boolean {
+    return args.previewActive || args.previewWasActive || args.originHeld;
 }
 
 /**

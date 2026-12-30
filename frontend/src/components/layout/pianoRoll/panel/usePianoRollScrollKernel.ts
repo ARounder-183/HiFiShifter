@@ -30,6 +30,7 @@ import {
     timelineViewportSync,
 } from "../../../../utils/timelineViewportSync";
 import {
+    axisEquals,
     createTimelineAxis,
     playheadLineLeftPx,
     rulerLayerTranslatePx,
@@ -90,6 +91,15 @@ type PianoRollScrollKernelInputs = {
     gridLayerRef: { current: HTMLDivElement | null };
     /** 面板自己的帧绘制入口（Canvas2D 细节层）。 */
     drawRef: { current: () => void };
+    /**
+     * 消费「波形内容型重绘」标脏（live 覆盖改了而投影没变）的回调；返回是否消费了。
+     *
+     * 【为什么由本 hook 消费】标脏后宿主帧经 `onFrame` → `applyScrollLayers` 落地
+     * 所有图层；消费放在这里才与 `emit` 的投影提交同帧。`emit` 的 `commit` 会按
+     * 投影去重 —— 投影相同时消费完必须补一次强制提交，否则波形图层收不到 paint，
+     * 表现为「拖拽中波形不动，松手后才更新」。
+     */
+    consumeWaveformRepaintRef: { current: () => boolean };
     /** 内核数据镜像（宿主每帧现读）。 */
     kernelDataRef: { current: MutablePianoRollKernelData };
     /** 当前编辑的参数（宿主的竖向回调按它换算视口）。 */
@@ -136,6 +146,7 @@ export function usePianoRollScrollKernel({
     rulerContentRef,
     gridLayerRef,
     drawRef,
+    consumeWaveformRepaintRef,
     kernelDataRef,
     editParamRef,
     pitchViewRef,
@@ -154,6 +165,10 @@ export function usePianoRollScrollKernel({
     // 需要长期持有本函数的路径使用，避免随渲染重建引发上游回调引用抖动。
     const applyScrollLayers = useCallback(
         function applyScrollLayers(next: number) {
+            // 先消费波形重绘标脏：live 覆盖的帧内变化没有投影变更，只能靠这次
+            // 宿主帧（onFrame → 本函数）里消费并重建。必须在 emit 之前消费，
+            // 这样 emit 的常规提交也能读到推进后的幅度映射修订号。
+            const waveformRepaintConsumed = consumeWaveformRepaintRef.current();
             // 设备像素比一帧只读一次：它会在标尺平移与交互视口两处用到，重复读取
             // 等于把同一个全局查询跑两遍（并且两处若读到不同值，标尺与画布会错半像素）。
             const dpr = readDevicePixelRatio();
@@ -179,7 +194,17 @@ export function usePianoRollScrollKernel({
                 refPxPerSec: pxPerSecRef.current,
                 refScrollLeftPx: scrollLeftRef.current,
             }).pxPerSec;
+            const axisBeforeEmit = pianoRollViewportBus.getAxis();
             pianoRollViewportBus.emit(next, emitPxPerSec, viewSizeRef.current.w);
+            // 投影没变（典型：笔画期间只改 live 覆盖）时 emit 被帧提交器去重，
+            // 波形图层收不到 paint —— 消费了标脏就补一次强制提交。投影变了则
+            // emit 已按新投影重绘（且已读到消费后的修订号），不再重复。
+            if (
+                waveformRepaintConsumed &&
+                axisEquals(axisBeforeEmit, pianoRollViewportBus.getAxis())
+            ) {
+                pianoRollViewportBus.invalidate();
+            }
             const param = editParamRef.current;
             const view = getCurrentViewportForScrollbar(param);
             pianoRollGestureViewportBus.publish({
@@ -214,6 +239,7 @@ export function usePianoRollScrollKernel({
             }
         },
         [
+            consumeWaveformRepaintRef,
             drawRef,
             editParamRef,
             getCurrentViewportForScrollbar,

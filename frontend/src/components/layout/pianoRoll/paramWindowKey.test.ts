@@ -11,6 +11,7 @@ import {
     paramWindowScope,
     shouldAcceptParamPayload,
 } from "./paramRefreshPolicy";
+import { paramScopeParamId, paramWindowScope as parseParamWindowScope } from "./paramWindowKey";
 
 const window = {
     trackId: "root",
@@ -71,4 +72,17 @@ test("同一版本的空回包仍然保留可见曲线（暂时还没算完）",
             previousHasValues: true,
         }),
     ).toBe(false);
+});
+
+test("v3 窗口键的作用域稳定，且能取回参数 id（live 覆盖按参数归属判定的前提）", () => {
+    const a = paramWindowKey({ ...window, paramsEpoch: 7 });
+    const b = paramWindowKey({ ...window, startFrame: 40, paramsEpoch: 8 });
+    expect(parseParamWindowScope(a)).toBe("v3|root|pitch");
+    expect(parseParamWindowScope(a)).toBe(parseParamWindowScope(b));
+    expect(paramScopeParamId(parseParamWindowScope(a))).toBe("pitch");
+});
+
+test("旧 v2 窗口键仍按同一套规则解析", () => {
+    expect(parseParamWindowScope("v2|root|volume|0|100|1")).toBe("v2|root|volume");
+    expect(paramScopeParamId("v2|root|volume")).toBe("volume");
 });
