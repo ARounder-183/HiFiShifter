@@ -450,6 +450,22 @@ impl EditorSession {
         self.rewrite_ids(&mut timeline, true);
         self.retain_display_waveforms(&mut timeline, false);
         document.present_host_inventory(&mut timeline, &self.namespace);
+        document.present_host_midi_locked(&mut timeline, &self.namespace);
+        {
+            // 本地层先于私有分组叠加，本地轨（及其宿主子轨）才能进入分组 apply。
+            let local = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .local_timeline
+                .clone();
+            let mut scratch = crate::editor::origins::TimelineOrigins::default();
+            crate::editor::local_timeline::present_local_layer(
+                &mut timeline,
+                &local,
+                &self.namespace,
+                &mut scratch,
+            );
+        }
         self.publish_host_tracks();
         document.present_private_groups(&mut timeline, &self.namespace);
         // 【必须成对】清单写的是宿主**镜像**坐标，这一步把倒放窗口翻回正向 ——
@@ -463,6 +479,22 @@ impl EditorSession {
                 .lock_or_recover_ranked(crate::sync::LockRank::Edits),
             &mut timeline,
         );
+        {
+            let mut origins = self.origins.lock_or_recover();
+            *origins = document.origins.lock_or_recover().clone();
+            let local = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .local_timeline
+                .clone();
+            crate::editor::local_timeline::present_local_layer(
+                &mut timeline,
+                &local,
+                &self.namespace,
+                &mut origins,
+            );
+            origins.prune(&timeline);
+        }
         // 音频迟到只能补齐资源，不能把用户已选中的新粘贴片段跳回首个clip。
         {
             let previous = self
@@ -508,6 +540,7 @@ impl EditorSession {
                 || loaded.scope != scope
             {
                 *self.history.lock_or_recover() = Default::default();
+                self.note_edit_origin(crate::editor::session::EditOrigin::Host);
             }
         }
         *self.loaded.lock_or_recover() = Loaded {
@@ -568,16 +601,20 @@ impl EditorSession {
                 return Ok(());
             }
         }
-        let (timeline, sources) = owner.capture().session_timeline();
+        let (mut timeline, sources) = owner.capture().session_timeline();
         // 【为什么恢复载荷要并进 `kept`】它必须与"本会话已编辑的曲线"走同一条规整
         // （`ensure_params_for_root`）。直接 insert 会绕过那一步，曲线长度对不上工程时
         // 界面会画到末尾之外。存档只在工程打开时到达，此时 `kept` 为空，因此让 `kept`
         // 覆盖存档是安全的：真同时存在时，用户当前的编辑更权威。
         let mut restored = self.pending_capture_edits.lock_or_recover().take();
-        // 【重建前先收一份 live 的本地 MIDI 片段 / 插件自管 tempo map】捕获存储每次
-        // 整份重建时间线；这两样没有别的几何来源（`CaptureEdits` 的注释），不先收就会在
-        // "录了新 take"或任何一次重载之后凭空消失。只在 live 确实带着它们时覆盖恢复载荷
-        // （`setState` 恢复的载荷在会话已初始化时仍可能是唯一一份）。
+        // 本地层在绑定命名空间之前先取一份稳定副本：它会叠到 CaptureStore 的稳定投影上，
+        // 再由 `rewrite_ids` 统一命名空间化。
+        let mut stable_local = restored
+            .as_ref()
+            .map(|edits| edits.local.clone())
+            .unwrap_or_default();
+        // 【重建前先收一份 live 的本地 MIDI / 轨道 / tempo map】捕获存储每次整份重建
+        // 时间线；本地层没有别的几何来源，不先收就会在"录了新 take"或重载之后消失。
         let live_edits = {
             let initialized = self.loaded.lock_or_recover().initialized;
             if initialized {
@@ -593,14 +630,25 @@ impl EditorSession {
             }
         };
         if let Some(live) = live_edits {
-            if !live.midi_clips.is_empty() || live.tempo_map.is_some() {
+            if !live.local.tracks.is_empty() {
+                stable_local.tracks = live.local.tracks;
+            }
+            if !live.local.midi_clips.is_empty() {
+                stable_local.midi_clips = live.local.midi_clips;
+            }
+            if live.tempo_map.is_some() {
                 let target = restored.get_or_insert_with(Default::default);
-                if !live.midi_clips.is_empty() {
-                    target.midi_clips = live.midi_clips;
-                }
-                if live.tempo_map.is_some() {
-                    target.tempo_map = live.tempo_map;
-                }
+                target.tempo_map = live.tempo_map;
+            }
+            // 编排是会话的 live 权威（含本轮本地编辑）；把它转成稳定键再叠到投影上。
+            let bound = self.capture_arrangement.lock_or_recover().clone();
+            if !bound.is_empty() {
+                let mut tmp = crate::editor::local_timeline::LocalTimeline {
+                    capture: bound,
+                    ..Default::default()
+                };
+                tmp.stabilize(&self.namespace);
+                stable_local.capture = tmp.capture;
             }
         }
         // 【为什么在这里绑定命名空间】载荷里的键是稳定的（不带 `hfs-ui-...-`），而
@@ -634,6 +682,31 @@ impl EditorSession {
                 planes: &pcm.planes,
             })
             .collect();
+        // 内容指纹必须在本地编排合并之前写进默认片段：CaptureClipKey 带内容代次，
+        // 素材换代后旧编辑才会自动失效。
+        let fingerprints = owner.capture().content_fingerprints();
+        for clip in &mut timeline.clips {
+            let Some(content_id) = clip.content_id.clone() else {
+                continue;
+            };
+            let Some(stamp) = fingerprints.get(&content_id).copied() else {
+                continue;
+            };
+            clip.source_file_fingerprint = Some(stamp);
+            for token in [format!("capture://{content_id}"), content_id.clone()] {
+                hifishifter_kernel::pitch_clip::note_content_generation(&token, stamp);
+            }
+            let identity = clip.content_identity.clone().unwrap_or_else(|| {
+                hifishifter_kernel::state::ClipContentIdentity::from_published_token(&content_id)
+            });
+            clip.set_content_identity(identity);
+        }
+        // 捕获默认投影 + 用户本地编排（字段级编辑 / 墓碑 / 额外片段 / 本地轨 / 本地 MIDI）。
+        crate::editor::local_timeline::apply_capture_local(
+            &mut timeline,
+            &mut stable_local,
+            &fingerprints,
+        );
         let dir = self.pcm_dir.join("sources");
         let (mut timeline, reverse_paths) = materialize_with_byte_limit(
             timeline,
@@ -644,49 +717,13 @@ impl EditorSession {
         )?;
         // 先命名空间化，再按键对曲线 —— 保留的那份键已经是命名空间化的。
         self.rewrite_ids(&mut timeline, true);
-        // 【非 ARA：宿主 MIDI 是时间线的一部分】普通插入没有 ARA region，音频投影
-        // 里不会有任何 MIDI item。工作区刷新失败只记日志：Capture 音频仍然可用，
-        // 不能因为“宿主没有 MIDI”把整条时间线判失败。
-        if let Err(error) = self.refresh_host_midi_workspace(&owner) {
-            log::debug!("[midi] host MIDI workspace unavailable: {error}");
-        } else {
-            self.host_midi.with_workspace(|workspace| {
-                crate::editor::workspace::present_host_midi(
-                    &mut timeline,
-                    workspace,
-                    &self.namespace,
-                );
-            });
+        {
+            let mut arrangement = stable_local.capture.clone();
+            arrangement.bind_to_namespace(&self.namespace);
+            *self.capture_arrangement.lock_or_recover() = arrangement;
         }
-        // 【插件自有的本地 MIDI 片段】不在捕获存储里（Capture 没有宿主 MIDI item），
-        // 只能从 CaptureEdits 叠回来；放在 roots 计算之前，让它的轨道同样拿到
-        // `ensure_params_for_root` 的规整。
-        if let Some(edits) = restored.as_ref() {
-            crate::editor::capture_edits::apply_capture_midi_clips(&mut timeline, edits);
-        }
-        // 【内容身份跟着 PCM 走】Capture 的分析缓存键优先读 content_id；这里再写
-        // 内容哈希指纹，保证“同 take 号、不同内容”必定 miss，“同内容、不同 take”
-        // 必定 hit。ARA 的指纹由 refresh_source_fingerprints 负责，这里只服务 Capture。
-        let fingerprints = owner.capture().content_fingerprints();
-        for clip in &mut timeline.clips {
-            let Some(content_id) = clip.content_id.clone() else {
-                continue;
-            };
-            let Some(stamp) = fingerprints.get(&content_id).copied() else {
-                continue;
-            };
-            clip.source_file_fingerprint = Some(stamp);
-            // 【代次进注册表，不进 clip】见 `pitch_clip::content_generation`：代次是
-            // **内容**的属性，写一次、所有视图读同一份。写进 clip 就必须由每个视图各抄
-            // 一遍，而视图之间本来就会分叉。
-            for token in [format!("capture://{content_id}"), content_id.clone()] {
-                hifishifter_kernel::pitch_clip::note_content_generation(&token, stamp);
-            }
-            let identity = clip.content_identity.clone().unwrap_or_else(|| {
-                hifishifter_kernel::state::ClipContentIdentity::from_published_token(&content_id)
-            });
-            clip.set_content_identity(identity);
-        }
+        // 本地 MIDI 已在 materialize 之前随本地层叠加。
+        // 指纹与内容代次已在本地层合并前写入（见上）。
         let roots = timeline
             .clips
             .iter()
@@ -813,6 +850,20 @@ impl EditorSession {
         }
         if timeline.selected_clip_id.is_none() {
             timeline.selected_clip_id = timeline.clips.first().map(|c| c.id.clone());
+        }
+        {
+            let mut origins = self.origins.lock_or_recover();
+            origins.seed(
+                &timeline,
+                crate::editor::origins::ClipOrigin::LocalAudio,
+                crate::editor::origins::TrackOrigin::Local,
+            );
+            for clip in &timeline.clips {
+                if clip.midi_take.is_some() || clip.midi_note_data.is_some() {
+                    origins.mark_clip(&clip.id, crate::editor::origins::ClipOrigin::LocalMidi);
+                }
+            }
+            origins.prune(&timeline);
         }
         self.publish_duration(timeline.project_sec);
         self.clip_count
@@ -1033,22 +1084,27 @@ impl EditorSession {
             }
         }
         let loaded = self.loaded.lock_or_recover();
+        // Capture 的片段增益/淡变属于插件自有时间线，必须原样进入渲染；只有 ARA 的
+        // 宿主 item 才由宿主施加这些层，提交参数前需要还原为干声。
+        let host_owned = self.document().is_some();
         for clip in &mut timeline.clips {
-            // 原GUI普通宿主fade仅装饰，参数提交还原到ARA内核域，避免二次淡化。
-            clip.fade_in_sec = 0.;
-            clip.fade_out_sec = 0.;
-            clip.auto_fade_in_sec = 0.;
-            clip.auto_fade_out_sec = 0.;
-            clip.fade_in_shape = 0.;
-            clip.fade_out_shape = 0.;
-            clip.fade_in_dir = 0.;
-            clip.fade_out_dir = 0.;
-            // 宿主 item / take / track 三层增益都由宿主施加。提交参数前把三层
-            // 全部还原为干声，避免同一旋钮在 ARA 合成里再乘一遍。
-            clip.gain = 1.;
-            clip.clip_gain = 1.;
-            for take in &mut clip.takes {
-                take.gain = 1.;
+            if host_owned {
+                // 原GUI普通宿主fade仅装饰，参数提交还原到ARA内核域，避免二次淡化。
+                clip.fade_in_sec = 0.;
+                clip.fade_out_sec = 0.;
+                clip.auto_fade_in_sec = 0.;
+                clip.auto_fade_out_sec = 0.;
+                clip.fade_in_shape = 0.;
+                clip.fade_out_shape = 0.;
+                clip.fade_in_dir = 0.;
+                clip.fade_out_dir = 0.;
+                // 宿主 item / take / track 三层增益都由宿主施加。提交参数前把三层
+                // 全部还原为干声，避免同一旋钮在 ARA 合成里再乘一遍。
+                clip.gain = 1.;
+                clip.clip_gain = 1.;
+                for take in &mut clip.takes {
+                    take.gain = 1.;
+                }
             }
             for path in std::iter::once(&mut clip.source_path)
                 .chain(clip.takes.iter_mut().map(|t| &mut t.source_path))

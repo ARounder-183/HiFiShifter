@@ -18,7 +18,7 @@
  * 精度？）。这里就是读那句话的地方：三条入口（右键按钮、「视图」菜单、出错图标）
  * 都指向同一个窗口。
  */
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Flex } from "@radix-ui/themes";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -27,6 +27,9 @@ import { AppButton, AppField, AppForm, AppSelect, AppStatusChip, AppSwitchRow } 
 import { AppDialog } from "../../ui/Dialog";
 import type { CaptureStatus } from "./captureApi";
 import { captureActions, startCapturePolling, useCaptureSnapshot } from "./captureStore";
+import { store } from "../../app/store";
+import { resetCaptureArrangementRemote } from "../session/thunks/timelineThunks";
+import { notifyPanel } from "../../utils/appNoticeBus";
 
 /** 单次捕获上限的可选档位（秒）。 */
 const LIMIT_CHOICES_SEC = [60, 120, 300, 600, 1800] as const;
@@ -44,7 +47,10 @@ export function CaptureSettingsDialog({
     backendError,
 }: CaptureSettingsDialogProps) {
     const { t, tVars } = useI18n();
+    const dispatch = store.dispatch;
     const { status, busy } = useCaptureSnapshot();
+    const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+    const [resetBusy, setResetBusy] = useState(false);
 
     // 对话框可能是**唯一**的挂载点（用户直接从菜单打开时，传输栏那条轮询也在跑；
     // 引用计数保证只有一条）。
@@ -70,6 +76,14 @@ export function CaptureSettingsDialog({
                     align: "start",
                     disabled: busy || (status?.takeCount ?? 0) === 0,
                     onClick: () => void captureActions.clear(),
+                },
+                {
+                    id: "reset-arrangement",
+                    label: t("capture_reset_action"),
+                    intent: "subtle",
+                    align: "start",
+                    disabled: busy || resetBusy,
+                    onClick: () => setConfirmResetOpen(true),
                 },
                 { id: "close", label: t("close"), onClick: () => onOpenChange(false) },
             ]}
@@ -193,6 +207,41 @@ export function CaptureSettingsDialog({
                     </AppField>
                 ) : null}
             </AppForm>
+            <AppDialog
+                open={confirmResetOpen}
+                onOpenChange={setConfirmResetOpen}
+                title={t("capture_reset_title")}
+                description={t("capture_reset_desc")}
+                size="sm"
+                actions={[
+                    {
+                        id: "cancel",
+                        label: t("cancel"),
+                        onClick: () => setConfirmResetOpen(false),
+                    },
+                    {
+                        id: "confirm-reset",
+                        label: t("capture_reset_confirm"),
+                        intent: "danger",
+                        disabled: resetBusy,
+                        onClick: () => {
+                            setResetBusy(true);
+                            void dispatch(resetCaptureArrangementRemote())
+                                .unwrap()
+                                .then((result: { ok?: boolean } | null) => {
+                                    if (result?.ok) {
+                                        setConfirmResetOpen(false);
+                                        notifyPanel(t("capture_reset_done"), {
+                                            tone: "success",
+                                        });
+                                    }
+                                })
+                                .catch(() => undefined)
+                                .finally(() => setResetBusy(false));
+                        },
+                    },
+                ]}
+            />
         </AppDialog>
     );
 }

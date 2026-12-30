@@ -189,6 +189,9 @@ export const timelineApi = {
 
     getTimelineState: () => invoke<TimelineResult>("get_timeline_state"),
 
+    /** Capture：只重置本地编排层（字段编辑/墓碑/额外片段），保留本地 MIDI 与轨道。 */
+    resetCaptureArrangement: () => invoke<TimelineResult>("reset_capture_arrangement"),
+
     // Gain audition (transient; never writes timeline/undo)
     setGainPreview: (payload: {
         gestureId: string;

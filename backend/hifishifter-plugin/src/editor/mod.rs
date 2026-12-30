@@ -17,6 +17,9 @@ mod notebook;
 // 只在非测试构建里存在：唯一调用点 `EditorSession::run` 的空闲分支本身是
 // `#[cfg(not(test))]`（测试进程不该扫描/删除真实的用户临时目录）。
 pub(crate) mod capture_edits;
+pub(crate) mod local_edit;
+pub(crate) mod local_timeline;
+pub(crate) mod origins;
 mod param_curves;
 // 内嵌编辑器：**格式无关**的 Policy + 三个平台原语。VST3 的 `IPlugView` 与 CLAP 的
 // `clap_plugin_gui` 都只经 `gui::create_view` 建视图（见 `gui::EditorView`）。

@@ -86,4 +86,6 @@ export interface MidiDirectImportOptions {
     readonly startSec: number;
     /** 给了 = 这次导入顺带把这三类事件写进速度映射。 */
     readonly tempoMap?: MidiTempoMapSelection;
+    /** 插件里显式选择"导入为本地 MIDI 片段"（默认仍按 midiTarget 路由）。 */
+    readonly asLocalClip?: boolean;
 }

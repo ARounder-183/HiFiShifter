@@ -41,6 +41,7 @@ import { resolveBufferFloats } from "../../../renderKernel/gl/instanceBuffer";
  */
 export interface ClipInstanceClip {
     readonly id: string;
+    readonly origin?: "host_audio" | "host_midi" | "local_audio" | "local_midi";
     readonly trackId: string;
     readonly name: string;
     readonly leftPx: number;
@@ -215,6 +216,7 @@ export function createClipInstanceBuilder(): ClipInstanceBuilder {
                     name: clip.name,
                     fontFamily: args.fontFamily,
                     contentKind: clip.contentKind,
+                    origin: clip.origin,
                     groupId: clip.groupId,
                     isGroupActive,
                     isGroupDisabled,

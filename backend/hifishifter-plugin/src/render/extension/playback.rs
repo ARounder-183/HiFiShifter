@@ -1947,6 +1947,16 @@ impl ExtensionOwner {
         if !self.capture.has_material() {
             return false;
         }
+        // 本地编排一旦生效，Raw 磁带不再代表用户听到的布局（删除/移动/裁剪只在
+        // 合成结果里），必须等 Processed；否则会短暂播放未编辑的原布局。
+        if self
+            .capture_session
+            .get()
+            .and_then(|session| session.as_ref().ok())
+            .is_some_and(|session| !session.capture_arrangement.lock_or_recover().is_empty())
+        {
+            return false;
+        }
         self.raw_tape_revision.load(Ordering::Acquire) == self.capture.revision()
             && self.raw_tape.is_ready()
     }

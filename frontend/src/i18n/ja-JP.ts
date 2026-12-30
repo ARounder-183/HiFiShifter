@@ -227,6 +227,7 @@ export const jaJP = {
         "現在のプロジェクトには既にテンポマップがあるため、インポート側のテンポマップはスキップされます。",
     import_project_import: "インポート",
     menu_import_midi: "MIDI をインポート...",
+    menu_import_midi_local: "ローカル MIDI クリップとしてインポート",
     menu_import_midi_tempo_map: "MIDI からテンポマップをインポート...",
     menu_import_external_project: "外部プロジェクトをインポート",
     menu_clone_selected_track: "選択トラックを複製",
@@ -597,6 +598,23 @@ export const jaJP = {
     common_tracks: "トラック",
     track_add: "トラックを追加",
     track_add_host: "ホストトラックを追加",
+    track_add_local: "ローカルトラックを追加",
+    track_local_badge: "プラグイン内のみ",
+    clip_local_badge: "プラグイン内 MIDI",
+    selection_mixed_origins:
+        "ホストとプラグイン内の項目が混在しています。どちらか一方だけを選択してください。",
+    capture_audio_import_blocked:
+        "Capture は外部オーディオをインポートできません。MIDI をドラッグするか、ホストからオーディオをインポートしてください。",
+    plugin_media_import_unavailable:
+        "このホストはプラグインへのメディアインポートを許可していません。",
+    native_file_path_unavailable:
+        "ドロップしたファイルのディスクパスを取得できませんでした。「ファイル」メニューからインポートしてください。",
+    capture_reset_action: "キャプチャ配置をリセット",
+    capture_reset_title: "キャプチャ配置をリセットしますか？",
+    capture_reset_desc:
+        "キャプチャクリップの移動・トリム・分割・削除は破棄され、配置は最新のキャプチャに再び追従します。プラグイン内 MIDI クリップとローカルトラックは保持されます。",
+    capture_reset_confirm: "リセット",
+    capture_reset_done: "キャプチャ配置をリセットしました。",
     track_remove_selected: "選択トラックを削除",
     param_editor_short: "パラメータ",
     param_toolbar_more: "その他のパラメータ",
@@ -2128,6 +2146,7 @@ export const jaJP = {
     history_op_import_vocalshifter: "VocalShifter プロジェクトをインポート",
     history_op_recording: "録音",
     history_op_batch: "一括操作",
+    history_op_reset_capture: "キャプチャ配置をリセット",
 
     // ---- ビブラートプリセット ---------------------------------------------
     // プリセットは波形ではなく**聴感**で命名する。ユーザーが探しているのは

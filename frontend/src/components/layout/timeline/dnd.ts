@@ -317,3 +317,141 @@ export function findFirstExternalPathAction(
     }
     return null;
 }
+
+/** 拖拽源：一次拖拽生命周期内的稳定身份（token）与已解析磁盘路径。 */
+export type DropDragSourceKind = "importAudio" | "importMidi" | "unsupported";
+
+export interface DropDragSource {
+    /** 文件 token：解析到路径后即路径；否则 name:size:lastModified。 */
+    token: string;
+    path: string | null;
+    fileName: string;
+    kind: DropDragSourceKind;
+    file?: File;
+}
+
+/** DOM File 的稳定 token（WebView2 的 File 没有 path，只能按元信息识别）。 */
+export function dropFileToken(file: {
+    name?: string;
+    size?: number;
+    lastModified?: number;
+}): string {
+    return `${String(file.name ?? "")}:${Number(file.size ?? 0)}:${Number(file.lastModified ?? 0)}`;
+}
+
+function dragKindOf(pathOrName: string | null | undefined): DropDragSourceKind {
+    const action = detectExternalPathAction(pathOrName);
+    if (action === "importAudio") return "importAudio";
+    if (action === "importMidi") return "importMidi";
+    return "unsupported";
+}
+
+/** 由真实路径构造拖拽源（内部文件浏览器、原生拖放共用）。 */
+export function dropSourceFromPath(path: string, fileName?: string): DropDragSource {
+    const normalized = String(path ?? "").trim();
+    const name = fileName ?? normalized.split(/[\\/]/).pop() ?? normalized;
+    return {
+        token: normalized,
+        path: normalized,
+        fileName: name,
+        kind: dragKindOf(normalized),
+    };
+}
+
+/** 由 DOM File 构造拖拽源（path 可能尚未解析）。 */
+export function dropSourceFromFile(file: File, resolvedPath?: string | null): DropDragSource {
+    const path = String(resolvedPath ?? "").trim() || null;
+    const fileName = String(file.name ?? path ?? "file");
+    return {
+        token: path ?? dropFileToken(file),
+        path,
+        fileName,
+        kind: dragKindOf(path ?? fileName),
+        file,
+    };
+}
+
+/**
+ * token → 真实路径的解析缓存。Windows WebView2 的 File 对象没有磁盘路径，
+ * 平台桥通过 `resolve_native_file` 读 `ICoreWebView2File.Path`；同一文件（同 token）
+ * 只解析一次，重复拖拽/同一拖拽内的多次 dragover 都命中缓存。
+ */
+const resolvedNativePaths = new Map<string, string>();
+const pendingNativeResolutions = new Map<string, Promise<string | null>>();
+const failedNativeResolutions = new Set<string>();
+
+export function cachedNativeFilePath(token: string): string | null {
+    return resolvedNativePaths.get(token) ?? null;
+}
+
+export function rememberNativeFilePath(token: string, path: string): void {
+    if (token && path) {
+        resolvedNativePaths.set(token, path);
+        failedNativeResolutions.delete(token);
+    }
+}
+
+/** 拖拽结束时清掉本次的失败记录（下次拖同一文件仍可重试）。 */
+export function clearNativeFileResolutionFailures(): void {
+    failedNativeResolutions.clear();
+}
+
+let lastNativeFileDragEventAt = 0;
+
+/** 记录一次新通道 `native_file_drag` 事件，供旧 `native_drop` 去重。 */
+export function markNativeFileDragEvent(): void {
+    lastNativeFileDragEventAt = Date.now();
+}
+
+/** 最近是否收到过新通道拖拽事件（旧 native_drop 只在没有新事件时兜底）。 */
+export function recentNativeFileDragEvent(withinMs = 800): boolean {
+    return Date.now() - lastNativeFileDragEventAt < withinMs;
+}
+
+export function resetNativeFileDragEventMarker(): void {
+    lastNativeFileDragEventAt = 0;
+}
+
+export function resetNativeFileResolutionCache(): void {
+    resolvedNativePaths.clear();
+    pendingNativeResolutions.clear();
+    failedNativeResolutions.clear();
+}
+
+/**
+ * 解析 DOM File 的真实磁盘路径。去重：同一 token 的并发调用共用一个 Promise；
+ * 失败结果按 token 记住，直到拖拽结束（避免 dragover 高频重试）。
+ */
+export async function resolveNativeFilePath(
+    file: File,
+    token: string,
+    invoke: (command: string, args: Record<string, unknown>, files: File[]) => Promise<unknown>,
+): Promise<string | null> {
+    const cached = resolvedNativePaths.get(token);
+    if (cached) return cached;
+    if (failedNativeResolutions.has(token)) return null;
+    const inflight = pendingNativeResolutions.get(token);
+    if (inflight) return inflight;
+    const task = (async () => {
+        try {
+            const result = (await invoke("resolve_native_file", {}, [file])) as
+                { path?: unknown } | null | undefined;
+            const path = typeof result?.path === "string" ? result.path.trim() : "";
+            if (!path) {
+                failedNativeResolutions.add(token);
+                return null;
+            }
+            resolvedNativePaths.set(token, path);
+            return path;
+        } catch {
+            failedNativeResolutions.add(token);
+            return null;
+        }
+    })();
+    pendingNativeResolutions.set(token, task);
+    try {
+        return await task;
+    } finally {
+        pendingNativeResolutions.delete(token);
+    }
+}

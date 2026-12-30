@@ -468,8 +468,8 @@ impl NativeHost {
             midi_bake: self.can_create_midi() && self.can_write_midi() && !take_fx,
             // split 还要 source_path 非空；那一条是**内容事实**，命令层在运行时判。
             midi_split_tracks: self.can_create_midi() && self.can_write_midi() && !take_fx,
-            // 本地 MIDI 片段只在 Capture（插件自有时间线）成立；REAPER 走宿主 MIDI item。
-            midi_create_local: false,
+            // 本地 MIDI 片段在所有插件形态都成立；是否使用由 bootstrap.midiTarget 决定。
+            midi_create_local: true,
             tempo_map_write: self.can_write_tempo_map(),
             // 【为什么恒为 false】REAPER 走的是原生扩展 + ARA，素材由 ARA 逐个 region
             // 授权。Capture 是"宿主不给片段几何时"的替代通路，两者不会同时成立；

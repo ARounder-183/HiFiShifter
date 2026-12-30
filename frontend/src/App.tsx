@@ -27,7 +27,10 @@ import {
     type TransportSample,
 } from "./features/session/sessionSlice/extraReducers/transport";
 import { getPluginHost } from "./services/pluginHost";
-import { detectExternalPathAction } from "./components/layout/timeline/dnd";
+import {
+    detectExternalPathAction,
+    recentNativeFileDragEvent,
+} from "./components/layout/timeline/dnd";
 import {
     completePendingImport,
     importAudioAtPosition,
@@ -690,6 +693,20 @@ function AppInner() {
             session.playheadSec ?? 0,
         );
     }, [importMidiDirectly]);
+
+    const handleImportMidiAsLocalFromMenu = useCallback(async () => {
+        const picked = await webApi.openMidiDialog();
+        if (!picked.ok || picked.canceled || !picked.path) return;
+        const session = store.getState().session;
+        await dispatch(
+            runMidiDirectImport({
+                midiPath: picked.path,
+                trackId: session.selectedTrackId ?? null,
+                startSec: session.playheadSec ?? 0,
+                asLocalClip: true,
+            }),
+        ).unwrap();
+    }, [dispatch]);
 
     const handleAutoReloadModifiedMediaChange = useCallback((v: boolean) => {
         setAutoReloadModifiedMedia(v);
@@ -3062,6 +3079,9 @@ function AppInner() {
         // `pluginHost` 在 dispose 之后（pagehide、会话终态、热重载窗口）会拒绝
         // listen —— 不接住就会进全局 unhandledrejection 上报，被当错误刷屏。
         void listenHostEvent<{ paths?: unknown }>("native_drop", (event) => {
+            // 新通道 `native_file_drag` 已经处理过这次 drop（带坐标、按落点导入）：
+            // 同一平台的 `native_drop` 只作为旧后端/旧前端兼容兜底，不能二次导入。
+            if (recentNativeFileDragEvent()) return;
             const paths = Array.isArray(event.payload?.paths)
                 ? event.payload.paths.filter(
                       (path): path is string => typeof path === "string" && path.length > 0,
@@ -3461,6 +3481,7 @@ function AppInner() {
             onImportProject={handleImportProject}
             onExit={handleExitApp}
             onImportMidiFromMenu={handleImportMidiFromMenu}
+            onImportMidiAsLocalFromMenu={handleImportMidiAsLocalFromMenu}
             onImportMidiTempoMapFromMenu={handleImportMidiTempoMapFromMenu}
             onOpenCommandPalette={() => setCommandPaletteOpen(true)}
             autoBackupSettings={autoBackupSettings}

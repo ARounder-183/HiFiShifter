@@ -7,6 +7,8 @@ import {
     capability,
     capabilityReasonText,
     vsClipboardScope,
+    canCreateHostMidi,
+    canCreateLocalMidi,
 } from "../../services/hostCapabilities";
 import { Flex } from "@radix-ui/themes";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -149,6 +151,8 @@ interface MenuBarProps {
     onRecaptureMissingMedia: () => void;
     onExit: () => void;
     onImportMidiFromMenu: () => void;
+    /** ARA+REAPER：显式导入为插件本地 MIDI 片段（默认仍写宿主 MIDI item）。 */
+    onImportMidiAsLocalFromMenu?: () => void;
     /** 从 MIDI 导入**速度映射**（工程级，不建片段）。 */
     onImportMidiTempoMapFromMenu: () => void;
     /** 打开应用级命令带（菜单是键盘之外的发现入口）。 */
@@ -220,6 +224,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
     onRecaptureMissingMedia,
     onExit,
     onImportMidiFromMenu,
+    onImportMidiAsLocalFromMenu,
     onImportMidiTempoMapFromMenu,
     onOpenCommandPalette,
     onImportProject,
@@ -704,6 +709,18 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   shortcut: shortcutLabel("project.importMidi"),
                   onSelect: () => void handleImportMidiFromMenu(),
               },
+              ...(isPluginMode() &&
+              canCreateHostMidi() &&
+              canCreateLocalMidi() &&
+              onImportMidiAsLocalFromMenu
+                  ? [
+                        {
+                            key: "import-midi-local",
+                            label: t("menu_import_midi_local"),
+                            onSelect: () => void onImportMidiAsLocalFromMenu(),
+                        },
+                    ]
+                  : []),
               /*
                * 速度映射是**工程级**数据，不是片段属性：它属于文件菜单，与"导入
                * 一个片段"是两件事。旧实现把它藏在"导入为音高参考块"的一个复选框里，

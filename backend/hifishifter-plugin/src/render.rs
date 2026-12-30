@@ -28,6 +28,7 @@ pub(crate) mod preparation;
 pub mod snapshot;
 pub(crate) mod source;
 pub(crate) mod source_reads;
+pub(crate) mod tempo_sources;
 pub(crate) mod transport;
 
 /// 一段离线渲染产物。

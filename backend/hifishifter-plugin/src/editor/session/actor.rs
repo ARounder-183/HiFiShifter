@@ -85,8 +85,12 @@ impl EditorSession {
             backing,
             timeline: EditorTimelineLock::new(TimelineState::default()),
             pending_capture_edits: Mutex::new(None),
+            origins: Mutex::new(Default::default()),
+            capture_arrangement: Mutex::new(Default::default()),
+            local_clipboard: Mutex::new(None),
             param_intents: Mutex::new(Vec::new()),
             history: Mutex::new(Default::default()),
+            last_edit_origin: AtomicU8::new(0),
             project: Mutex::new(initial_project),
             loaded: Mutex::new(Default::default()),
             session_serial,
@@ -587,6 +591,7 @@ impl EditorSession {
             .timeline
             .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Default::default();
         *self.history.lock_or_recover() = Default::default();
+        self.note_edit_origin(crate::editor::session::EditOrigin::Host);
         *self.loaded.lock_or_recover() = Default::default();
         self.peaks.lock_or_recover().clear();
         // MIDI 剪贴板此前只增不减、连 close 都不清 —— 每次"读 MIDI 剪贴板"都往

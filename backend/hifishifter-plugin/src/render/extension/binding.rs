@@ -1956,7 +1956,7 @@ impl ExtensionOwner {
         let started = std::time::Instant::now();
         let published_before = document.ui_tracks_stamp.load(Ordering::Acquire);
         let presentation_before = document.presentation_revision.load(Ordering::Acquire);
-        self.refresh_ui_inventory_inner(false);
+        self.refresh_ui_inventory_inner_with(false, false);
         document.flush_pending_assembly();
         // 【WP-6】批量 `setActive` 只登记了重同步请求：这里合并成一次，通知所有实例
         // 按 HostResync 重新决定是否重排。`refresh_ui_inventory_inner` 已经枚举过清单。
@@ -1986,7 +1986,18 @@ impl ExtensionOwner {
     }
 
     fn refresh_ui_inventory_inner(&self, force: bool) {
-        let Ok(stamp) = self.host_query_stamp() else {
+        self.refresh_ui_inventory_inner_with(force, true);
+    }
+
+    /// `wait=false` 只给定时器路径：宿主事务被后台持有时跳过这一轮，
+    /// 不能把宿主 UI 线程停在锁上（写回/前台恢复仍用 `wait=true`）。
+    fn refresh_ui_inventory_inner_with(&self, force: bool, wait: bool) {
+        let stamp = if wait {
+            self.host_query_stamp()
+        } else {
+            self.try_host_query_stamp()
+        };
+        let Ok(stamp) = stamp else {
             return;
         };
         // 【single-flight】一次枚举覆盖**全部 owner 的 scope 并集**，所以同一文档
@@ -2073,10 +2084,14 @@ impl ExtensionOwner {
             return;
         }
         // 【宿主 tempo map 重读】只有走到这里（令牌变了 / 兜底采样到期）才读 ——
-        // 与清单同一拍，不每轮重算。`CountTempoTimeSigMarkers == 0` ⇒ None
-        // （TempoAuthority 回 plugin，BPM / 拍号可编辑）。
-        let tempo_map = host.read_reaper_tempo_map(&allowed);
-        stamp.document.set_host_tempo_map(tempo_map);
+        // 与清单同一拍，不每轮重算。API 缺失 / 空 map / 读取失败必须分开：失败不能
+        // 清空上一份好值，也不能让 ARA 的临时值覆盖有效的 native map。
+        if host.has_tempo_map_api() {
+            let tempo_map = host.read_reaper_tempo_map(&allowed);
+            stamp.document.set_native_tempo_map(tempo_map);
+        } else {
+            stamp.document.set_native_tempo_unsupported();
+        }
         // 令牌本身是否变了。强制重采（令牌没变、只是采样过期）时若事实也没变，
         // 就不发布、不 bump `ui_geometry_revision`、不失效渲染 —— 兜底采样必须**无副作用**，
         // 否则空闲工程会被 1Hz 的假变更搅得前端反复重绘。
@@ -2446,6 +2461,12 @@ impl ExtensionOwner {
         // 全量 mixdown（2026-11-22 现场：81 次 mixdown / 7 分钟，枚举内容逐轮相同）。
         // 内容与已发布清单逐字相同时，这一轮只把令牌记下，渲染管线一概不动；真变了
         // （几何、take、名称、facts 任一）才走下面的发布与失效路径。
+        // ARA 文档也把宿主 MIDI item 作为一等层：用本轮同一份清单重建 target 表。
+        // 放在发布/早退之前，保证即使几何未变、MIDI 内容变了下一轮呈现也能读到。
+        stamp
+            .document
+            .host_midi
+            .refresh_from_tracks(tracks.values().cloned().collect(), host.can_write_midi());
         if !facts_changed
             && crate::host::reaper::inventory_content_matches(
                 &stamp.document.ui_tracks_snapshot(),

@@ -1744,10 +1744,79 @@ fn install_drop(webview: &webkit2gtk::WebView, client: &Rc<RefCell<EditorClient>
         0,
     )];
     webview.drag_dest_set(gtk::DestDefaults::ALL, &targets, gtk::gdk::DragAction::COPY);
+
+    #[derive(Default)]
+    struct DragState {
+        position: Option<(f64, f64)>,
+        paths: Vec<String>,
+        requested: bool,
+        drop_pending: bool,
+    }
+
+    let state = Rc::new(RefCell::new(DragState::default()));
+
+    // drag_motion：只记坐标并（首次）请求 URI 列表；路径拿到后每次移动都直接发 over。
     let weak = Rc::downgrade(client);
+    let motion_state = state.clone();
+    webview.connect_drag_motion(move |widget, context, x, y, time| {
+        let weak = weak.clone();
+        let motion_state = motion_state.clone();
+        crate::guard_ffi(false, move || {
+            let mut state = motion_state.borrow_mut();
+            state.position = Some((x as f64, y as f64));
+            state.drop_pending = false;
+            if !state.paths.is_empty() {
+                if let Some(client) = weak.upgrade() {
+                    post_native_file_drag(&client, "over", state.paths.clone(), state.position);
+                }
+            } else if !state.requested {
+                state.requested = true;
+                drop(state);
+                widget.drag_get_data(context, &gtk::gdk::Atom::intern("text/uri-list"), time);
+            }
+            true
+        })
+    });
+
+    // drag_drop：标记这是松手；返回 false 让 GTK 默认处理器请求数据并触发
+    // drag_data_received（那里才发带路径的 drop）。
+    let drop_state = state.clone();
+    webview.connect_drag_drop(move |_widget, _context, _x, _y, _time| {
+        let drop_state = drop_state.clone();
+        crate::guard_ffi(false, move || {
+            drop_state.borrow_mut().drop_pending = true;
+            false
+        })
+    });
+
+    // drag_leave：清状态并发 leave（拖动离开窗口/取消时预览必须消失）。
+    let weak = Rc::downgrade(client);
+    let leave_state = state.clone();
+    webview.connect_drag_leave(move |_widget, _context, _time| {
+        let weak = weak.clone();
+        let leave_state = leave_state.clone();
+        crate::guard_ffi((), move || {
+            {
+                let mut state = leave_state.borrow_mut();
+                state.position = None;
+                state.paths.clear();
+                state.requested = false;
+                // 保留 drop_pending：GTK 的 drag-leave 可能先于 drag-data-received 到达，
+                // 清掉它会把一次真实 drop 降级成 over。
+            }
+            if let Some(client) = weak.upgrade() {
+                post_native_file_drag(&client, "leave", Vec::new(), None);
+            }
+        })
+    });
+
+    // drag_data_received：drop_pending=true 时是 drop，否则是对 drag_motion 的 over 应答。
+    let weak = Rc::downgrade(client);
+    let data_state = state.clone();
     webview.connect_drag_data_received(move |_, _, _, _, data, _, _| {
         // 由 GTK 拖放机制的 C 栈调用（同 `tick` 的守卫理由）。
         let weak = weak.clone();
+        let data_state = data_state.clone();
         crate::guard_ffi((), move || {
             let Some(client) = weak.upgrade() else {
                 return;
@@ -1756,22 +1825,61 @@ fn install_drop(webview: &webkit2gtk::WebView, client: &Rc<RefCell<EditorClient>
                 .uris()
                 .iter()
                 .filter_map(|uri| gio::File::for_uri(uri).path())
-                // 拖一个已删除的文件进来是常见操作；不存在就安静跳过，别报错。
-                .filter(|path| path.is_file())
                 .map(|path| path.to_string_lossy().into_owned())
                 .collect::<Vec<_>>();
+            let (drop_pending, position) = {
+                let mut state = data_state.borrow_mut();
+                state.requested = false;
+                state.paths = paths.clone();
+                (state.drop_pending, state.position)
+            };
             if paths.is_empty() {
                 return;
             }
-            let view_id = client.borrow().view_id.clone();
-            client.borrow_mut().post(serde_json::json!({
-                "version": 1,
-                "viewId": view_id,
-                "event": "native_drop",
-                "payload": { "paths": paths },
-            }));
+            if drop_pending {
+                post_native_file_drag(&client, "drop", paths.clone(), position);
+                // 兼容旧前端/旧后端：保留无坐标的 `native_drop`。
+                let view_id = client.borrow().view_id.clone();
+                client.borrow_mut().post(serde_json::json!({
+                    "version": 1,
+                    "viewId": view_id,
+                    "event": "native_drop",
+                    "payload": { "paths": paths },
+                }));
+                let mut state = data_state.borrow_mut();
+                state.drop_pending = false;
+                state.position = None;
+                state.paths.clear();
+            } else {
+                post_native_file_drag(&client, "over", paths, position);
+            }
         });
     });
+}
+
+/// 发一条 `native_file_drag` 事件。平台侧只翻译路径与坐标，不判断导入类型、
+/// 不探时长、不写时间线。
+fn post_native_file_drag(
+    client: &Rc<RefCell<EditorClient>>,
+    phase: &str,
+    paths: Vec<String>,
+    position: Option<(f64, f64)>,
+) {
+    let view_id = client.borrow().view_id.clone();
+    let payload = match position {
+        Some((x, y)) => serde_json::json!({
+            "phase": phase,
+            "paths": paths,
+            "position": { "x": x, "y": y },
+        }),
+        None => serde_json::json!({ "phase": phase, "paths": paths }),
+    };
+    client.borrow_mut().post(serde_json::json!({
+        "version": 1,
+        "viewId": view_id,
+        "event": "native_file_drag",
+        "payload": payload,
+    }));
 }
 
 /// 平台垫片：让 WebKit 假装成 WebView2 的那个 `chrome.webview`。

@@ -416,7 +416,7 @@ Right-click a clip and choose `Quick Export` to export only the currently select
 
 ## 9. VST3/CLAP Plug-ins for DAW Hosts
 
-The installers for all platforms include the VST3 and CLAP plug-ins, allowing you to open the same editing interface directly in a DAW host project such as REAPER. After selecting to install the plug-ins in the installer, open your DAW and rescan plug-ins. In plug-in form, clip geometry, fade widths, tempo and playback are managed by the host, and some features are hidden according to host capabilities.
+The installers for all platforms include the VST3 and CLAP plug-ins, allowing you to open the same editing interface directly in a DAW host project such as REAPER. After selecting to install the plug-ins in the installer, open your DAW and rescan plug-ins. In ARA2 form, host audio item geometry, fade widths, tempo and playback are managed by the host, and some features are hidden according to host capabilities. Host MIDI items are shown as MIDI clips and edits are written back to the host item. Plug-in-local MIDI clips and local tracks exist only inside the plug-in and do not change host routing; they are stored in the plug-in state saved with the host project.
 
 In hosts such as REAPER, the VST3 form reads host audio via ARA2 and syncs edit results directly back to the host project. In particular, for REAPER, the Parameter Editor or clip right-click menu also lets you import REAPER Take pitch or convert the pitch curve into a REAPER Take pitch envelope, with an option to auto-write Take pitch after editing.
 
@@ -432,6 +432,8 @@ If the host does not provide ARA, the plug-in can capture audio via the `Capture
 
 5. If the host timeline content changes, you may need to capture again to reflect the latest audio; otherwise HiFiShifter can only play the old capture cache. The captured audio cache is stored locally on your computer and is not saved with the host project, so if you switch computers you need to capture again on the new one.
 
+Capture is a local arrangement workflow: the host supplies transport and input audio, while HiFiShifter owns a multi-track local timeline built from the captured takes. You can move, trim, split, duplicate, mute, or delete captured clips, add local tracks, and create MIDI clips; these edits are stored in the plug-in's own project state. MIDI is always imported as a plug-in-local clip in Capture. External audio and video files cannot be imported in Capture; drag MIDI files instead. The Capture settings dialog offers Reset Capture Arrangement, which discards local edits to captured clips and follows the newest capture again while keeping local MIDI clips and local tracks. Capture edits use a newer save format; older plug-in versions may not see the local arrangement.
+
 ### Compatibility
 
 The following hosts have been extensively tested for compatibility and support ordinary editing and rendering:
@@ -446,6 +448,9 @@ We cannot guarantee that untested hosts will work correctly; in particular, ARA2
 1. REAPER only supports HiFiShifter VST3 as an ARA2 plug-in. For the CLAP plug-in, only capture mode can be used in REAPER.
 
 2. When HiFiShifter VST3 is used as a REAPER ARA2 plug-in, stretch markers cannot be mapped correctly. It is therefore not recommended to use it on Items containing stretch markers at this time.
+
+3. In Capture mode, host MIDI items and host track routing are not used; only local tracks and local MIDI are available.
+4. Capture local arrangement is saved in a newer plug-in state format; older plug-in versions may not display it.
 
 ## 10. Headless CLI and Agent MCP
 

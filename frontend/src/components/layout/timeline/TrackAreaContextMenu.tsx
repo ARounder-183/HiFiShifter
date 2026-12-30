@@ -6,6 +6,7 @@ import { AppContextMenu, useMenuShortcut } from "../../../ui";
 import {
     canClipboardHostClips,
     canSplitHostClips,
+    localTimelineCapabilities,
     capabilityReasonText,
     dawControlledReason,
     isPluginMode,
@@ -26,8 +27,11 @@ export const TrackAreaContextMenu: React.FC<{
     const { t } = useI18n();
     const plugin = isPluginMode();
     // 显示菜单不等于放开全部几何操作：插件目前只接通这张菜单里的分割。
-    const pasteAllowed = canPaste && (!plugin || canClipboardHostClips());
-    const splitAllowed = canSplit && (!plugin || canSplitHostClips());
+    const pasteAllowed =
+        canPaste &&
+        (!plugin || canClipboardHostClips() || localTimelineCapabilities().clipClipboard);
+    const splitAllowed =
+        canSplit && (!plugin || canSplitHostClips() || localTimelineCapabilities().clipSplit);
     const closeGapsAllowed = canCloseGaps && !plugin;
     // 快捷键提示：从快捷键注册表读取当前生效的绑定（随用户自定义实时变化）。
     // 时间轴的右键菜单此前只有 label/onSelect，把 `shortcut` 整条信息丢了 ——
@@ -51,7 +55,9 @@ export const TrackAreaContextMenu: React.FC<{
                     shortcut: pasteShortcut,
                     disabled: !pasteAllowed,
                     description:
-                        plugin && !canClipboardHostClips()
+                        plugin &&
+                        !canClipboardHostClips() &&
+                        !localTimelineCapabilities().clipClipboard
                             ? capabilityReasonText("clip.clipboard")
                             : undefined,
                     onSelect: () => {
@@ -64,7 +70,7 @@ export const TrackAreaContextMenu: React.FC<{
                     shortcut: splitShortcut,
                     disabled: !splitAllowed,
                     description:
-                        plugin && !canSplitHostClips()
+                        plugin && !canSplitHostClips() && !localTimelineCapabilities().clipSplit
                             ? capabilityReasonText("clip.split")
                             : undefined,
                     onSelect: () => {

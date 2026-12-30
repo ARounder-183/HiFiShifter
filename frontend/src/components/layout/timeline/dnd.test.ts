@@ -12,10 +12,17 @@
 import { describe, expect, it } from "vitest";
 
 import {
+    cachedNativeFilePath,
     detectExternalPathAction,
+    dropFileToken,
+    dropSourceFromFile,
+    dropSourceFromPath,
     isAcceptedDropFile,
     isAcceptedDropPath,
     partitionDroppedPaths,
+    rememberNativeFilePath,
+    resetNativeFileResolutionCache,
+    resolveNativeFilePath,
 } from "./dnd";
 
 /** 应当被接受的路径（按需求列出的四类）。 */
@@ -253,5 +260,62 @@ describe("partitionDroppedPaths：目录单独成类", () => {
         });
         expect(result.folderPaths).toEqual(["C:/c", "C:/a", "C:/b"]);
         expect(result.mediaPaths).toEqual(["x.wav", "y.wav"]);
+    });
+});
+
+describe("DropDragSource 与 native file token 缓存", () => {
+    it("DOM File 没有路径时按 name:size:lastModified 生成 token 并分类", () => {
+        const file = { name: "take.wav", size: 128, lastModified: 42 } as unknown as File;
+        expect(dropFileToken(file)).toBe("take.wav:128:42");
+        const source = dropSourceFromFile(file);
+        expect(source).toMatchObject({
+            token: "take.wav:128:42",
+            path: null,
+            fileName: "take.wav",
+            kind: "importAudio",
+        });
+        expect(
+            dropSourceFromFile({ name: "song.mid", size: 1, lastModified: 2 } as unknown as File)
+                .kind,
+        ).toBe("importMidi");
+        expect(dropSourceFromPath("C:/music/a.wav").kind).toBe("importAudio");
+        expect(dropSourceFromPath("C:/music/a.txt").kind).toBe("unsupported");
+    });
+
+    it("同一 token 的并发解析只发一次 IPC，解析后命中缓存", async () => {
+        resetNativeFileResolutionCache();
+        const file = { name: "take.wav", size: 1, lastModified: 1 } as unknown as File;
+        const token = dropFileToken(file);
+        let calls = 0;
+        const invoke = async () => {
+            calls += 1;
+            return { path: "D:/audio/take.wav" };
+        };
+        const [a, b] = await Promise.all([
+            resolveNativeFilePath(file, token, invoke),
+            resolveNativeFilePath(file, token, invoke),
+        ]);
+        expect(a).toBe("D:/audio/take.wav");
+        expect(b).toBe("D:/audio/take.wav");
+        expect(calls).toBe(1);
+        expect(cachedNativeFilePath(token)).toBe("D:/audio/take.wav");
+        await resolveNativeFilePath(file, token, invoke);
+        expect(calls).toBe(1);
+    });
+
+    it("解析失败不缓存路径，但同一拖拽内不重复请求", async () => {
+        resetNativeFileResolutionCache();
+        const file = { name: "bad.wav", size: 2, lastModified: 2 } as unknown as File;
+        const token = dropFileToken(file);
+        let calls = 0;
+        const invoke = async () => {
+            calls += 1;
+            throw new Error("unavailable");
+        };
+        expect(await resolveNativeFilePath(file, token, invoke)).toBeNull();
+        expect(await resolveNativeFilePath(file, token, invoke)).toBeNull();
+        expect(calls).toBe(1);
+        rememberNativeFilePath(token, "D:/audio/bad.wav");
+        expect(cachedNativeFilePath(token)).toBe("D:/audio/bad.wav");
     });
 });

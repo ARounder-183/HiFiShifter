@@ -150,7 +150,48 @@ impl ExtensionOwner {
             caps.track_create = false;
             caps.item_clipboard = false;
         }
+        // Capture 的时间线完全属于插件：宿主 item 能力在这里不是"暂时不可用"，而是
+        // 根本不适用于这条时间线。继承 NativeHost 的写口会放出必然写错对象的入口。
+        if matches!(self.mode(), InstanceMode::Capture) {
+            caps.capture = true;
+            caps.clip_geometry = false;
+            caps.clip_write = false;
+            caps.split = false;
+            caps.item_clipboard = false;
+            caps.media_import = false;
+            caps.track_create = false;
+            caps.undo_stack = false;
+            caps.fade_axes = false;
+            caps.clip_item_gain = false;
+            caps.clip_take_gain = false;
+            caps.track_volume = false;
+            caps.clip_reverse = false;
+            caps.take_pitch_bridge = false;
+            caps.midi_read = false;
+            caps.midi_create = false;
+            caps.midi_write = false;
+            caps.midi_bake = false;
+            caps.midi_split_tracks = false;
+            caps.tempo_map_write = false;
+        }
         caps
+    }
+
+    /// 时间线的运行形态：Capture 的时间线由插件拥有，ARA 由宿主 region 投影。
+    pub(crate) fn timeline_mode(&self) -> &'static str {
+        if matches!(self.mode(), InstanceMode::Capture) {
+            "capture"
+        } else {
+            "ara"
+        }
+    }
+
+    /// 宿主 MIDI 工作区是否进入当前时间线。Capture 一律本地 MIDI；ARA 仅在
+    /// 宿主确实提供 MIDI item 能力时才有这一层。
+    pub(crate) fn host_midi_workspace(&self) -> bool {
+        matches!(self.mode(), InstanceMode::Ara)
+            && self.native_host().is_some()
+            && self.effective_host_capabilities().midi_create
     }
     /// 撤销历史的**权威**：宿主提供撤销栈时用宿主的，否则用插件自管的那份。
     ///

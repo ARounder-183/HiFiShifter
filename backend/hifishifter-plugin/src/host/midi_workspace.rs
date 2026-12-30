@@ -76,10 +76,17 @@ impl HostMidiWorkspace {
         // 写漏一个字段，界面就永远停在上一轮）。重建之后所有读者看到的都是这一轮
         // 的事实。
         let tracks = host.ui_scope(authorized, adopted)?;
-        let tracks = tracks.tracks;
-        self.targets = targets_for_tracks(&tracks, host.can_write_midi());
-        self.tracks = tracks;
+        self.refresh_from_tracks(tracks.tracks, host.can_write_midi());
         Ok(())
+    }
+
+    /// 用调用方已经枚举好的同一份清单重建 target 表。
+    ///
+    /// ARA 文档的清单刷新已经拿到了 `ui_scope`；为了 MIDI 再枚举一次宿主不仅浪费，
+    /// 还可能在两次枚举之间看到不同代的轨道。这里只消费现成的 `UiTrack`。
+    pub(crate) fn refresh_from_tracks(&mut self, tracks: Vec<UiTrack>, writable: bool) {
+        self.targets = targets_for_tracks(&tracks, writable);
+        self.tracks = tracks;
     }
 }
 

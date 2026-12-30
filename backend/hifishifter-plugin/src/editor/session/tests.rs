@@ -431,7 +431,7 @@ fn async_dsp_does_not_block_parameter_commands_or_state_barriers() {
         &sink,
         &rx,
         2,
-        "set_track_state",
+        "__test_set_host_track_state",
         json!({"trackId":track,"volume":0.5}),
     );
     editor.flush().unwrap();
@@ -3209,7 +3209,7 @@ fn workspace_global_solo_keeps_each_renderer_output_independent() {
         &sink,
         &receiver,
         2,
-        "set_track_state",
+        "__test_set_host_track_state",
         json!({"trackId":track,"solo":true,"volume":0.5}),
     );
     let deadline = Instant::now() + PROJECTION_CATCH_UP;
@@ -4452,7 +4452,7 @@ fn automatic_apply_is_not_starved_by_continuous_read_only_requests() {
         &sink,
         &rx,
         2,
-        "set_track_state",
+        "__test_set_host_track_state",
         json!({"trackId":loaded["tracks"][0]["id"],"volume":0.5}),
     );
     let running = Arc::new(AtomicBool::new(true));
@@ -4555,7 +4555,7 @@ fn a_round_before_the_model_settles_is_retried_without_reload() {
         &sink,
         &rx,
         2,
-        "set_track_state",
+        "__test_set_host_track_state",
         json!({"trackId":loaded["tracks"][0]["id"],"volume":0.5}),
     );
     // 【被取代 = 静默】它既不写红字、也不进 `self.error`（那个位置是“终态、要用户
@@ -4854,7 +4854,7 @@ fn two_long_tracks_update_atomically_with_old_ready_audio_inside_pcm_budget() {
         &sink,
         &rx,
         2,
-        "set_track_state",
+        "__test_set_host_track_state",
         json!({"trackId":loaded["tracks"][1]["id"],"volume":0.5}),
     );
     wait(1);
@@ -4938,7 +4938,7 @@ fn one_edit_starts_exactly_one_automatic_render() {
         &sink,
         &rx,
         1,
-        "set_track_state",
+        "__test_set_host_track_state",
         json!({"trackId": track_id, "volume": 0.5}),
     );
     let generation = editor.generation.load(Ordering::Acquire);
@@ -5082,7 +5082,7 @@ fn late_host_pcm_refreshes_existing_editor_without_model_change() {
         .clone();
     super::super::commands::dispatch(
         &editor,
-        "set_track_state",
+        "__test_set_host_track_state",
         json!({"trackId":root,"volume":0.5}),
     )
     .unwrap();
@@ -5299,7 +5299,7 @@ fn automatic_audio_uses_latest_edit_and_follows_undo_redo_without_ui() {
         &sink,
         &receiver,
         2,
-        "set_track_state",
+        "__test_set_host_track_state",
         json!({"trackId":track,"volume":0.25}),
     );
     call(
@@ -5307,7 +5307,7 @@ fn automatic_audio_uses_latest_edit_and_follows_undo_redo_without_ui() {
         &sink,
         &receiver,
         3,
-        "set_track_state",
+        "__test_set_host_track_state",
         json!({"trackId":track,"volume":0.5}),
     );
     let wait = |expected: u64| {
@@ -5370,7 +5370,7 @@ fn automatic_audio_uses_latest_edit_and_follows_undo_redo_without_ui() {
     editor
         .enqueue(UiRequest {
             id: 6,
-            command: "set_track_state".into(),
+            command: "__test_set_host_track_state".into(),
             args: json!({"trackId":track,"muted":true}),
             sink,
             link: None,
@@ -6271,10 +6271,11 @@ fn mcp_capture_edit_persists_tempo_metadata_and_parameter_blocks() {
         assert_eq!(edits.tempo_map.as_ref().map(Vec::len), Some(1));
         assert_eq!(
             edits
-                .track_settings
-                .values()
-                .next()
-                .map(|settings| settings.name.clone()),
+                .local
+                .tracks
+                .iter()
+                .find(|entry| entry.id == track.strip_prefix(&session.namespace).unwrap_or(&track))
+                .map(|entry| entry.name.clone()),
             Some("Capture track".to_owned())
         );
         assert!(!edits.param_block_edits.is_empty());
@@ -6283,4 +6284,49 @@ fn mcp_capture_edit_persists_tempo_metadata_and_parameter_blocks() {
     if let Err(payload) = outcome {
         std::panic::resume_unwind(payload);
     }
+}
+
+/// 重置捕获编排只清编排层；本地 MIDI/轨道保留，且重复重置是幂等的。
+#[test]
+fn reset_capture_arrangement_restores_default_projection_and_keeps_local_layer() {
+    let owner = capture_owner_with_a_take();
+    let session = owner.editor_session().unwrap();
+    session.ensure_loaded(true).unwrap();
+    let (clip_id, original_start) = {
+        let timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        let clip = timeline.clips[0].clone();
+        (clip.id, clip.start_sec)
+    };
+    let added = crate::editor::commands::dispatch(&session, "add_track", json!({})).unwrap();
+    let track_id = added["created_track_ids"][0].as_str().unwrap().to_owned();
+    let moved = original_start + 5.0;
+    crate::editor::commands::dispatch(
+        &session,
+        "move_clip",
+        json!({"clipId": clip_id, "startSec": moved, "trackId": null}),
+    )
+    .unwrap();
+    assert!(!session.capture_arrangement.lock_or_recover().is_empty());
+    let reset = crate::editor::commands::dispatch(&session, "reset_capture_arrangement", json!({}))
+        .unwrap();
+    assert_eq!(reset["ok"], true);
+    assert_eq!(reset["changed"], true);
+    {
+        let timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        let clip = timeline
+            .clips
+            .iter()
+            .find(|clip| clip.id == clip_id)
+            .expect("captured clip still present");
+        assert!((clip.start_sec - original_start).abs() < 1e-9);
+        assert!(timeline.tracks.iter().any(|track| track.id == track_id));
+    }
+    let again = crate::editor::commands::dispatch(&session, "reset_capture_arrangement", json!({}))
+        .unwrap();
+    assert_eq!(again["changed"], false);
+    session.close();
 }

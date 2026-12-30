@@ -138,6 +138,24 @@ impl EditorSession {
                 });
                 Ok(json!(result))
             }
+            // 只读路径解析：Windows WebView2 的 DOM File 没有磁盘路径，平台桥把
+            // `AdditionalObjects` 里的 `ICoreWebView2File.Path` 注入 `args.path` 后
+            // 走到这里。它不导入、不建轨、不写任何状态 —— 与 `import_native_*` 是两件事。
+            "resolve_native_file" => {
+                let raw = input["path"].as_str().unwrap_or_default();
+                let path = Path::new(raw);
+                if !path.is_absolute() {
+                    return Err("native file path must be absolute".into());
+                }
+                let meta = std::fs::metadata(path)
+                    .map_err(|_| "native file does not exist".to_string())?;
+                Ok(json!({
+                    "path": raw,
+                    "fileName": path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+                    "isDir": meta.is_dir(),
+                    "size": if meta.is_file() { Some(meta.len()) } else { None },
+                }))
+            }
             "get_audio_file_info" => {
                 let path =
                     self.browser_media_path(input["filePath"].as_str().ok_or("file missing")?)?;
@@ -666,6 +684,44 @@ mod tests {
         assert_eq!(deep["totalFiles"], 2);
         assert_eq!(deep["groups"].as_array().unwrap().len(), 2);
 
+        std::fs::remove_dir_all(&dir).ok();
+        editor.close();
+    }
+
+    /// Windows WebView2 的只读路径解析：只返回真实存在的绝对路径，不导入任何东西。
+    #[test]
+    fn resolve_native_file_returns_existing_absolute_path_without_importing() {
+        let (_model, owner, _) = super::super::session::tests::fixture();
+        let editor = owner.editor_session().unwrap();
+        let dir = std::env::temp_dir().join(format!("hfs-resolve-native-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("take.mid");
+        std::fs::write(&file, b"MThd").unwrap();
+        let result = editor
+            .browser_command(
+                "resolve_native_file",
+                &json!({"path": file.to_string_lossy()}),
+            )
+            .unwrap();
+        assert_eq!(result["path"], json!(file.to_string_lossy()));
+        assert_eq!(result["isDir"], json!(false));
+        assert!(editor
+            .browser_command("resolve_native_file", &json!({"path": "relative.wav"}))
+            .is_err());
+        assert!(editor
+            .browser_command(
+                "resolve_native_file",
+                &json!({"path": dir.join("missing.wav").to_string_lossy()})
+            )
+            .is_err());
+        assert!(
+            editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clips
+                .is_empty(),
+            "路径解析不得导入片段"
+        );
         std::fs::remove_dir_all(&dir).ok();
         editor.close();
     }

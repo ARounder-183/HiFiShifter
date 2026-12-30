@@ -49,6 +49,7 @@ const EDGE_WIDTH_PX = 10;
  */
 export interface HitTestClip {
     readonly id: string;
+    readonly origin?: "host_audio" | "host_midi" | "local_audio" | "local_midi";
     readonly trackId: string;
     readonly startSec: number;
     readonly lengthSec: number;

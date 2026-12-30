@@ -103,14 +103,24 @@ impl NativeHost {
             if !ok || !timepos.is_finite() {
                 continue;
             }
-            if !(bpm.is_finite() && bpm > 0.0) {
+            let numerator = u32::try_from(numerator).unwrap_or(0);
+            let denominator = u32::try_from(denominator).unwrap_or(0);
+            let has_meter = numerator > 0 && denominator > 0;
+            // bpm <= 0 在 REAPER 里表示“继承上一条的速度”；只有拍号有效时保留它。
+            // 既没有速度也没有拍号的畸形 marker 才丢弃。
+            let has_tempo = bpm.is_finite() && bpm > 0.0;
+            if !has_tempo && !has_meter {
                 continue;
             }
             raw.push(RawMarker {
-                time_sec: timepos.max(0.0),
-                bpm: bpm.clamp(10.0, 960.0),
-                numerator: u32::try_from(numerator).unwrap_or(0),
-                denominator: u32::try_from(denominator).unwrap_or(0),
+                time_sec: timepos,
+                bpm: if has_tempo {
+                    bpm.clamp(10.0, 960.0)
+                } else {
+                    0.0
+                },
+                numerator,
+                denominator,
                 linear,
             });
         }
@@ -163,20 +173,31 @@ impl NativeHost {
     /// 线性速度段（`lineartempo`）按 `build_tempo_map_from_reaper` 的同一条近似：
     /// 在两端之间取 3 个等距采样点（共 4 段）近似成阶梯 —— 与"导入 REAPER 工程"
     /// 的语义保持一致。
+    /// 宿主是否暴露了读取 tempo map 的 API（与“读到空 map”/“读取失败”分开）。
+    pub(crate) fn has_tempo_map_api(&self) -> bool {
+        self.tempo_map.is_some()
+    }
+
+    /// 读 REAPER 工程的 tempo map。
+    ///
+    /// - `Ok(Some(map))` = 读到有效 map；
+    /// - `Ok(None)` = API 在但工程没有 marker；
+    /// - `Err` = API 缺失或读取失败。调用方据此区分 Unsupported / Empty / Failed，
+    ///   不能把失败当成“没有 map”清空上一份好值。
     pub(crate) fn read_reaper_tempo_map(
         &self,
         authorized: &impl Fn() -> bool,
-    ) -> Option<HostTempoMap> {
+    ) -> Result<Option<HostTempoMap>, String> {
         if std::thread::current().id() != self.thread {
-            return self
-                .on_host(|| self.read_reaper_tempo_map(authorized))
-                .ok()
-                .flatten();
+            return self.on_host(|| self.read_reaper_tempo_map(authorized))?;
         }
-        let api = self.tempo_map.as_ref()?;
-        let project = self.project(authorized).ok()?;
-        let raw = self.read_raw_tempo_markers(api, project, authorized).ok()?;
-        host_tempo_map_from_markers(&raw)
+        let api = self
+            .tempo_map
+            .as_ref()
+            .ok_or("REAPER tempo map API unavailable")?;
+        let project = self.project(authorized)?;
+        let raw = self.read_raw_tempo_markers(api, project, authorized)?;
+        Ok(host_tempo_map_from_markers(&raw))
     }
 
     /// 用一组 `TempoPointData` **重建** REAPER 工程的 tempo map（删旧、插新）。
@@ -254,17 +275,46 @@ fn host_tempo_map_from_markers(raw: &[RawMarker]) -> Option<HostTempoMap> {
     if raw.is_empty() {
         return None;
     }
+    // 统一到插件时间线的 0 起点：REAPER 工程允许非零/负起点，直接把位置 clamp 到 0
+    // 会把多条 marker 叠成一条；平移整张表保留它们之间的相对距离。
+    let origin = raw
+        .iter()
+        .map(|marker| marker.time_sec)
+        .filter(|time| time.is_finite())
+        .fold(f64::INFINITY, f64::min);
+    let shift = if origin.is_finite() && origin.abs() > 1e-9 {
+        origin
+    } else {
+        0.0
+    };
+    let shifted = |time: f64| time - shift;
+    let mut effective_bpm: Vec<f64> = Vec::with_capacity(raw.len());
+    let mut last_bpm = 0.0_f64;
+    for marker in raw {
+        if marker.bpm.is_finite() && marker.bpm > 0.0 {
+            last_bpm = marker.bpm;
+        }
+        effective_bpm.push(last_bpm);
+    }
     let mut tempo: Vec<(f64, f64)> = Vec::new();
     for (index, marker) in raw.iter().enumerate() {
-        tempo.push((marker.time_sec, marker.bpm));
+        let bpm = effective_bpm[index];
+        if bpm > 0.0 {
+            tempo.push((shifted(marker.time_sec), bpm));
+        }
         if marker.linear {
             if let Some(next) = raw.get(index + 1) {
-                if (next.bpm - marker.bpm).abs() > 0.5 && next.time_sec > marker.time_sec + 1e-6 {
+                let next_bpm = effective_bpm[index + 1];
+                if next_bpm > 0.0
+                    && bpm > 0.0
+                    && (next_bpm - bpm).abs() > 0.5
+                    && next.time_sec > marker.time_sec + 1e-6
+                {
                     for step in 1..4 {
                         let fraction = step as f64 / 4.0;
                         tempo.push((
-                            marker.time_sec + (next.time_sec - marker.time_sec) * fraction,
-                            marker.bpm + (next.bpm - marker.bpm) * fraction,
+                            shifted(marker.time_sec + (next.time_sec - marker.time_sec) * fraction),
+                            bpm + (next_bpm - bpm) * fraction,
                         ));
                     }
                 }
@@ -277,7 +327,13 @@ fn host_tempo_map_from_markers(raw: &[RawMarker]) -> Option<HostTempoMap> {
     let mut meter: Vec<(f64, u32, u32)> = raw
         .iter()
         .filter(|marker| marker.numerator > 0 && marker.denominator > 0)
-        .map(|marker| (marker.time_sec, marker.numerator, marker.denominator))
+        .map(|marker| {
+            (
+                shifted(marker.time_sec),
+                marker.numerator,
+                marker.denominator,
+            )
+        })
         .collect();
     meter.sort_by(|a, b| a.0.total_cmp(&b.0));
     meter.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
@@ -350,6 +406,33 @@ mod tests {
         assert!((bpm_at(2.0) - 140.0).abs() < 1e-9);
         assert!((bpm_at(3.0) - 150.0).abs() < 1e-9);
         assert!((bpm_at(4.0) - 160.0).abs() < 1e-9);
+    }
+
+    /// bpm 0 的拍号 marker 继承上一条速度，不能因为 bpm 为 0 把拍号一起丢掉。
+    #[test]
+    fn meter_only_marker_inherits_the_previous_bpm() {
+        let map = host_tempo_map_from_markers(&[
+            marker(0.0, 120.0, false),
+            RawMarker {
+                time_sec: 4.0,
+                bpm: 0.0,
+                numerator: 3,
+                denominator: 4,
+                linear: false,
+            },
+        ])
+        .unwrap();
+        assert_eq!(map.tempo, vec![(0.0, 120.0), (4.0, 120.0)]);
+        assert_eq!(map.meter, vec![(0.0, 4, 4), (4.0, 3, 4)]);
+    }
+
+    /// 负/非零工程起点整体平移到 0，marker 之间的相对位置不丢。
+    #[test]
+    fn negative_project_origin_is_shifted_not_clamped() {
+        let map =
+            host_tempo_map_from_markers(&[marker(-2.0, 120.0, false), marker(2.0, 90.0, false)])
+                .unwrap();
+        assert_eq!(map.tempo, vec![(0.0, 120.0), (4.0, 90.0)]);
     }
 
     /// 起止 BPM 相同（或非线性的）段不产生采样点。

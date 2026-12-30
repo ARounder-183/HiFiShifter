@@ -107,6 +107,18 @@ impl UiTrack {
 }
 
 impl UiItem {
+    /// 本 item 的 active（或第一条）take 是否是 MIDI。
+    ///
+    /// MIDI item 可能有源文件名（导入的 .mid），所以不能按 `source_path` 判；
+    /// 宿主明确报告的 MIDI 标记与快照才是唯一判据。
+    pub(crate) fn is_midi(&self) -> bool {
+        self.takes
+            .iter()
+            .find(|take| take.active)
+            .or_else(|| self.takes.first())
+            .is_some_and(|take| take.midi_is_midi || take.midi.is_some())
+    }
+
     fn content_matches(&self, other: &Self) -> bool {
         self.geometry == other.geometry
             && self.name == other.name

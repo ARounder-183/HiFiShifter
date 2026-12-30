@@ -4,6 +4,28 @@ use hifishifter_kernel::state::{TimelineState, TrackParamsState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// 分组键：宿主 GUID（`{...}`，38 字符）或插件本地轨道的稳定 id（`local-track-*`）。
+/// 旧存档里的 GUID 原样兼容；本地键不带会话 namespace（写盘前已剥离）。
+fn is_host_guid(key: &str) -> bool {
+    key.len() == 38 && key.starts_with('{') && key.ends_with('}')
+}
+
+fn is_local_track_key(key: &str) -> bool {
+    key.starts_with(super::local_timeline::LOCAL_TRACK_PREFIX)
+        && key.len() > super::local_timeline::LOCAL_TRACK_PREFIX.len()
+        && key.len() <= 128
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// 从带/不带 namespace 的轨道 id 里取出本地键后缀。
+pub(crate) fn local_key(id: &str) -> Option<&str> {
+    let index = id.rfind(super::local_timeline::LOCAL_TRACK_PREFIX)?;
+    let key = &id[index..];
+    is_local_track_key(key).then_some(key)
+}
+
 #[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq)]
 pub struct TrackGroups {
     pub nodes: BTreeMap<String, GroupNode>,
@@ -27,9 +49,7 @@ impl TrackGroups {
             return Err("private track group budget exceeded".into());
         }
         for (guid, node) in &self.nodes {
-            if guid.len() != 38
-                || !guid.starts_with('{')
-                || !guid.ends_with('}')
+            if !(is_host_guid(guid) || is_local_track_key(guid))
                 || !(0..=10000).contains(&node.order)
             {
                 return Err("invalid private track group identity/order".into());
@@ -70,6 +90,23 @@ impl TrackGroups {
     /// 私有分组补的是**其余**轨道，也就是"REAPER 里不是父子、但用户希望在插件里按
     /// 一组处理"的场景。注意判据是"宿主是否给出了那条边"，不是"宿主是否呈现过这条
     /// 轨"：folder 之外的普通轨没有宿主父级，用户完全可以自己把它们编成一组。
+    /// 找某条轨道的分组节点：宿主轨按 GUID→timeline id 别名，本地轨按稳定键。
+    fn node_for_track<'a>(
+        &'a self,
+        track_id: &str,
+        aliases: &BTreeMap<String, String>,
+    ) -> Option<&'a GroupNode> {
+        if let Some((key, _)) = aliases.iter().find(|(_, id)| id.as_str() == track_id) {
+            if let Some(node) = self.nodes.get(key) {
+                return Some(node);
+            }
+        }
+        let local = local_key(track_id)?;
+        self.nodes
+            .iter()
+            .find(|(key, _)| local_key(key) == Some(local))
+            .map(|(_, node)| node)
+    }
     pub fn apply(
         &self,
         timeline: &mut TimelineState,
@@ -81,17 +118,24 @@ impl TrackGroups {
             .iter()
             .map(|track| track.id.clone())
             .collect::<BTreeSet<_>>();
+        // 本地轨的稳定键 → 当前时间线 id（可能带 namespace）。
+        let local_ids = timeline
+            .tracks
+            .iter()
+            .filter_map(|track| local_key(&track.id).map(|key| (key.to_owned(), track.id.clone())))
+            .collect::<BTreeMap<_, _>>();
         for track in &mut timeline.tracks {
             let host_owns_parent = host_folder_children.contains(&track.id);
-            let node = aliases
-                .iter()
-                .find(|(_, id)| **id == track.id)
-                .and_then(|(guid, _)| self.nodes.get(guid));
+            let node = self.node_for_track(&track.id, aliases);
             let private_parent = node
                 .and_then(|node| node.parent.as_ref())
-                .and_then(|guid| aliases.get(guid))
-                .filter(|id| ids.contains(*id))
-                .cloned();
+                .and_then(|parent| {
+                    aliases
+                        .get(parent)
+                        .cloned()
+                        .or_else(|| local_ids.get(parent.as_str()).cloned())
+                })
+                .filter(|id| ids.contains(id));
             if host_owns_parent {
                 // 保留 `present_host_inventory` 写下的边。
                 if private_parent.is_some() && private_parent != track.parent_id {
@@ -151,21 +195,27 @@ impl TrackGroups {
             .collect::<BTreeMap<_, _>>();
         let mut groups = Self::default();
         for track in &timeline.tracks {
-            let guid = by_id
-                .get(track.id.as_str())
-                .ok_or("track group requires verified host track GUID")?;
+            // 宿主轨必须有已校验 GUID；本地轨用自己的稳定键（写盘前剥离 namespace）。
+            let key = match by_id.get(track.id.as_str()) {
+                Some(guid) => guid.clone(),
+                None => local_key(&track.id)
+                    .ok_or("track group requires verified host track GUID")?
+                    .to_owned(),
+            };
             let parent = track
                 .parent_id
                 .as_deref()
                 .map(|id| {
-                    by_id
-                        .get(id)
-                        .cloned()
+                    if let Some(guid) = by_id.get(id) {
+                        return Ok(guid.clone());
+                    }
+                    local_key(id)
+                        .map(str::to_owned)
                         .ok_or("unknown private track group parent")
                 })
                 .transpose()?;
             groups.nodes.insert(
-                guid.clone(),
+                key.clone(),
                 GroupNode {
                     parent,
                     order: track.order,
@@ -184,11 +234,14 @@ impl TrackGroups {
         aliases: &BTreeMap<String, String>,
     ) -> Result<Self, String> {
         let mut result = self.clone();
-        for (guid, id) in aliases {
-            if let (Some(node), Some(track)) = (
-                result.nodes.get_mut(guid),
-                timeline.tracks.iter().find(|track| &track.id == id),
-            ) {
+        for track in &timeline.tracks {
+            let key = aliases
+                .iter()
+                .find(|(_, id)| id.as_str() == track.id)
+                .map(|(guid, _)| guid.clone())
+                .or_else(|| local_key(&track.id).map(str::to_owned));
+            let Some(key) = key else { continue };
+            if let Some(node) = result.nodes.get_mut(&key) {
                 node.compose = Some(track.compose_enabled);
                 node.algo = Some(track.pitch_analysis_algo.clone());
             }
@@ -476,5 +529,71 @@ mod tests {
             let track = timeline.tracks.iter().find(|t| t.id == id).unwrap();
             assert_eq!(track.parent_id.as_deref(), Some("a"), "track {id}");
         }
+    }
+
+    /// 本地轨以稳定键进入私有分组：宿主轨可挂在本地根下，capture 能原样恢复。
+    #[test]
+    fn local_track_keys_group_host_children_and_round_trip() {
+        let host = "{11111111-1111-1111-1111-111111111111}".to_owned();
+        let local = "local-track-1".to_owned();
+        let ns = "hfs-ui-1-2-";
+        let mut timeline: TimelineState = serde_json::from_value(serde_json::json!({
+            "tracks": [
+                {"id": format!("{ns}local-track-1"), "name": "Local", "order": 0},
+                {"id": "host-a", "name": "Host", "order": 1, "parent_id": format!("{ns}local-track-1")}
+            ],
+            "clips": [], "bpm": 120, "project_sec": 1
+        }))
+        .unwrap();
+        let aliases = BTreeMap::from([(host.clone(), "host-a".into())]);
+        let groups = TrackGroups {
+            nodes: BTreeMap::from([
+                (
+                    local.clone(),
+                    GroupNode {
+                        parent: None,
+                        order: 0,
+                        compose: None,
+                        algo: None,
+                    },
+                ),
+                (
+                    host.clone(),
+                    GroupNode {
+                        parent: Some(local.clone()),
+                        order: 1,
+                        compose: None,
+                        algo: None,
+                    },
+                ),
+            ]),
+        };
+        groups.validate().unwrap();
+        groups.apply(&mut timeline, &aliases, &BTreeSet::new());
+        let child = timeline
+            .tracks
+            .iter()
+            .find(|track| track.id == "host-a")
+            .unwrap();
+        assert_eq!(
+            child.parent_id.as_deref(),
+            Some(format!("{ns}local-track-1").as_str())
+        );
+
+        // 重新捕获（写盘前稳定键）应得到同一张分组表。
+        let captured = TrackGroups::capture(&timeline, &aliases).unwrap();
+        assert_eq!(captured.nodes.get(&local).unwrap().parent, None);
+        assert_eq!(
+            captured.nodes.get(&host).unwrap().parent.as_deref(),
+            Some(local.as_str())
+        );
+        let decoded: TrackGroups =
+            serde_json::from_slice(&serde_json::to_vec(&captured).unwrap()).unwrap();
+        decoded.validate().unwrap();
+
+        // 本地键的环同样被拒绝。
+        let mut cyclic = decoded;
+        cyclic.nodes.get_mut(&local).unwrap().parent = Some(host);
+        assert!(cyclic.validate().is_err());
     }
 }

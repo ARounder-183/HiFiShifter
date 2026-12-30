@@ -19,7 +19,7 @@
  *   （Bug 修复，2026-06-30）。
  */
 import { formatGainDbLabel, gainKnobAngleDeg } from "../../../../utils/gainDb";
-import { canEditItemGain } from "../../../../services/hostCapabilities";
+import { canEditItemGainOrigin } from "../../../../services/hostCapabilities";
 import {
     resolveTimelineClipHeaderVisibility,
     type TimelineClipHeaderContentKind,
@@ -538,6 +538,7 @@ export function buildTimelineClipVisualStyle(args: {
      * 片段内容类型。缺省 audio；isPitchAdjustment 仅保留给旧调用点。
      */
     contentKind?: TimelineClipHeaderContentKind;
+    origin?: "host_audio" | "host_midi" | "local_audio" | "local_midi";
     /**
      * 预览身份（与 contentKind 正交）：决定是否挂 `SRC` / `MIDI` 徽标。
      *
@@ -681,7 +682,9 @@ export function buildTimelineClipVisualStyle(args: {
         showMidiBadge,
     } = resolveTimelineClipHeaderVisibility(args.widthPx, contentKind, args.identityKind ?? null);
     // ARA-only 宿主读不到 item D_VOL：旋钮不显示（读数由 gainEditable 兜底）。
-    const gainEditable = canEditItemGain();
+    const gainEditable = args.origin
+        ? canEditItemGainOrigin(args.origin)
+        : canEditItemGainOrigin("host_audio");
     const showGainKnob = gainKnobAllowed && gainEditable;
     const showChainBadge = showChain && args.groupId != null;
 

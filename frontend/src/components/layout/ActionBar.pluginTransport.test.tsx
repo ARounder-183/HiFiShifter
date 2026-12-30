@@ -125,9 +125,14 @@ test("plugin transport hints name the host instead of leaving a hardcoded title"
  * `set_project_timeline_settings` 真正支持它，因此必须保持可用。
  */
 test("plugin mode does not render the host-owned tempo, meter and metronome controls", async () => {
-    window.__HFS_PLUGIN_BOOTSTRAP__ = { version: 1, viewId: "meter", transportControl: true };
+    window.__HFS_PLUGIN_BOOTSTRAP__ = {
+        version: 1,
+        viewId: "meter",
+        transportControl: true,
+        tempoAuthority: "host_map",
+    };
     await render();
-    // BPM / 拍号的输入框整块消失（不再有"禁用但占位"的输入框）。
+    // 宿主提供完整 tempo map 时，BPM / 拍号归宿主所有，输入框整块消失。
     const inputs = Array.from(container.querySelectorAll<HTMLInputElement>("input")).map(
         (input) => input.value,
     );

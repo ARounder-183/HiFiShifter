@@ -4,6 +4,9 @@ import {
     isPluginMode,
     canCreateHostTracks,
     canGroupPluginTracks,
+    localTimelineCapabilities,
+    trackOrigin,
+    canEditTrackOrigin,
 } from "../../../../services/hostCapabilities";
 import {
     addTrackRemote,
@@ -69,14 +72,22 @@ export function useTimelineTrackActions({
     );
     const handleRemoveTrack = React.useCallback(
         (trackId: string) => {
-            if (isPluginMode()) return;
+            if (isPluginMode()) {
+                const track = sessionRef.current.tracks.find((entry) => entry.id === trackId);
+                if (!canEditTrackOrigin(trackOrigin(track))) return;
+            }
             dispatch(removeTrackRemote(trackId));
         },
-        [dispatch],
+        [dispatch, sessionRef],
     );
     const handleMoveTrack = React.useCallback(
         (payload: { trackId: string; targetIndex: number; parentTrackId: string | null }) => {
-            if (isPluginMode() && !canGroupPluginTracks()) return;
+            if (isPluginMode()) {
+                const track = sessionRef.current.tracks.find(
+                    (entry) => entry.id === payload.trackId,
+                );
+                if (!canEditTrackOrigin(trackOrigin(track)) && !canGroupPluginTracks()) return;
+            }
             dispatch(
                 moveTrackRemote({
                     trackId: payload.trackId,
@@ -85,7 +96,7 @@ export function useTimelineTrackActions({
                 }),
             );
         },
-        [dispatch],
+        [dispatch, sessionRef],
     );
     const handleToggleTrackMute = React.useCallback(
         (trackId: string, nextMuted: boolean) => {
@@ -148,19 +159,30 @@ export function useTimelineTrackActions({
         [dispatch, setTrackVolumeUi],
     );
     const handleAddTrack = React.useCallback(() => {
-        // 插件里"添加轨道"建的是**宿主**轨道（`create_host_track`），不是插件自己的
-        // 轨道；后者的命令被 `pluginAllowsAction` 的 `track.*` 规则挡掉。新建的宿主
-        // 轨道没有音频，所以这个 FX 实例暂时还是空的 —— 菜单文案已经写明这一点。
+        // 插件里"添加轨道"在 ARA+REAPER 下建**宿主**轨道（`create_host_track`）；
+        // Capture / ARA-only 没有宿主建轨能力，改走本地轨道（`add_track`）。
         if (isPluginMode()) {
-            if (!canCreateHostTracks()) return;
-            void dispatch(createHostTrackRemote());
+            if (canCreateHostTracks()) {
+                void dispatch(createHostTrackRemote());
+                return;
+            }
+            if (localTimelineCapabilities().trackCreate) {
+                dispatch(addTrackRemote({}));
+            }
             return;
         }
         dispatch(addTrackRemote({}));
     }, [dispatch]);
+    const handleAddLocalTrack = React.useCallback(() => {
+        if (!isPluginMode() || !localTimelineCapabilities().trackCreate) return;
+        dispatch(addTrackRemote({}));
+    }, [dispatch]);
     const handleTrackColorChange = React.useCallback(
         (trackId: string, color: string) => {
-            if (isPluginMode()) return;
+            if (isPluginMode()) {
+                const track = sessionRef.current.tracks.find((entry) => entry.id === trackId);
+                if (!canEditTrackOrigin(trackOrigin(track))) return;
+            }
             dispatch(
                 setTrackStateRemote({
                     trackId,
@@ -168,7 +190,7 @@ export function useTimelineTrackActions({
                 }),
             );
         },
-        [dispatch],
+        [dispatch, sessionRef],
     );
     const handleTrackAlgoChange = React.useCallback(
         (trackId: string, algo: string) => {
@@ -183,7 +205,10 @@ export function useTimelineTrackActions({
     );
     const handleTrackNameChange = React.useCallback(
         (trackId: string, name: string) => {
-            if (isPluginMode()) return;
+            if (isPluginMode()) {
+                const track = sessionRef.current.tracks.find((entry) => entry.id === trackId);
+                if (!canEditTrackOrigin(trackOrigin(track))) return;
+            }
             dispatch(setTrackName({ trackId, name }));
             dispatch(
                 setTrackStateRemote({
@@ -192,7 +217,7 @@ export function useTimelineTrackActions({
                 }),
             );
         },
-        [dispatch],
+        [dispatch, sessionRef],
     );
     const handleDuplicateTrack = React.useCallback(
         (trackId: string) => {
@@ -341,6 +366,7 @@ export function useTimelineTrackActions({
         handleTrackVolumeUiChange,
         handleTrackVolumeCommit,
         handleAddTrack,
+        handleAddLocalTrack,
         handleTrackColorChange,
         handleTrackAlgoChange,
         handleTrackNameChange,

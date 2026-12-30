@@ -73,6 +73,7 @@ import { withStage } from "../../../../services/mainThreadBeacon";
 
 type SparseRenderClip = {
     id: string;
+    origin?: "host_audio" | "host_midi" | "local_audio" | "local_midi";
     trackId: string;
     name: string;
     startSec: number;
@@ -220,6 +221,7 @@ export interface MidiTakePreviewLane {
 
 export type TimelineCanvasClipModel = {
     id: string;
+    origin?: "host_audio" | "host_midi" | "local_audio" | "local_midi";
     trackId: string;
     name: string;
     leftPx: number;
@@ -1434,6 +1436,7 @@ function buildSparseClipRenderModelInner(args: {
             const identity = resolveMidiPreviewIdentity(clip);
             return {
                 id: clip.id,
+                origin: clip.origin,
                 trackId: clip.trackId,
                 name: clipDisplayName(clip),
                 leftPx: secToContentPx(args.axis, clip.startSec),

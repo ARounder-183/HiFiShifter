@@ -201,6 +201,7 @@ export function mapTimelineTracks(tracks: TimelineState["tracks"]): TrackInfo[] 
         composeEnabled: Boolean(track.compose_enabled),
         pitchAnalysisAlgo: String(track.pitch_analysis_algo ?? "nsf_hifigan_onnx"),
         color: track.color || undefined,
+        trackOrigin: track.track_origin,
     }));
 }
 

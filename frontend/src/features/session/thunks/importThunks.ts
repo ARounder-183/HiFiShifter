@@ -26,10 +26,10 @@ import { computeClipNormalizationGain } from "../clipNormalization";
 import { trackNameForMedia } from "../mediaTrackName";
 import { waveformMipmapStore } from "../../../utils/waveformMipmapStore";
 import {
-    canCreateHostMidi,
     canCreateLocalMidi,
     hostMode,
     isPluginMode,
+    midiTarget,
 } from "../../../services/hostCapabilities";
 import { paramsApi } from "../../../services/api/params";
 import {
@@ -1602,7 +1602,9 @@ export const importMidiDirectRemote = createAsyncThunk(
         const importKeySignature = tempo?.keySignature;
 
         if (hostMode() === "plugin") {
-            if (canCreateHostMidi()) {
+            const target =
+                payload.asLocalClip && canCreateLocalMidi() ? "local_clip" : midiTarget();
+            if (target === "host_item") {
                 const created = await webApi.importMidiAsHostTake(
                     plan.midiPath,
                     plan.trackIndices,
@@ -1634,7 +1636,7 @@ export const importMidiDirectRemote = createAsyncThunk(
                     notesCount: plan.notesCount,
                 };
             }
-            if (canCreateLocalMidi()) {
+            if (target === "local_clip") {
                 // Capture：宿主没有 MIDI item 概念，落到插件自有的本地 MIDI 片段
                 // （`CaptureEdits.midi_clips`）—— 与独立 App 走同一个 thunk。
                 const result = await dispatch(

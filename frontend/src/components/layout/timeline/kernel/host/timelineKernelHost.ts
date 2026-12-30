@@ -630,6 +630,10 @@ export interface KernelDragModifiers {
 export interface TimelineKernelInteractions {
     /** 插件由宿主拥有几何，内核仍显示原clip并允许选择和参数手势。 */
     readonly geometryReadOnly?: boolean;
+    /** 按片段来源判定几何只读；优先于全局布尔。 */
+    readonly isClipGeometryReadOnly?: (clipId: string) => boolean;
+    /** 按片段来源判定淡变曲率只读；优先于全局布尔。 */
+    readonly isClipFadeCurvatureReadOnly?: (clipId: string) => boolean;
     /**
      * 形状/曲率不可写（宿主轴版本读不出来，或片段几何只读）。
      *
@@ -2513,6 +2517,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             if (list === undefined) continue;
             list.push({
                 id: clip.id,
+                origin: clip.origin,
                 trackId: clip.trackId,
                 startSec: clip.startSec,
                 lengthSec: clip.lengthSec,
@@ -4342,6 +4347,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             name: clip.name ?? "",
             fontFamily: resolveFontFamily(),
             contentKind: clip.contentKind,
+            origin: clip.origin,
             identityKind: clip.previewIdentityKind ?? null,
             midiPreviewEnabled: clip.midiPreviewEnabled === true,
             groupId: clip.groupId,
@@ -4451,8 +4457,13 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         const overlapClickClipId = press.plainControlClick
             ? (press.selectionClipId ?? undefined)
             : undefined;
-        if (hit.kind === "clip" && interactions?.geometryReadOnly) {
-            const intercepted = interactions.onClipPointerDownIntercept?.({
+        const clipGeometryReadOnly =
+            hit.kind === "clip"
+                ? (interactions?.isClipGeometryReadOnly?.(hit.clip.id) ??
+                  interactions?.geometryReadOnly)
+                : false;
+        if (hit.kind === "clip" && clipGeometryReadOnly) {
+            const intercepted = interactions?.onClipPointerDownIntercept?.({
                 clipId: hit.clip.id,
                 clientX: event.clientX,
                 clientY: event.clientY,
@@ -4464,7 +4475,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                 // 修饰键走统一解析（可改绑 / 互斥 / 物理 Alt 旁路），与其它
                 // onSelectClip 调用点同一契约；写死 Ctrl/Shift 会绕过用户的改绑。
                 const selectionMods = resolveSelectionMods(event);
-                interactions.onSelectClip?.(
+                interactions?.onSelectClip?.(
                     overlapClickClipId ?? hit.clip.id,
                     selectionMods.multiSelectToggleActive,
                     selectionMods.rangeSelectActive,
@@ -4550,7 +4561,10 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                         : hit.fadeIsLine === true
                           ? [{ clipId: hit.clip.id, isOut: hit.region === "fade-out-corner" }]
                           : null;
-                    if (sides !== null && !interactions?.fadeCurvatureReadOnly) {
+                    const fadeReadOnly =
+                        interactions?.isClipFadeCurvatureReadOnly?.(hit.clip.id) ??
+                        interactions?.fadeCurvatureReadOnly;
+                    if (sides !== null && !fadeReadOnly) {
                         event.preventDefault();
                         interactions?.onResetFadeCurvature?.(sides);
                         return;
@@ -6666,6 +6680,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             const clipWidthPx = Math.max(1, clip.lengthSec * view.pxPerSec);
             const hitClip: HitTestClip = {
                 id: clip.id,
+                origin: clip.origin,
                 trackId: clip.trackId,
                 startSec: clip.startSec,
                 lengthSec: clip.lengthSec,

@@ -50,6 +50,7 @@ APP_LIB = ROOT / "backend" / "src-tauri" / "src" / "lib.rs"
 PLUGIN_ACTOR = ROOT / "backend" / "hifishifter-plugin" / "src" / "editor" / "commands.rs"
 PLUGIN_EDITOR_UI = ROOT / "backend" / "hifishifter-plugin" / "src" / "editor" / "gui" / "client.rs"
 PLUGIN_CAPTURE = ROOT / "backend" / "hifishifter-plugin" / "src" / "capture" / "commands.rs"
+PLUGIN_LOCAL_EDIT = ROOT / "backend" / "hifishifter-plugin" / "src" / "editor" / "local_edit.rs"
 # Comparisons in client.rs such as `request["command"] == protocol::PAGE_READY`
 # use constants; the constant values are declared in protocol.rs (plugin_ready
 # is the page's first sentence, plugin_heap its self-reported memory info).
@@ -68,30 +69,22 @@ APP_ONLY_COMMANDS = frozenset({
     "acknowledge_mcp_view",
     "add_clip",
     "add_clip_take_from_media",
-    "add_track",
     "add_track_tree",
     "analyze_clip_silence",
     "attach_midi_pitch_source",
     "cancel_background_render",
     "check_source_files_changed",
     "clear_gain_preview",
-    "clear_render_cache",
     "close_track_gaps",
     "close_window",
-    "collect_folder_media",
-    "convert_clips_to_pitch_reference",
     "copy_timeline_tracks",
     "create_clips_bulk",
-    "create_directory",
     "create_midi_clip",
     "cycle_clip_takes",
-    "delete_paths",
     "duplicate_clip_take",
     "duplicate_track",
     "explode_clip_takes",
-    "get_audio_file_info",
     "get_auto_backup_settings",
-    "get_media_audio_streams",
     "get_mcp_guide_info",
     "get_mcp_status",
     "get_mcp_view",
@@ -101,7 +94,6 @@ APP_ONLY_COMMANDS = frozenset({
     "get_recording_settings",
     "get_recording_state",
     "get_render_cache_stats",
-    "get_root_mix_waveform_peaks_segment",
     "glue_clips",
     "has_reaper_clipboard",
     "host_link_list",
@@ -115,12 +107,9 @@ APP_ONLY_COMMANDS = frozenset({
     "import_project_dialog",
     "import_reaper_project",
     "import_vocalshifter_project",
-    "list_directory",
     "load_default_model",
     "load_model",
     "mark_frontend_ready",
-    "move_clip",
-    "move_clips",
     "new_project",
     "open_audio_dialog_for_source",
     "open_project",
@@ -134,18 +123,14 @@ APP_ONLY_COMMANDS = frozenset({
     "pick_output_path",
     "pick_project_save_path",
     "process_audio",
-    "read_audio_preview",
     "record_param_selection_step",
     "remove_clip_silence",
     "remove_clip_take",
-    "remove_track",
     "rename_clip_take",
-    "rename_path",
     "replace_clip_source",
     "replace_midi_clip_data",
     "replace_midi_take",
     "reveal_export_paths",
-    "reveal_paths_in_file_manager",
     "run_timed_auto_backup",
     "save_auto_backup_settings",
     "save_output_to_location",
@@ -155,12 +140,8 @@ APP_ONLY_COMMANDS = frozenset({
     "save_recording_settings",
     "save_separated",
     "scan_and_convert_fake_stereo",
-    "search_files_recursive",
     "search_source_file_replacements",
-    "select_track",
     "set_clip_active_take",
-    "set_clip_state",
-    "set_clips_state_bulk",
     "set_gain_preview",
     "set_mcp_enabled",
     "set_mcp_permissions",
@@ -172,7 +153,6 @@ APP_ONLY_COMMANDS = frozenset({
     "set_system_bars",
     "start_background_render",
     "start_recording",
-    "stat_paths",
     "stop_recording",
     "synthesize",
     "test_mcp_connection",
@@ -221,6 +201,8 @@ PLUGIN_ONLY_COMMANDS = frozenset({
     "plugin_refresh",
     "plugin_ui_ready",
     "replace_midi_host_take",
+    "reset_capture_arrangement",
+    "resolve_native_file",
 })
 
 
@@ -256,6 +238,11 @@ def plugin_commands(*sources: str) -> set[str]:
     commands: set[str] = set()
     for source in sources:
         commands |= set(re.findall(r'"([A-Za-z0-9_]+)"\s*=>', source))
+        # Multi-line match-arm alternations:
+        #   "a" | "b"
+        #   | "c" => ...
+        for group in re.findall(r'((?:"[A-Za-z0-9_]+"\s*\|\s*)*"[A-Za-z0-9_]+")\s*=>', source):
+            commands |= set(re.findall(r'"([A-Za-z0-9_]+)"', group))
         commands |= set(re.findall(r'Some\("([A-Za-z0-9_]+)"\)', source))
         commands |= set(re.findall(r'Some\(command @ \(([^)]*)\)\)', source))
         # The multi-arm forms above only capture the first alternative; collect the
@@ -284,6 +271,11 @@ def main() -> int:
     plugin = plugin_commands(
         read(PLUGIN_ACTOR), read(PLUGIN_EDITOR_UI), read(PLUGIN_CAPTURE)
     )
+    # Local-timeline editing is dispatched inside `local_edit.rs` through match
+    # arms like `"move_clip" | "split_clip" => ...`; scan its quoted command
+    # names (the general regex only catches the final alternative).
+    local_edit = read(PLUGIN_LOCAL_EDIT)
+    plugin |= set(re.findall(r'"([A-Za-z0-9_]+)"(?=\s*(?:\||=>))', local_edit))
     known = app | plugin
 
     missing = sorted(methods - known)

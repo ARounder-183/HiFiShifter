@@ -212,6 +212,7 @@ export const zhCN = {
     import_project_tempo_map_unavailable: "当前工程已有速度映射，导入工程的速度映射将被跳过。",
     import_project_import: "导入",
     menu_import_midi: "导入 MIDI...",
+    menu_import_midi_local: "导入为本地 MIDI 片段",
     menu_import_midi_tempo_map: "从 MIDI 导入速度映射...",
     menu_import_external_project: "导入外部工程",
     menu_clone_selected_track: "克隆选中轨道",
@@ -569,6 +570,19 @@ export const zhCN = {
     common_tracks: "轨道",
     track_add: "添加轨道",
     track_add_host: "添加宿主轨道",
+    track_add_local: "添加本地轨道",
+    track_local_badge: "仅插件内",
+    clip_local_badge: "插件内 MIDI",
+    selection_mixed_origins: "选区混合了宿主与插件内项目。请只选择同一类后继续。",
+    capture_audio_import_blocked: "Capture 不支持外部音频导入，请拖入 MIDI 或通过宿主导入音频。",
+    plugin_media_import_unavailable: "当前宿主不允许向插件导入媒体。",
+    native_file_path_unavailable: "无法读取拖入文件的磁盘路径，请改用“文件”菜单导入。",
+    capture_reset_action: "重置捕获编排",
+    capture_reset_title: "重置捕获编排？",
+    capture_reset_desc:
+        "对捕获片段的位置、裁剪、分割与删除将被丢弃，编排会重新跟随最新捕获。插件内 MIDI 片段与本地轨道会保留。",
+    capture_reset_confirm: "重置",
+    capture_reset_done: "捕获编排已重置。",
     track_remove_selected: "删除选中轨道",
     param_editor_short: "参数编辑器",
     param_toolbar_more: "更多参数",
@@ -2057,6 +2071,7 @@ export const zhCN = {
     history_op_import_vocalshifter: "导入 VocalShifter 工程",
     history_op_recording: "录音",
     history_op_batch: "批量操作",
+    history_op_reset_capture: "重置捕获编排",
 
     // ---- 颤音预设 ---------------------------------------------------------
     // 预设按**听感**命名而不是按波形命名：用户找的是"演歌那种颤音"，

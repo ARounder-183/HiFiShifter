@@ -69,7 +69,7 @@ impl EditorSession {
     /// Mark that audio work is pending and advance its sequence first. The
     /// actor compares the sequence against the request it acknowledged so a
     /// request arriving mid-render is never cleared by that render's completion.
-    pub(super) fn request_render(&self) {
+    pub(in crate::editor) fn request_render(&self) {
         self.render_request_seq.fetch_add(1, Ordering::AcqRel);
         self.render_requested.store(true, Ordering::Release);
     }

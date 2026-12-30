@@ -13,6 +13,15 @@
  * `TimelineViewportAccess`，由它内部区分「原生 scroller / 内核自绘滚动」。
  */
 import { createDebugLogger } from "../../../../utils/debugLog";
+import { listen as listenHostEvent } from "../../../../services/hostEvents";
+import {
+    isPluginMode,
+    canImportHostAudio,
+    timelineMode,
+} from "../../../../services/hostCapabilities";
+import { notifyPanel } from "../../../../utils/appNoticeBus";
+import { translateOutsideReact } from "../../../../i18n/I18nProvider";
+import { markNativeFileDragEvent } from "../dnd";
 import { isHostControlledError, loadStandaloneWindowApi } from "../../../../services/hostWindow";
 import { tauriDragPositionToClient } from "../../../../utils/tauriDragPosition";
 import { useEffect, useLayoutEffect, useRef } from "react";
@@ -49,6 +58,7 @@ const LAST_ROW_NEW_TRACK_FRACTION = 1;
 /** 时间轴拖入伪影（ghost）的会话状态。 */
 export type TimelineDropPreview = {
     path: string;
+    token?: string;
     fileName: string;
     trackId: string | null;
     startSec: number;
@@ -159,6 +169,7 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
         onMidiDrop,
     } = args;
 
+    const dndLog = createDebugLogger("dnd");
     const tauriDraggedPathRef = useRef<string | null>(null);
     const tauriLastDropPathRef = useRef<string | null>(null);
     const tauriDropHandledAtRef = useRef<number>(0);
@@ -306,12 +317,378 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
         };
     });
 
+    /**
+     * 原生拖放事件的统一处理（Tauri 独立 App 与插件 macOS/Linux 的
+     * `native_file_drag` 共用）。输入只有 phase / paths / 视口 CSS 坐标。
+     */
+    const handleNativeDragEvent = async (
+        payload:
+            | {
+                  type?: string;
+                  event?: string;
+                  paths?: string[];
+                  position?: { x?: number; y?: number };
+                  pos?: { x?: number; y?: number };
+                  cursorPosition?: { x?: number; y?: number };
+              }
+            | undefined,
+    ) => {
+        const {
+            dropTrackIdFromClientY: dropTrackAt,
+            dropTrackIndexFromClientY: dropTrackIndex,
+            dropRowFractionFromClientY: dropRowFraction,
+            rowTopForTrackId: rowTopFor,
+            trackIdFromClientY: trackAt,
+            dropHeaderWidthPx: dropHeaderWidth,
+        } = geometryRef.current;
+        const type = String(payload?.type ?? payload?.event ?? "");
+        const paths: string[] = Array.isArray(payload?.paths) ? payload.paths : [];
+
+        dndLog.log("[dnd] tauri event", {
+            type,
+            pathsCount: paths.length,
+            hasPosition: Boolean(payload?.position ?? payload?.pos ?? payload?.cursorPosition),
+        });
+
+        const bounds = viewport.getRect();
+        const pos = (payload?.position ?? payload?.pos ?? payload?.cursorPosition) as
+            { x?: number; y?: number } | undefined;
+        const { clientX, clientY } = tauriDragPositionToClient(pos);
+        const fallbackBeat = sessionRef.current.playheadSec ?? 0;
+        const rawDropTrackId = clientY !== undefined ? (dropTrackAt ?? trackAt)(clientY) : null;
+        /*
+         * 拖放落点与「普通左键命中的轨道」用的是两套越界语义：
+         * 后者对轨道下方返回 null，前者需要 `tracks.length` 才能把
+         * 预览画在幽灵行、并让导入落到新轨。这里取不到专用解析器时
+         * （旧测试 / 旧调用方）才退回原函数。
+         */
+        const dropTrackIndexValue =
+            clientY !== undefined && dropTrackIndex !== undefined ? dropTrackIndex(clientY) : null;
+        const dropTrackId =
+            dropTrackIndexValue !== null &&
+            (dropTrackIndexValue > sessionRef.current.tracks.length ||
+                (dropTrackIndexValue === sessionRef.current.tracks.length &&
+                    (dropRowFraction?.(clientY ?? 0) ?? 0) >= LAST_ROW_NEW_TRACK_FRACTION))
+                ? null
+                : rawDropTrackId;
+        const trackId = dropTrackId;
+        /* 落点吸附：与时间轴拖动同一条网格（预览左缘即被吸附边）。 */
+        const snapDropBeat = (sec: number, atTrackId: string | null) =>
+            snapTimeline && sessionRef.current.timelineSnap.enabled
+                ? snapTimeline(sec, "clip", {
+                      anchorTrackId: atTrackId,
+                      originSec: sec,
+                      highlight: { sources: [{ trackId: atTrackId }] },
+                  })
+                : sec;
+        /*
+         * 接收者由位置决定（I26）。三条分支：
+         * - 位置未知（平台不报坐标）⇒ 沿用历史行为，落到时间轴；
+         * - 落在视口或轨道头上 ⇒ 用 `resolveDropTarget` 给出的落点；
+         * - 落在别处（参数编辑器 / 面板外）⇒ **不是我的**，预览清掉、drop 不处理。
+         */
+        const hasPosition = clientX !== undefined && clientY !== undefined;
+        const regionPlan =
+            hasPosition && bounds
+                ? dropTargetAt({
+                      clientX,
+                      clientY,
+                      bounds,
+                      headerWidthPx: dropHeaderWidth,
+                      trackIdAt: () => dropTrackId,
+                      snap: snapDropBeat,
+                  })
+                : null;
+        const outsideTimeline = regionPlan !== null && regionPlan.target === null;
+        const beat = regionPlan?.target?.startSec ?? fallbackBeat;
+
+        const primaryPath = paths.length > 0 ? paths[0] : null;
+
+        // 改用 $O(1)$ 零内存分配的切片
+        function fileNameFromPath(p: string) {
+            const slashIdx = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
+            return slashIdx >= 0 ? p.substring(slashIdx + 1) : p;
+        }
+
+        if (type === "enter" || type === "over") {
+            if (primaryPath) {
+                tauriDraggedPathRef.current = primaryPath;
+                /*
+                 * MIDI 也要探：伪影的宽度就是素材跨度。旧实现给 MIDI 一个
+                 * 字面量 2 秒（注释写的是"不需要预加载时长"）—— 那是把
+                 * "不需要解码"当成了"不需要知道长度"。
+                 */
+                const primaryAction = detectExternalPathAction(primaryPath);
+                if (primaryAction === "importAudio") {
+                    ensureDropPreviewDuration(primaryPath, "importAudio");
+                } else if (primaryAction === "importMidi") {
+                    ensureDropPreviewDuration(primaryPath, "importMidi");
+                }
+            }
+            /*
+             * 指针不在时间轴上（参数编辑器 / 面板外）⇒ 预览必须消失。
+             * 旧实现只看"有没有路径"，于是拖到参数编辑器上时时间轴仍然
+             * 画着一条落点预览 —— 用户以为文件会落在那里。
+             */
+            if (outsideTimeline) {
+                previewPositionRef.current = null;
+                writeDropPreview(null);
+                clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
+                return;
+            }
+            /*
+             * 副作用（DOM 直写、时长探测、文件名提取）全部放在
+             * updater 之外：updater 只允许做纯状态计算。`prev`
+             * 取自同步镜像 ref —— 高频 move 事件之间 React 可能
+             * 尚未提交，读 props 会过期。
+             */
+            const prev = dropPreviewStateRef.current;
+            const path = primaryPath ?? tauriDraggedPathRef.current ?? prev?.path ?? null;
+            if (!path) return;
+            // 准入判据：只接受媒体 / 工程（含 -bak）/ 外部工程 / MIDI。
+            // 未知扩展名不再显示预览（此前它会一路穿透到音频导入分支）。
+            if (!isAcceptedDropPath(path)) {
+                previewPositionRef.current = null;
+                writeDropPreview(null);
+                return;
+            }
+            const action = detectExternalPathAction(path);
+            if (action !== "importAudio" && action !== "importMidi") {
+                previewPositionRef.current = null;
+                writeDropPreview(null);
+                return;
+            }
+            // Capture / 无媒体导入能力的宿主：音频不画落点预览（drop 时会给出说明）。
+            if (action === "importAudio" && isPluginMode() && !canImportHostAudio()) {
+                previewPositionRef.current = null;
+                writeDropPreview(null);
+                clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
+                return;
+            }
+
+            const prevKnown =
+                prev && prev.path === path && prev.durationSec > 0
+                    ? prev.durationSec
+                    : initialDropPreviewDurationSec(path, action);
+            previewPositionRef.current = { path, trackId, startSec: beat };
+            applyPreviewPosition();
+            if (dropPreviewRef.current && (prev || prevKnown > 0)) {
+                dropPreviewRef.current.style.left = `${Math.max(0, beat * pxPerSecRef.current)}px`;
+                dropPreviewRef.current.style.top = `${rowTopFor(trackId) + 8}px`;
+                dropPreviewRef.current.style.width = `${getDropPreviewWidthPx(prevKnown)}px`;
+            }
+
+            if (!prev || prev.trackId !== trackId || prev.path !== path) {
+                // 仅仅在真正需要更新对象时，才执行提取文件名的操作
+                writeDropPreview({
+                    path,
+                    fileName: prev?.path === path ? prev.fileName : fileNameFromPath(path),
+                    trackId,
+                    startSec: beat,
+                    /*
+                     * 伪影宽度 = 素材的真实跨度。MIDI 走摘要命令
+                     * （`read_midi_file_summary`），探到之前先用占位宽度：
+                     * 写死 2 秒会让 8 秒的素材在松手时"突然变长"。
+                     */
+                    durationSec: prevKnown,
+                });
+            }
+            return;
+        }
+
+        if (type === "leave") {
+            previewPositionRef.current = null;
+            tauriDraggedPathRef.current = null;
+            writeDropPreview(null);
+            clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
+            return;
+        }
+
+        if (type === "drop") {
+            // Claim the native drop before statPaths yields. DOM drop can
+            // arrive during that await and must not import a second clip.
+            tauriDropHandledAtRef.current = Date.now();
+            previewPositionRef.current = null;
+            clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
+            /*
+             * 落在别人身上 ⇒ 什么都不做。这是 I26 的核心：参数编辑器的
+             * 监听与这里会收到**同一个**原生事件，两边都"尽力而为"的结果
+             * 是一个 .mid 被导入两次（一次成片段、一次成音高曲线）。
+             */
+            if (outsideTimeline) {
+                writeDropPreview(null);
+                return;
+            }
+            if (primaryPath) {
+                tauriDraggedPathRef.current = primaryPath;
+                tauriLastDropPathRef.current = primaryPath;
+            }
+            if (primaryPath) {
+                const dropAction = detectExternalPathAction(primaryPath);
+                if (dropAction === "importAudio") {
+                    ensureDropPreviewDuration(primaryPath, "importAudio");
+                } else if (dropAction === "importMidi") {
+                    ensureDropPreviewDuration(primaryPath, "importMidi");
+                }
+            }
+            writeDropPreview(null);
+
+            // Capture / 无媒体导入能力的宿主：外部音频（含目录）一律拒绝并说明原因；
+            // MIDI 仍按 midiTarget 导入。
+            const audioBlocked = isPluginMode() && !canImportHostAudio();
+            const notifyBlocked = () =>
+                notifyPanel(
+                    translateOutsideReact(
+                        timelineMode() === "capture"
+                            ? "capture_audio_import_blocked"
+                            : "plugin_media_import_unavailable",
+                    ),
+                    { tone: "danger", holdMs: 0 },
+                );
+
+            // ── 统一准入 + 分类（缺陷修复点）──────────────────────
+            // 此前：只对"已知的非音频种类"特殊处理，**未知扩展名穿透**到
+            // 音频导入默认分支；多文件更是把全部路径无差别转发，MIDI /
+            // 工程 / 无关文件都被当成 Clip 导入。
+            // 现在：先按 `partitionDroppedPaths` 分类，只放行白名单内的
+            // 类型（媒体 / 工程含 -bak / 外部工程 / MIDI / 目录），其余整体丢弃。
+            //
+            // 目录类型只能问文件系统：路径字符串看不出它是不是目录。一次
+            // 批量查询，拖入 20 项也只发一次 IPC。查询失败按"都不是目录"
+            // 处理 —— 与改动前的行为一致，不会凭空建轨道。
+            let directories: ReadonlySet<string> = new Set<string>();
+            try {
+                const stats = await fileBrowserApi.statPaths(paths);
+                directories = new Set(stats.filter((stat) => stat.isDir).map((stat) => stat.path));
+            } catch {
+                /* 见上：降级为"没有目录" */
+            }
+            const partition = partitionDroppedPaths(paths, { directories });
+            if (partition.rejectedPaths.length > 0) {
+                dndLog.info(
+                    "[dnd] rejected the drop (type not in the accepted allowlist):",
+                    partition.rejectedPaths,
+                );
+            }
+
+            // 工程文件优先：一次拖放只打开一个（打开会替换当前会话）。
+            if (partition.projectPath !== null) {
+                tauriDropHandledAtRef.current = Date.now();
+                tauriDraggedPathRef.current = null;
+                tauriLastDropPathRef.current = null;
+                const kind = detectExternalPathAction(partition.projectPath);
+                if (
+                    kind !== null &&
+                    kind !== "importAudio" &&
+                    kind !== "importMidi" &&
+                    kind !== "importFolder"
+                ) {
+                    emitExternalFileAction(kind, partition.projectPath);
+                }
+                return;
+            }
+
+            // 目录：展开成媒体文件后按所选模式导入。选项对话框与默认值的
+            // 决定权在 `FolderImportHost`（只有一个对话框状态）。
+            // 目录里的散文件（同时拖入的媒体文件）一并交给它，避免
+            // "目录进对话框、文件走另一条路"这种分叉。
+            if (partition.folderPaths.length > 0) {
+                tauriDropHandledAtRef.current = Date.now();
+                tauriDraggedPathRef.current = null;
+                tauriLastDropPathRef.current = null;
+                writeDropPreview(null);
+                if (audioBlocked) {
+                    notifyBlocked();
+                    clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
+                    return;
+                }
+                emitFolderImportRequest({
+                    dirs: [...partition.folderPaths],
+                    looseFiles: [...partition.mediaPaths],
+                    trackId,
+                    startSec: beat,
+                    insertIndex: rootIndexAtDrop(sessionRef.current.tracks, trackId),
+                });
+                clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
+                return;
+            }
+
+            const midiPath = partition.midiPaths[0] ?? null;
+            if (midiPath !== null) {
+                tauriDropHandledAtRef.current = Date.now();
+                tauriDraggedPathRef.current = null;
+                tauriLastDropPathRef.current = null;
+                writeDropPreview(null);
+                /*
+                 * 落点在时间轴之外（参数编辑器 / 面板外）⇒ 留给对应的接收者。
+                 * 这里曾经又写了一遍矩形包含判断（第五份），于是"拖到参数
+                 * 编辑器"既开音高曲线导入、又建了一个 MIDI 片段。
+                 */
+                if (!outsideTimeline) {
+                    callbacksRef.current.onMidiDrop?.({
+                        midiPath,
+                        trackId,
+                        startSec: beat,
+                    });
+                }
+                return;
+            }
+
+            // 媒体文件：多个时按 "across-time" 依次铺开，单个走单文件导入。
+            if (partition.mediaPaths.length > 1) {
+                tauriDropHandledAtRef.current = Date.now();
+                tauriDraggedPathRef.current = null;
+                tauriLastDropPathRef.current = null;
+                if (audioBlocked) {
+                    notifyBlocked();
+                    return;
+                }
+
+                void dispatch(
+                    importMultipleAudioAtPosition({
+                        audioPaths: [...partition.mediaPaths],
+                        mode: "across-time",
+                        trackId,
+                        startSec: beat,
+                    }),
+                );
+
+                return;
+            }
+
+            // 单文件媒体：优先用准入判据通过的那一个（而不是无条件的
+            // `primaryPath`——它可能就是已被拒绝的文件）。
+            const resolvedPath = partition.mediaPaths[0] ?? null;
+            if (resolvedPath !== null) {
+                tauriDropHandledAtRef.current = Date.now();
+                tauriDraggedPathRef.current = null;
+                tauriLastDropPathRef.current = null;
+                if (audioBlocked) {
+                    notifyBlocked();
+                    return;
+                }
+                void dispatch(
+                    importAudioAtPosition({
+                        audioPath: resolvedPath,
+                        trackId,
+                        startSec: beat,
+                    }),
+                );
+                return;
+            }
+
+            // 没有任何可接受的路径：明确吞掉本次 drop（不建 Clip），并
+            // 标记已处理以免外层 HTML5 兜底再试着导入同一个文件。
+            tauriDropHandledAtRef.current = Date.now();
+            tauriDraggedPathRef.current = null;
+            tauriLastDropPathRef.current = null;
+        }
+    };
+
     // ── Tauri 原生拖放 ───────────────────────────────────────
     useEffect(() => {
         let disposed = false;
         let unlisten: null | (() => void) = null;
-
-        const dndLog = createDebugLogger("dnd");
 
         async function setup() {
             try {
@@ -333,335 +710,9 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
 
                 unlisten = await win.onDragDropEvent(async (event: TauriDragDropEvent) => {
                     if (disposed) return;
-                    const {
-                        dropTrackIdFromClientY: dropTrackAt,
-                        dropTrackIndexFromClientY: dropTrackIndex,
-                        dropRowFractionFromClientY: dropRowFraction,
-                        rowTopForTrackId: rowTopFor,
-                        trackIdFromClientY: trackAt,
-                        dropHeaderWidthPx: dropHeaderWidth,
-                    } = geometryRef.current;
                     const payload = ("payload" in event ? event.payload : event) as
                         TauriDragDropPayload | undefined;
-                    const type = String(payload?.type ?? payload?.event ?? "");
-                    const paths: string[] = Array.isArray(payload?.paths) ? payload.paths : [];
-
-                    dndLog.log("[dnd] tauri event", {
-                        type,
-                        pathsCount: paths.length,
-                        hasPosition: Boolean(
-                            payload?.position ?? payload?.pos ?? payload?.cursorPosition,
-                        ),
-                    });
-
-                    const bounds = viewport.getRect();
-                    const pos = (payload?.position ?? payload?.pos ?? payload?.cursorPosition) as
-                        { x?: number; y?: number } | undefined;
-                    const { clientX, clientY } = tauriDragPositionToClient(pos);
-                    const fallbackBeat = sessionRef.current.playheadSec ?? 0;
-                    const rawDropTrackId =
-                        clientY !== undefined ? (dropTrackAt ?? trackAt)(clientY) : null;
-                    /*
-                     * 拖放落点与「普通左键命中的轨道」用的是两套越界语义：
-                     * 后者对轨道下方返回 null，前者需要 `tracks.length` 才能把
-                     * 预览画在幽灵行、并让导入落到新轨。这里取不到专用解析器时
-                     * （旧测试 / 旧调用方）才退回原函数。
-                     */
-                    const dropTrackIndexValue =
-                        clientY !== undefined && dropTrackIndex !== undefined
-                            ? dropTrackIndex(clientY)
-                            : null;
-                    const dropTrackId =
-                        dropTrackIndexValue !== null &&
-                        (dropTrackIndexValue > sessionRef.current.tracks.length ||
-                            (dropTrackIndexValue === sessionRef.current.tracks.length &&
-                                (dropRowFraction?.(clientY ?? 0) ?? 0) >=
-                                    LAST_ROW_NEW_TRACK_FRACTION))
-                            ? null
-                            : rawDropTrackId;
-                    const trackId = dropTrackId;
-                    /* 落点吸附：与时间轴拖动同一条网格（预览左缘即被吸附边）。 */
-                    const snapDropBeat = (sec: number, atTrackId: string | null) =>
-                        snapTimeline && sessionRef.current.timelineSnap.enabled
-                            ? snapTimeline(sec, "clip", {
-                                  anchorTrackId: atTrackId,
-                                  originSec: sec,
-                                  highlight: { sources: [{ trackId: atTrackId }] },
-                              })
-                            : sec;
-                    /*
-                     * 接收者由位置决定（I26）。三条分支：
-                     * - 位置未知（平台不报坐标）⇒ 沿用历史行为，落到时间轴；
-                     * - 落在视口或轨道头上 ⇒ 用 `resolveDropTarget` 给出的落点；
-                     * - 落在别处（参数编辑器 / 面板外）⇒ **不是我的**，预览清掉、drop 不处理。
-                     */
-                    const hasPosition = clientX !== undefined && clientY !== undefined;
-                    const regionPlan =
-                        hasPosition && bounds
-                            ? dropTargetAt({
-                                  clientX,
-                                  clientY,
-                                  bounds,
-                                  headerWidthPx: dropHeaderWidth,
-                                  trackIdAt: () => dropTrackId,
-                                  snap: snapDropBeat,
-                              })
-                            : null;
-                    const outsideTimeline = regionPlan !== null && regionPlan.target === null;
-                    const beat = regionPlan?.target?.startSec ?? fallbackBeat;
-
-                    const primaryPath = paths.length > 0 ? paths[0] : null;
-
-                    // 改用 $O(1)$ 零内存分配的切片
-                    function fileNameFromPath(p: string) {
-                        const slashIdx = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
-                        return slashIdx >= 0 ? p.substring(slashIdx + 1) : p;
-                    }
-
-                    if (type === "enter" || type === "over") {
-                        if (primaryPath) {
-                            tauriDraggedPathRef.current = primaryPath;
-                            /*
-                             * MIDI 也要探：伪影的宽度就是素材跨度。旧实现给 MIDI 一个
-                             * 字面量 2 秒（注释写的是"不需要预加载时长"）—— 那是把
-                             * "不需要解码"当成了"不需要知道长度"。
-                             */
-                            const primaryAction = detectExternalPathAction(primaryPath);
-                            if (primaryAction === "importAudio") {
-                                ensureDropPreviewDuration(primaryPath, "importAudio");
-                            } else if (primaryAction === "importMidi") {
-                                ensureDropPreviewDuration(primaryPath, "importMidi");
-                            }
-                        }
-                        /*
-                         * 指针不在时间轴上（参数编辑器 / 面板外）⇒ 预览必须消失。
-                         * 旧实现只看"有没有路径"，于是拖到参数编辑器上时时间轴仍然
-                         * 画着一条落点预览 —— 用户以为文件会落在那里。
-                         */
-                        if (outsideTimeline) {
-                            previewPositionRef.current = null;
-                            writeDropPreview(null);
-                            clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
-                            return;
-                        }
-                        /*
-                         * 副作用（DOM 直写、时长探测、文件名提取）全部放在
-                         * updater 之外：updater 只允许做纯状态计算。`prev`
-                         * 取自同步镜像 ref —— 高频 move 事件之间 React 可能
-                         * 尚未提交，读 props 会过期。
-                         */
-                        const prev = dropPreviewStateRef.current;
-                        const path =
-                            primaryPath ?? tauriDraggedPathRef.current ?? prev?.path ?? null;
-                        if (!path) return;
-                        // 准入判据：只接受媒体 / 工程（含 -bak）/ 外部工程 / MIDI。
-                        // 未知扩展名不再显示预览（此前它会一路穿透到音频导入分支）。
-                        if (!isAcceptedDropPath(path)) {
-                            previewPositionRef.current = null;
-                            writeDropPreview(null);
-                            return;
-                        }
-                        const action = detectExternalPathAction(path);
-                        if (action !== "importAudio" && action !== "importMidi") {
-                            previewPositionRef.current = null;
-                            writeDropPreview(null);
-                            return;
-                        }
-
-                        const prevKnown =
-                            prev && prev.path === path && prev.durationSec > 0
-                                ? prev.durationSec
-                                : initialDropPreviewDurationSec(path, action);
-                        previewPositionRef.current = { path, trackId, startSec: beat };
-                        applyPreviewPosition();
-                        if (dropPreviewRef.current && (prev || prevKnown > 0)) {
-                            dropPreviewRef.current.style.left = `${Math.max(0, beat * pxPerSecRef.current)}px`;
-                            dropPreviewRef.current.style.top = `${rowTopFor(trackId) + 8}px`;
-                            dropPreviewRef.current.style.width = `${getDropPreviewWidthPx(prevKnown)}px`;
-                        }
-
-                        if (!prev || prev.trackId !== trackId || prev.path !== path) {
-                            // 仅仅在真正需要更新对象时，才执行提取文件名的操作
-                            writeDropPreview({
-                                path,
-                                fileName:
-                                    prev?.path === path ? prev.fileName : fileNameFromPath(path),
-                                trackId,
-                                startSec: beat,
-                                /*
-                                 * 伪影宽度 = 素材的真实跨度。MIDI 走摘要命令
-                                 * （`read_midi_file_summary`），探到之前先用占位宽度：
-                                 * 写死 2 秒会让 8 秒的素材在松手时"突然变长"。
-                                 */
-                                durationSec: prevKnown,
-                            });
-                        }
-                        return;
-                    }
-
-                    if (type === "leave") {
-                        previewPositionRef.current = null;
-                        tauriDraggedPathRef.current = null;
-                        writeDropPreview(null);
-                        clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
-                        return;
-                    }
-
-                    if (type === "drop") {
-                        // Claim the native drop before statPaths yields. DOM drop can
-                        // arrive during that await and must not import a second clip.
-                        tauriDropHandledAtRef.current = Date.now();
-                        previewPositionRef.current = null;
-                        clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
-                        /*
-                         * 落在别人身上 ⇒ 什么都不做。这是 I26 的核心：参数编辑器的
-                         * 监听与这里会收到**同一个**原生事件，两边都"尽力而为"的结果
-                         * 是一个 .mid 被导入两次（一次成片段、一次成音高曲线）。
-                         */
-                        if (outsideTimeline) {
-                            writeDropPreview(null);
-                            return;
-                        }
-                        if (primaryPath) {
-                            tauriDraggedPathRef.current = primaryPath;
-                            tauriLastDropPathRef.current = primaryPath;
-                        }
-                        if (primaryPath) {
-                            const dropAction = detectExternalPathAction(primaryPath);
-                            if (dropAction === "importAudio") {
-                                ensureDropPreviewDuration(primaryPath, "importAudio");
-                            } else if (dropAction === "importMidi") {
-                                ensureDropPreviewDuration(primaryPath, "importMidi");
-                            }
-                        }
-                        writeDropPreview(null);
-
-                        // ── 统一准入 + 分类（缺陷修复点）──────────────────────
-                        // 此前：只对"已知的非音频种类"特殊处理，**未知扩展名穿透**到
-                        // 音频导入默认分支；多文件更是把全部路径无差别转发，MIDI /
-                        // 工程 / 无关文件都被当成 Clip 导入。
-                        // 现在：先按 `partitionDroppedPaths` 分类，只放行白名单内的
-                        // 类型（媒体 / 工程含 -bak / 外部工程 / MIDI / 目录），其余整体丢弃。
-                        //
-                        // 目录类型只能问文件系统：路径字符串看不出它是不是目录。一次
-                        // 批量查询，拖入 20 项也只发一次 IPC。查询失败按"都不是目录"
-                        // 处理 —— 与改动前的行为一致，不会凭空建轨道。
-                        let directories: ReadonlySet<string> = new Set<string>();
-                        try {
-                            const stats = await fileBrowserApi.statPaths(paths);
-                            directories = new Set(
-                                stats.filter((stat) => stat.isDir).map((stat) => stat.path),
-                            );
-                        } catch {
-                            /* 见上：降级为"没有目录" */
-                        }
-                        const partition = partitionDroppedPaths(paths, { directories });
-                        if (partition.rejectedPaths.length > 0) {
-                            dndLog.info(
-                                "[dnd] rejected the drop (type not in the accepted allowlist):",
-                                partition.rejectedPaths,
-                            );
-                        }
-
-                        // 工程文件优先：一次拖放只打开一个（打开会替换当前会话）。
-                        if (partition.projectPath !== null) {
-                            tauriDropHandledAtRef.current = Date.now();
-                            tauriDraggedPathRef.current = null;
-                            tauriLastDropPathRef.current = null;
-                            const kind = detectExternalPathAction(partition.projectPath);
-                            if (
-                                kind !== null &&
-                                kind !== "importAudio" &&
-                                kind !== "importMidi" &&
-                                kind !== "importFolder"
-                            ) {
-                                emitExternalFileAction(kind, partition.projectPath);
-                            }
-                            return;
-                        }
-
-                        // 目录：展开成媒体文件后按所选模式导入。选项对话框与默认值的
-                        // 决定权在 `FolderImportHost`（只有一个对话框状态）。
-                        // 目录里的散文件（同时拖入的媒体文件）一并交给它，避免
-                        // "目录进对话框、文件走另一条路"这种分叉。
-                        if (partition.folderPaths.length > 0) {
-                            tauriDropHandledAtRef.current = Date.now();
-                            tauriDraggedPathRef.current = null;
-                            tauriLastDropPathRef.current = null;
-                            writeDropPreview(null);
-                            emitFolderImportRequest({
-                                dirs: [...partition.folderPaths],
-                                looseFiles: [...partition.mediaPaths],
-                                trackId,
-                                startSec: beat,
-                                insertIndex: rootIndexAtDrop(sessionRef.current.tracks, trackId),
-                            });
-                            clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
-                            return;
-                        }
-
-                        const midiPath = partition.midiPaths[0] ?? null;
-                        if (midiPath !== null) {
-                            tauriDropHandledAtRef.current = Date.now();
-                            tauriDraggedPathRef.current = null;
-                            tauriLastDropPathRef.current = null;
-                            writeDropPreview(null);
-                            /*
-                             * 落点在时间轴之外（参数编辑器 / 面板外）⇒ 留给对应的接收者。
-                             * 这里曾经又写了一遍矩形包含判断（第五份），于是"拖到参数
-                             * 编辑器"既开音高曲线导入、又建了一个 MIDI 片段。
-                             */
-                            if (!outsideTimeline) {
-                                callbacksRef.current.onMidiDrop?.({
-                                    midiPath,
-                                    trackId,
-                                    startSec: beat,
-                                });
-                            }
-                            return;
-                        }
-
-                        // 媒体文件：多个时按 "across-time" 依次铺开，单个走单文件导入。
-                        if (partition.mediaPaths.length > 1) {
-                            tauriDropHandledAtRef.current = Date.now();
-                            tauriDraggedPathRef.current = null;
-                            tauriLastDropPathRef.current = null;
-
-                            void dispatch(
-                                importMultipleAudioAtPosition({
-                                    audioPaths: [...partition.mediaPaths],
-                                    mode: "across-time",
-                                    trackId,
-                                    startSec: beat,
-                                }),
-                            );
-
-                            return;
-                        }
-
-                        // 单文件媒体：优先用准入判据通过的那一个（而不是无条件的
-                        // `primaryPath`——它可能就是已被拒绝的文件）。
-                        const resolvedPath = partition.mediaPaths[0] ?? null;
-                        if (resolvedPath !== null) {
-                            tauriDropHandledAtRef.current = Date.now();
-                            tauriDraggedPathRef.current = null;
-                            tauriLastDropPathRef.current = null;
-                            void dispatch(
-                                importAudioAtPosition({
-                                    audioPath: resolvedPath,
-                                    trackId,
-                                    startSec: beat,
-                                }),
-                            );
-                            return;
-                        }
-
-                        // 没有任何可接受的路径：明确吞掉本次 drop（不建 Clip），并
-                        // 标记已处理以免外层 HTML5 兜底再试着导入同一个文件。
-                        tauriDropHandledAtRef.current = Date.now();
-                        tauriDraggedPathRef.current = null;
-                        tauriLastDropPathRef.current = null;
-                    }
+                    await handleNativeDragEvent(payload);
                 });
 
                 if (disposed && unlisten) {
@@ -683,6 +734,44 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
         };
         // The helper functions intentionally read refs to avoid re-registering the
         // native drag-drop listener on every render.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [dispatch, snapTimeline]);
+
+    // ── 插件 macOS/Linux 的原生拖放事件（带坐标）───────────────
+    useEffect(() => {
+        if (!isPluginMode()) return;
+        let disposed = false;
+        let unlisten: (() => void) | null = null;
+        void listenHostEvent<{
+            phase?: unknown;
+            paths?: unknown;
+            position?: { x?: unknown; y?: unknown } | null;
+        }>("native_file_drag", (event) => {
+            const payload = event.payload ?? {};
+            const phase = typeof payload.phase === "string" ? payload.phase : "";
+            if (phase !== "enter" && phase !== "over" && phase !== "leave" && phase !== "drop") {
+                return;
+            }
+            const paths = Array.isArray(payload.paths)
+                ? payload.paths.filter(
+                      (path): path is string => typeof path === "string" && path.length > 0,
+                  )
+                : [];
+            const x = Number(payload.position?.x);
+            const y = Number(payload.position?.y);
+            const position = Number.isFinite(x) && Number.isFinite(y) ? { x, y } : undefined;
+            if (phase === "drop") markNativeFileDragEvent();
+            void handleNativeDragEvent({ type: phase, paths, position });
+        })
+            .then((off) => {
+                if (disposed) off();
+                else unlisten = off;
+            })
+            .catch(() => undefined);
+        return () => {
+            disposed = true;
+            unlisten?.();
+        };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [dispatch, snapTimeline]);
 

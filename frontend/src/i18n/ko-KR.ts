@@ -222,6 +222,7 @@ export const koKR = {
         "현재 프로젝트에 이미 템포 맵이 있어 가져온 템포 맵은 건너뜁니다.",
     import_project_import: "가져오기",
     menu_import_midi: "MIDI 가져오기...",
+    menu_import_midi_local: "로컬 MIDI 클립으로 가져오기",
     menu_import_midi_tempo_map: "MIDI에서 템포 맵 가져오기...",
     menu_import_external_project: "외부 프로젝트 가져오기",
     menu_clone_selected_track: "선택 트랙 복제",
@@ -662,6 +663,23 @@ export const koKR = {
     common_tracks: "트랙",
     track_add: "트랙 추가",
     track_add_host: "호스트 트랙 추가",
+    track_add_local: "로컬 트랙 추가",
+    track_local_badge: "플러그인 전용",
+    clip_local_badge: "플러그인 MIDI",
+    selection_mixed_origins:
+        "호스트 항목과 플러그인 항목이 섞여 있습니다. 한 종류만 선택한 뒤 계속하세요.",
+    capture_audio_import_blocked:
+        "Capture는 외부 오디오를 가져오지 않습니다. MIDI를 끌어다 놓거나 호스트에서 오디오를 가져오세요.",
+    plugin_media_import_unavailable:
+        "이 호스트는 플러그인으로의 미디어 가져오기를 허용하지 않습니다.",
+    native_file_path_unavailable:
+        "끌어다 놓은 파일의 디스크 경로를 읽을 수 없습니다. 파일 메뉴로 가져오세요.",
+    capture_reset_action: "캡처 배열 초기화",
+    capture_reset_title: "캡처 배열을 초기화할까요?",
+    capture_reset_desc:
+        "캡처 클립의 이동, 트림, 분할, 삭제가 취소되고 배열이 최신 캡처를 다시 따릅니다. 플러그인 MIDI 클립과 로컬 트랙은 유지됩니다.",
+    capture_reset_confirm: "초기화",
+    capture_reset_done: "캡처 배열을 초기화했습니다.",
     track_remove_selected: "선택한 트랙 삭제",
     param_editor_short: "파라미터",
     param_toolbar_more: "추가 매개변수",
@@ -2103,6 +2121,7 @@ export const koKR = {
     history_op_import_vocalshifter: "VocalShifter 프로젝트 가져오기",
     history_op_recording: "녹음",
     history_op_batch: "일괄 작업",
+    history_op_reset_capture: "캡처 배열 초기화",
 
     // ---- 비브라토 프리셋 ---------------------------------------------------
     // 프리셋은 파형이 아니라 **청감**으로 이름을 붙인다. 사용자가 찾는 것은

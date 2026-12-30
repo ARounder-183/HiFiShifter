@@ -1639,12 +1639,16 @@ fn native_file_request(
     // import_audio_item —— 用户拖 .mid 得到 `source must be nonempty time-based audio`。
     let is_audio = text.contains("import_native_audio_file");
     let is_midi = text.contains("import_native_midi_file");
-    if !is_audio && !is_midi {
+    let is_resolve = text.contains("resolve_native_file");
+    if !is_audio && !is_midi && !is_resolve {
         return None;
     }
     let mut request = serde_json::from_str::<serde_json::Value>(text).ok()?;
     let command = request["command"].as_str().unwrap_or_default().to_owned();
-    if command != "import_native_audio_file" && command != "import_native_midi_file" {
+    if command != "import_native_audio_file"
+        && command != "import_native_midi_file"
+        && command != "resolve_native_file"
+    {
         return None;
     }
     let path = (|| -> Result<String, String> {
@@ -1672,10 +1676,22 @@ fn native_file_request(
         if !std::path::Path::new(&path).is_absolute() {
             return Err("dragged File has no native disk path; use File menu import".into());
         }
+        if command == "resolve_native_file" && !std::path::Path::new(&path).exists() {
+            return Err("native file does not exist".into());
+        }
         Ok(path)
     })();
     match path {
         Ok(path) => {
+            if command == "resolve_native_file" {
+                // 只读路径解析：不导入、不改写命令；把平台拿到的真实路径注入参数，
+                // 由 actor 侧 `browser_command("resolve_native_file")` 做存在性校验。
+                if !request["args"].is_object() {
+                    request["args"] = serde_json::json!({});
+                }
+                request["args"]["path"] = serde_json::json!(path);
+                return Some(Ok(request.to_string()));
+            }
             if command == "import_native_midi_file" {
                 // 平台桥只负责拿到路径；按能力分流（宿主 MIDI item / Capture 本地片段）
                 // 在 Policy 里做（那里才看得到 HostCapabilities）。

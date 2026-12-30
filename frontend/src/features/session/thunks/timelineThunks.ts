@@ -49,6 +49,11 @@ export const addTrackRemote = createAsyncThunk(
     },
 );
 
+export const resetCaptureArrangementRemote = createAsyncThunk(
+    "session/resetCaptureArrangementRemote",
+    async () => webApi.resetCaptureArrangement(),
+);
+
 export const removeTrackRemote = createAsyncThunk(
     "session/removeTrackRemote",
     async (trackId: string) => {

@@ -154,6 +154,56 @@ define_class!(
 /// 那串类型体操。`public.file-url` 对 Finder 拖出的**每一个**文件都在，取第一条路径
 /// 就能让"拖一个 wav 进来"成立 —— 拿不到就返回 `false`，与今天（完全没有拖放）
 /// 一样，不会有更坏的形态。
+/// 读取拖拽粘贴板里的第一个文件 URL。只读粘贴板，不做文件系统 I/O。
+fn dragged_file_path(sender: &ProtocolObject<dyn NSDraggingInfo>) -> Option<String> {
+    let pasteboard = sender.draggingPasteboard();
+    // SAFETY: `NSPasteboardTypeFileURL` 是 AppKit 提供的常量字符串。
+    let file_url_type = unsafe { NSPasteboardTypeFileURL };
+    let text = pasteboard.stringForType(file_url_type)?;
+    let url = NSURL::URLWithString(&text)?;
+    let path = url.path()?;
+    Some(path.to_string())
+}
+
+/// 把窗口坐标换算成 WebView 客户区 CSS 像素（左上角为原点）。
+///
+/// `NSDraggingInfo.draggingLocation()` 是窗口基座标（左下角原点）；容器视图未翻转，
+/// 所以先用 `convertPoint:fromView:nil` 换到容器本地，再把 y 翻成顶左原点。
+/// AppKit 的坐标是逻辑点，与 WebKit 的 CSS 像素一一对应，不乘 backingScaleFactor。
+fn container_drag_position(
+    view: &HFSContainerView,
+    sender: &ProtocolObject<dyn NSDraggingInfo>,
+) -> (f64, f64) {
+    let point = view.convertPoint_fromView(sender.draggingLocation(), None);
+    let bounds = view.bounds();
+    (point.x, bounds.size.height - point.y)
+}
+
+/// 发一条 `native_file_drag` 事件。平台侧只翻译路径与坐标，不判断导入类型、
+/// 不探时长、不写时间线。
+fn post_native_file_drag(
+    client: &Rc<RefCell<EditorClient>>,
+    phase: &str,
+    paths: Vec<String>,
+    position: Option<(f64, f64)>,
+) {
+    let view_id = client.borrow().view_id.clone();
+    let payload = match position {
+        Some((x, y)) => serde_json::json!({
+            "phase": phase,
+            "paths": paths,
+            "position": { "x": x, "y": y },
+        }),
+        None => serde_json::json!({ "phase": phase, "paths": paths }),
+    };
+    client.borrow_mut().post(serde_json::json!({
+        "version": 1,
+        "viewId": view_id,
+        "event": "native_file_drag",
+        "payload": payload,
+    }));
+}
+
 struct ContainerIvars {
     client: Rc<RefCell<EditorClient>>,
 }
@@ -167,12 +217,30 @@ define_class!(
 
     unsafe impl NSDraggingDestination for HFSContainerView {
         #[unsafe(method(draggingEntered:))]
-        fn dragging_entered(
-            &self,
-            _sender: &ProtocolObject<dyn NSDraggingInfo>,
-        ) -> NSDragOperation {
-            // 只声明"可以放"，不做任何副作用：用户松手之前不该有任何动作。
-            NSDragOperation::Copy
+        fn dragging_entered(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            crate::guard_ffi(NSDragOperation::Copy, || {
+                let paths = dragged_file_path(sender).into_iter().collect::<Vec<_>>();
+                let position = container_drag_position(self, sender);
+                post_native_file_drag(&self.ivars().client, "enter", paths, Some(position));
+                NSDragOperation::Copy
+            })
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            crate::guard_ffi(NSDragOperation::Copy, || {
+                let paths = dragged_file_path(sender).into_iter().collect::<Vec<_>>();
+                let position = container_drag_position(self, sender);
+                post_native_file_drag(&self.ivars().client, "over", paths, Some(position));
+                NSDragOperation::Copy
+            })
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _sender: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            crate::guard_ffi((), || {
+                post_native_file_drag(&self.ivars().client, "leave", Vec::new(), None);
+            });
         }
 
         #[unsafe(method(performDragOperation:))]
@@ -181,34 +249,25 @@ define_class!(
             // `extern "C-unwind" fn ... -> Bool` 的 imp 函数，方法体里的 `return` 会从
             // **那个**函数返回 —— 于是 `return false` 被要求是 `Bool` 而不是 `bool`。
             // 闭包把 `return` 收回到自己的作用域，整个方法体就只剩一个 `bool` 表达式。
-            (|| -> bool {
-                let pasteboard = sender.draggingPasteboard();
-                // SAFETY: `NSPasteboardTypeFileURL` 是 AppKit 提供的常量字符串。
-                let file_url_type = unsafe { NSPasteboardTypeFileURL };
-                let Some(text) = pasteboard.stringForType(file_url_type) else {
+            crate::guard_ffi(false, || {
+                let Some(path) = dragged_file_path(sender) else {
                     return false;
                 };
-                let Some(url) = NSURL::URLWithString(&text) else {
-                    return false;
-                };
-                let Some(path) = url.path() else {
-                    return false;
-                };
-                let path = std::path::PathBuf::from(path.to_string());
-                // 拖一个已删除的文件进来是常见操作；不存在就当没发生。
-                if !path.is_file() {
-                    return false;
-                }
+                let paths = vec![path];
+                let position = container_drag_position(self, sender);
                 let client = self.ivars().client.clone();
+                // 新通道：带坐标的 drop，供时间轴按落点/吸附导入。
+                post_native_file_drag(&client, "drop", paths.clone(), Some(position));
+                // 兼容旧前端/旧后端：保留 `native_drop`（无坐标，落到播放头）。
                 let view_id = client.borrow().view_id.clone();
                 client.borrow_mut().post(serde_json::json!({
                     "version": 1,
                     "viewId": view_id,
                     "event": "native_drop",
-                    "payload": { "paths": [path.to_string_lossy()] },
+                    "payload": { "paths": paths },
                 }));
                 true
-            })()
+            })
         }
     }
 );

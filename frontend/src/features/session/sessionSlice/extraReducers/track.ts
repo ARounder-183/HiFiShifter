@@ -6,6 +6,7 @@ import {
     moveTrackRemote,
     removeTrackRemote,
     createHostTrackRemote,
+    resetCaptureArrangementRemote,
     selectClipRemote,
     selectTrackRemote,
     setProjectLengthRemote,
@@ -192,6 +193,13 @@ export function registerTrack(builder: ActionReducerMapBuilder<SessionState>) {
         // 复用同一个 reducer 体，免得两条路径的"标脏 / 交互锁"处理各自漂移。
         .addCase(createHostTrackRemote.fulfilled, (state, action) => {
             applyAddedTrack(state, action.payload as AddedTrackPayload);
+        })
+
+        .addCase(resetCaptureArrangementRemote.fulfilled, (state, action) => {
+            const payload = action.payload as { ok?: boolean; changed?: boolean } & TimelineState;
+            if (!payload?.ok) return;
+            if (payload.changed) markProjectDirty(state.project);
+            applyTimelineState(state, payload, { force: true });
         })
 
         .addCase(removeTrackRemote.fulfilled, (state, action) => {

@@ -26,6 +26,8 @@ export interface RuntimeInfo {
 
 export interface TimelineTrack {
     id: string;
+    /** 轨道来源：宿主轨或插件自有轨（运行时账本，非持久化字段）。 */
+    track_origin?: "host" | "local";
     name: string;
     parent_id?: string | null;
     depth?: number;
@@ -129,6 +131,8 @@ export interface TimelineClipTake {
 
 export interface TimelineClip {
     id: string;
+    /** 片段来源：宿主音频/MIDI 或插件自有音频/MIDI（运行时账本）。 */
+    origin?: "host_audio" | "host_midi" | "local_audio" | "local_midi";
     group_id?: string;
     track_id: string;
     name: string;

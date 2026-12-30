@@ -9,6 +9,10 @@ use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 
 pub(super) fn mutates_audio(command: &str) -> bool {
+    #[cfg(test)]
+    if command == "__test_set_host_track_state" {
+        return true;
+    }
     matches!(
         command,
         "set_param_frames"
@@ -1765,6 +1769,8 @@ struct TrackPatch {
     solo: Option<bool>,
     compose_enabled: Option<bool>,
     pitch_analysis_algo: Option<PitchAnalysisAlgo>,
+    name: Option<String>,
+    color: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1894,6 +1900,10 @@ pub(crate) fn payload(session: &EditorSession, lite: bool) -> Result<Value, Stri
     });
     drop(timeline);
     let mut result = value(payload)?;
+    {
+        let origins = session.origins.lock_or_recover();
+        origins.decorate(&mut result);
+    }
     session.decorate_host_fades(&mut result);
     // 宿主音频读数（语言无关分类）：GUI 据此把"看起来能用、其实没内容"的空白 Clip
     // 说明白（见 `render::extension::HostAudioState`）。
@@ -1914,6 +1924,60 @@ pub(crate) fn history_state(session: &EditorSession) -> Value {
     json!({"ok":true,"backend":"local","position":history.position,"undoDepth":undo,"redoDepth":redo,
         "records":if records.is_empty() {vec![json!({"label":null,"atMs":history.started_at_ms})]} else {records}})
 }
+#[cfg(test)]
+fn test_set_host_track_state(session: &EditorSession, input: Value) -> Result<Value, String> {
+    // 仅测试夹具：模拟"宿主改了轨道状态"（真实产品路径里宿主轨属性只读）。
+    let patch: TrackPatch = args(input)?;
+    let id = patch.track_id.as_str();
+    track_exists(session, id)?;
+    if patch.pitch_analysis_algo.as_ref().is_some_and(|algo| {
+        matches!(
+            algo,
+            PitchAnalysisAlgo::Unknown | PitchAnalysisAlgo::VocalShifterVslib
+        )
+    }) {
+        return Err("algorithm unavailable in plugin mode".into());
+    }
+    let mut timeline = session
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+    let before = timeline.clone();
+    let track = timeline
+        .tracks
+        .iter_mut()
+        .find(|track| track.id == id)
+        .ok_or("unknown host track")?;
+    if let Some(volume) = patch.volume {
+        track.volume = volume;
+    }
+    if let Some(value) = patch.muted {
+        track.muted = value;
+    }
+    if let Some(value) = patch.solo {
+        track.solo = value;
+    }
+    if let Some(value) = patch.compose_enabled {
+        track.compose_enabled = value;
+    }
+    if let Some(value) = patch.pitch_analysis_algo {
+        track.pitch_analysis_algo = value;
+    }
+    if let Some(value) = patch.name {
+        track.name = value;
+    }
+    if let Some(value) = patch.color {
+        track.color = value;
+    }
+    session.checkpoint_timeline(&before, HistoryOp::EditTrack);
+    session.mark_dirty();
+    let snapshot = timeline.clone();
+    // 与旧 set_track_state 相同的发布路径（宿主轨在真实产品里只读，这里是夹具）。
+    session.publish_timeline(snapshot);
+    drop(timeline);
+    after_write(session, json!({"ok": true}))?;
+    payload(session, false)
+}
+
 fn track_exists(session: &EditorSession, track: &str) -> Result<(), String> {
     if session
         .timeline
@@ -2455,9 +2519,6 @@ fn set_plugin_owned_time_signature(
 /// 与独立 App 的 `import_midi_as_take` 同一份 `MidiTakeData` 语义：默认不启用
 /// 音高来源（`midiPitchSource` 缺省 false），音符时间按 `noteBpmMode` 缩放。
 fn import_midi_as_take_local(session: &EditorSession, input: &Value) -> Result<Value, String> {
-    if !session.is_capture() {
-        return Err("local MIDI clips are only available in the Capture backend".into());
-    }
     let midi_path = input["midiPath"].as_str().unwrap_or_default().to_owned();
     let clipboard_guid = input["clipboardGuid"]
         .as_str()
@@ -2633,9 +2694,26 @@ fn import_midi_as_take_local(session: &EditorSession, input: &Value) -> Result<V
     }
 
     timeline.sync_clip_takes_from_flat();
+    {
+        let mut origins = session.origins.lock_or_recover();
+        for id in &created_clip_ids {
+            origins.mark_clip(id, crate::editor::origins::ClipOrigin::LocalMidi);
+        }
+        for track in &timeline.tracks {
+            if track
+                .id
+                .contains(crate::editor::local_timeline::LOCAL_TRACK_PREFIX)
+            {
+                origins.mark_track(&track.id, crate::editor::origins::TrackOrigin::Local);
+            }
+        }
+        origins.prune(&timeline);
+    }
+    let timeline_for_local = timeline.clone();
     session.mark_dirty();
     session.publish_timeline(timeline.clone());
     drop(timeline);
+    session.persist_local_layer(&timeline_for_local);
     let mut out = payload(session, true)?;
     if let Some(ids) = out.get_mut("created_clip_ids") {
         *ids = serde_json::json!(created_clip_ids);
@@ -2656,11 +2734,11 @@ fn add_local_midi_clip(
     is_pitch_source: bool,
 ) -> String {
     let track = track_id.or_else(|| {
-        // 新轨用稳定的 `capture-midi-track-*` 身份（CaptureEdits 的 midi_clips 跨会话
-        // 要能对回同一条轨）。
+        // 新轨是插件自有轨（local-track-*），跨会话持久化。
         let id = format!(
-            "{}{}",
-            crate::editor::capture_edits::CAPTURE_MIDI_TRACK_PREFIX,
+            "{}{}{}",
+            _session.namespace,
+            crate::editor::local_timeline::LOCAL_TRACK_PREFIX,
             hifishifter_kernel::state::new_id("t")
         );
         if let Ok(track) =
@@ -2677,11 +2755,11 @@ fn add_local_midi_clip(
     });
     let length = data.effective_length_sec().max(0.1);
     let clip_id = timeline.add_clip(track, Some(name), Some(start_sec), Some(length), None);
-    // 【id 必须是 capture-midi-* 一族】`capture_edits::capture()` 只收这个前缀的 clip；
-    // 用 `add_clip` 随机生成的 `clip_<uuid>` 存不下来，重开工程片段就消失。
+    // 本地 MIDI 身份：会话内带 namespace，持久化时剥掉。
     let stable_id = format!(
-        "{}{}",
-        crate::editor::capture_edits::CAPTURE_MIDI_CLIP_PREFIX,
+        "{}{}{}",
+        _session.namespace,
+        crate::editor::local_timeline::LOCAL_MIDI_CLIP_PREFIX,
         hifishifter_kernel::state::new_id("c")
     );
     if let Some(clip) = timeline.clips.iter_mut().find(|clip| clip.id == clip_id) {
@@ -2718,8 +2796,29 @@ pub(super) fn dispatch(
     if command == "set_log_settings" {
         return Ok(super::log_settings::set_log_settings(&input));
     }
+    // 本地片段命令：先确认目标全部属于 Local*（Capture 没有宿主层），再交给本地编辑服务。
+    if super::local_edit::is_local_clip_command(command) {
+        if let Some(ids) = super::local_edit::clip_ids_for_command(command, &input) {
+            for id in &ids {
+                let origin = session.clip_origin(id);
+                if !session.is_capture()
+                    && !matches!(
+                        origin,
+                        Some(crate::editor::origins::ClipOrigin::LocalAudio)
+                            | Some(crate::editor::origins::ClipOrigin::LocalMidi)
+                    )
+                {
+                    return Err("this command only applies to plug-in owned clips".into());
+                }
+            }
+        }
+        if let Some(result) = super::local_edit::dispatch(session, command, input.clone())? {
+            return after_write(session, result);
+        }
+    }
     match command {
         "list_directory"
+        | "resolve_native_file"
         | "stat_paths"
         | "get_audio_file_info"
         | "read_audio_preview"
@@ -3287,6 +3386,28 @@ pub(super) fn dispatch(
     }
     match command {
         "get_timeline_state" => payload(session, false),
+        "add_track" => {
+            let result = super::local_edit::add_local_track(
+                session,
+                input["name"].as_str().map(str::to_owned),
+                input["parentTrackId"].as_str().map(str::to_owned),
+                input["index"].as_u64().map(|index| index as usize),
+                true,
+            )?;
+            let created = result.get("created_track_ids").cloned();
+            after_write(session, result)?;
+            let mut response = payload(session, true)?;
+            if let Some(created) = created {
+                response["created_track_ids"] = created;
+            }
+            Ok(response)
+        }
+        "remove_track" => {
+            let track_id = input["trackId"].as_str().ok_or("trackId missing")?;
+            let result = super::local_edit::remove_local_track(session, track_id)?;
+            after_write(session, result)?;
+            payload(session, true)
+        }
         "move_track" => {
             let request: PrivateTrackMove = args(input)?;
             session.move_private_track(
@@ -4026,8 +4147,8 @@ pub(super) fn dispatch(
             let mut timeline = session
                 .timeline
                 .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
-            let bare = clip_id.strip_prefix(&session.namespace).unwrap_or(&clip_id);
-            if !bare.starts_with(crate::editor::capture_edits::CAPTURE_MIDI_CLIP_PREFIX) {
+            if session.clip_origin(&clip_id) != Some(crate::editor::origins::ClipOrigin::LocalMidi)
+            {
                 return Err("host MIDI take edits are handled on the host thread".into());
             }
             let before = timeline.clone();
@@ -4045,12 +4166,20 @@ pub(super) fn dispatch(
                     }));
                 }
             };
-            session.checkpoint_timeline(&before, history_op);
+            session.record_local_history_checkpoint(&before, history_op.key());
             timeline.sync_clip_takes_from_flat();
-            session.mark_dirty();
-            session.publish_timeline(timeline.clone());
+            let snapshot = timeline.clone();
             let content_hash = data.content_hash.clone();
             drop(timeline);
+            session.mark_dirty();
+            if session.is_capture() {
+                session.publish_timeline(snapshot);
+            } else {
+                session.persist_local_layer(&snapshot);
+                session.publish_timeline_derived();
+                session.request_render();
+                session.notify_timeline();
+            }
             session.emit_history_state();
             session.notify_timeline();
             Ok(serde_json::json!({
@@ -4100,8 +4229,8 @@ pub(super) fn dispatch(
             let Some(take_key) = take_key else {
                 return Err("MIDI take not found".into());
             };
-            let local_capture_clip =
-                canonical.starts_with(crate::editor::capture_edits::CAPTURE_MIDI_CLIP_PREFIX);
+            let local_capture_clip = session.clip_origin(&clip_id)
+                == Some(crate::editor::origins::ClipOrigin::LocalMidi);
             let mut tl = session
                 .timeline
                 .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
@@ -4109,12 +4238,12 @@ pub(super) fn dispatch(
                 // 本地 MIDI 片段没有宿主 take：参数式修改（来源开关 / 试听）在这里
                 // 就是一次用户编辑，需要自己的撤销步（宿主 undo 块覆盖不到它）。
                 let before = tl.clone();
-                session.checkpoint_timeline(
+                session.record_local_history_checkpoint(
                     &before,
                     if command == "set_midi_pitch_source" {
-                        HistoryOp::EditMidiPitchSource
+                        HistoryOp::EditMidiPitchSource.key()
                     } else {
-                        HistoryOp::EditMidiNotes
+                        HistoryOp::EditMidiNotes.key()
                     },
                 );
             }
@@ -4186,8 +4315,19 @@ pub(super) fn dispatch(
                         .insert(take_key, preview);
                 }
             }
+            let local_snapshot = local_capture_clip.then(|| tl.clone());
             drop(tl);
             session.mark_dirty();
+            if let Some(snapshot) = local_snapshot {
+                if session.is_capture() {
+                    session.publish_timeline(snapshot);
+                } else {
+                    session.persist_local_layer(&snapshot);
+                    session.publish_timeline_derived();
+                    session.request_render();
+                    session.notify_timeline();
+                }
+            }
             after_write(session, json!({"ok": true}))
         }
         "get_track_summary" => {
@@ -4305,6 +4445,8 @@ pub(super) fn dispatch(
             );
             Ok(serde_json::json!({"ok": true, "skipped": "ara-atlas"}))
         }
+        #[cfg(test)]
+        "__test_set_host_track_state" => return test_set_host_track_state(session, input),
         "set_track_state" => {
             let object = input.as_object().ok_or("track arguments required")?;
             for (key, value) in object {
@@ -4316,6 +4458,8 @@ pub(super) fn dispatch(
                         | "volume"
                         | "composeEnabled"
                         | "pitchAnalysisAlgo"
+                        | "name"
+                        | "color"
                 ) && !value.is_null()
                 {
                     return Err(format!("track property controlled by host: {key}"));
@@ -4338,9 +4482,14 @@ pub(super) fn dispatch(
             }) {
                 return Err("track volume out of range".into());
             }
+            let origin = session.origins.lock_or_recover().track(id);
+            if !session.is_capture() && origin != Some(crate::editor::origins::TrackOrigin::Local) {
+                return Err("host track properties are read-only in the plug-in".into());
+            }
             let mut timeline = session
                 .timeline
                 .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            let before = timeline.clone();
             let mut candidate = timeline.clone();
             let track = candidate.tracks.iter_mut().find(|t| t.id == id).unwrap();
             if let Some(volume) = patch.volume {
@@ -4358,11 +4507,26 @@ pub(super) fn dispatch(
             if let Some(value) = patch.pitch_analysis_algo {
                 track.pitch_analysis_algo = value;
             }
-            session.checkpoint_timeline(&timeline, HistoryOp::EditTrack);
+            if let Some(value) = patch.name {
+                track.name = value;
+            }
+            if let Some(value) = patch.color {
+                track.color = value;
+            }
+            // 本地编辑只进本地历史；ARA+REAPER 下不能让宿主栈吞掉这一步。
+            session.record_local_history_checkpoint(&before, HistoryOp::EditTrack.key());
             *timeline = candidate;
             session.mark_dirty();
-            session.publish_timeline(timeline.clone());
+            let snapshot = timeline.clone();
             drop(timeline);
+            if session.is_capture() {
+                session.publish_timeline(snapshot);
+            } else {
+                session.persist_local_layer(&snapshot);
+                session.publish_timeline_derived();
+                session.request_render();
+                session.notify_timeline();
+            }
             after_write(session, json!({"ok":true}))?;
             payload(session, false)
         }
@@ -4370,6 +4534,38 @@ pub(super) fn dispatch(
         // 两条的全部差别。那个差别现在由**谁拥有这一步**决定（见 `client.rs` 的分流），
         // 不再由命令名决定 —— 留着按名字分叉的命令，等于把"这一下该撤什么"重新交给
         // 调用方去猜，而那正是"按钮撤不动参数线"的来源。
+        // 重置 Capture 的本地编排（只清编排层：字段编辑/墓碑/额外片段；本地 MIDI
+        // 与本地轨道保留）。一步可撤销：重载后把重置前快照记入本地历史。
+        "reset_capture_arrangement" => {
+            if !session.is_capture() {
+                return Err("capture arrangement reset is only available in Capture".into());
+            }
+            let before = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clone();
+            let was_empty = {
+                let mut arrangement = session.capture_arrangement.lock_or_recover();
+                if arrangement.is_empty() {
+                    true
+                } else {
+                    *arrangement = Default::default();
+                    false
+                }
+            };
+            if was_empty {
+                return Ok(json!({"ok": true, "changed": false}));
+            }
+            session.ensure_loaded(true)?;
+            session.record_local_history_checkpoint(&before, HistoryOp::ResetCapture.key());
+            session.mark_dirty();
+            session.request_render();
+            after_write(session, json!({"ok": true, "changed": true}))?;
+            let mut response = payload(session, false)?;
+            response["ok"] = json!(true);
+            response["changed"] = json!(true);
+            Ok(response)
+        }
         "history_step" | "history_seek" => {
             let mut timeline = session
                 .timeline

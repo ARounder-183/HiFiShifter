@@ -397,6 +397,12 @@ impl ExtensionOwner {
             log::debug!("[capture] the editor session is still loading; the snapshot is deferred");
             return Ok(());
         };
+        // MIDI 试听与 ARA 共用同一份调度：Capture 的本地 MIDI 也必须能听见。
+        if let Some(timeline) = input.timeline.as_ref() {
+            self.midi_preview.store(std::sync::Arc::new(
+                hifishifter_kernel::midi_preview::MidiPreviewSchedule::from_timeline(timeline),
+            ));
+        }
         // 【T-S1-6】发布前把"素材里有多少个洞"变成可读的数（去重打印）。
         self.note_tape_coverage(&input);
         // 【为什么要版本闸】它被 UI 定时器与命令两条路径驱动；没有这道闸，一次 8 秒的

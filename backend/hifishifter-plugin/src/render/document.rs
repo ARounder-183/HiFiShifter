@@ -1363,7 +1363,13 @@ pub struct DocumentSession {
     /// 同源，否则缓存键会漏掉 tempo map 的变化。
     ///
     /// `None` = 宿主没提供（或读取失败），投影退回 VST3 的单点 tempo。
-    pub host_tempo_map: Mutex<Option<crate::ara::model::HostTempoMap>>,
+    pub host_tempo_sources: Mutex<crate::render::tempo_sources::HostTempoSources>,
+    /// 文档级宿主 MIDI 工作区（ARA 原生宿主）。Capture 不走这里。
+    pub host_midi: crate::host::HostMidiService,
+    /// 文档时间线来源账本（渲染合成层）。
+    pub origins: Mutex<crate::editor::origins::TimelineOrigins>,
+    /// `EditState.local_timeline` 的渲染侧快照（避免在持 edits 锁时重入）。
+    pub local_timeline_cache: Mutex<crate::editor::local_timeline::LocalTimeline>,
     /// 插件自有音乐上下文的投影缓存，键是"输入代次"（见
     /// [`DocumentSession::project_plugin_musical_context_locked`]）。
     pub musical_projection: Mutex<Option<(MusicalProjectionKey, PluginMusicalProjection)>>,
@@ -1534,6 +1540,9 @@ pub(crate) struct HostMeter {
     pub bpm: f64,
     pub numerator: u32,
     pub denominator: u32,
+    /// BPM / 拍号是否来自 effective 宿主 map（否则是 VST3 单点种子）。
+    pub bpm_from_map: bool,
+    pub meter_from_map: bool,
 }
 
 impl Default for HostMeter {
@@ -1542,6 +1551,8 @@ impl Default for HostMeter {
             bpm: 120.0,
             numerator: 4,
             denominator: 4,
+            bpm_from_map: false,
+            meter_from_map: false,
         }
     }
 }
@@ -3046,6 +3057,9 @@ impl DocumentSession {
                 track
                     .items
                     .iter()
+                    // MIDI item 没有 ARA region，由宿主 MIDI 层呈现；塞进音频装配只会
+                    // 生成一条按构造无源的 `ara-item-*` 占位。
+                    .filter(|item| !item.is_midi())
                     .map(|item| crate::host::geometry::item_row_from_host(item, &track.id))
             })
             .collect()
@@ -3325,6 +3339,14 @@ impl DocumentSession {
             if let Some(published) = slot.as_mut() {
                 published.invalidate_pitch_caches_for_projection_change();
             }
+            {
+                let mut origins = self.origins.lock_or_recover();
+                origins.seed(
+                    &timeline,
+                    crate::editor::origins::ClipOrigin::HostAudio,
+                    crate::editor::origins::TrackOrigin::Host,
+                );
+            }
             *slot = Some(timeline);
         }
         Ok(AssemblyOutcome::Published)
@@ -3534,46 +3556,88 @@ impl DocumentSession {
     /// 【为什么要比较再写】投影缓存以它为键的一部分，而宿主可能在每次
     /// `updateMusicalContextContent` 上重复给同一份内容 —— 无条件写会让缓存永远失效、
     /// 每帧重建 tempo 点。
-    pub(crate) fn set_host_tempo_map(&self, map: Option<crate::ara::model::HostTempoMap>) {
-        let mut slot = self.host_tempo_map.lock_or_recover();
-        if *slot == map {
+    /// 写入 REAPER 原生 tempo map 读取结果（成功 / 空 / 失败由调用方区分）。
+    pub(crate) fn set_native_tempo_map(
+        &self,
+        result: Result<Option<crate::ara::model::HostTempoMap>, String>,
+    ) {
+        let changed = self.host_tempo_sources.lock_or_recover().set_native(result);
+        self.finish_tempo_change(changed);
+    }
+
+    /// 原生扩展根本没有 tempo map API。
+    pub(crate) fn set_native_tempo_unsupported(&self) {
+        let changed = self
+            .host_tempo_sources
+            .lock_or_recover()
+            .set_native_unsupported();
+        self.finish_tempo_change(changed);
+    }
+
+    /// 写入 ARA musical context 的 tempo map（只更新 ARA 槽）。
+    pub(crate) fn set_ara_tempo_map(&self, map: Option<crate::ara::model::HostTempoMap>) {
+        let changed = self.host_tempo_sources.lock_or_recover().set_ara(map);
+        self.finish_tempo_change(changed);
+    }
+
+    fn finish_tempo_change(&self, changed: bool) {
+        if !changed {
             return;
         }
-        let seed = map.clone();
-        *slot = map;
-        drop(slot);
-        // tempo map 变了 ⇒ 音乐投影必须重建（缓存键含它，这里只是立刻让读数可见）。
-        log::info!("[ara] host tempo map updated");
-        // 宿主 map 的 0 位置点同步进单点读数（`host_meter`）：它仍是 fallback 种子，
-        // 但与权威保持一致 —— 删掉 map 之后不会突然退回旧读数。
-        if let Some(map) = seed.as_ref() {
-            let mut meter = self.host_meter.lock_or_recover();
-            if let Some(bpm) = map.bpm_at(0.0) {
-                if bpm.is_finite() && bpm > 0.0 {
-                    meter.bpm = bpm.clamp(10.0, 960.0);
-                }
-            }
-            if let Some((numerator, denominator)) = map.meter_at(0.0) {
-                meter.numerator = numerator.clamp(1, 32);
-                meter.denominator = if matches!(denominator, 1 | 2 | 4 | 8 | 16 | 32) {
-                    denominator
-                } else {
-                    4
-                };
-            }
-        }
-        // 【tempoAuthority 是运行时读数】它由 host_tempo_map 的有无决定，宿主改了 map
-        // 就翻转 —— 必须让视图定时器补发一次 bootstrap，否则前端还停在旧的只读/可编辑态。
+        // effective map 变了 ⇒ 音乐投影与渲染版本必须重建；权威也可能翻转。
+        self.derive_host_meter_from_effective_map();
+        log::info!(
+            "[ara] host tempo map updated (source={})",
+            self.host_tempo_sources.lock_or_recover().source_name()
+        );
+        self.render_epoch.fetch_add(1, Ordering::AcqRel);
         for owner in self.renderer_owners() {
             owner.note_bootstrap_changed();
         }
-        // 让下一轮呈现收口（`refresh_ui_geometry`）重投影时间线的 tempo_map。
         self.note_presentation_changed();
     }
 
-    /// 当前文档的速度权威：宿主有完整 tempo map → HostMap；否则 PluginOwned。
+    /// 有效 map 存在时，`host_meter` 的 BPM / 拍号由 0 位置点派生，不能被播放头
+    /// 处的单点 tempo 覆盖；没有 map 时才保留 VST3 单点种子。
+    fn derive_host_meter_from_effective_map(&self) {
+        let effective = self.effective_host_tempo_map();
+        let mut meter = self.host_meter.lock_or_recover();
+        match effective {
+            Some(map) => {
+                if let Some(bpm) = map.bpm_at(0.0).filter(|bpm| bpm.is_finite() && *bpm > 0.0) {
+                    meter.bpm = bpm.clamp(10.0, 960.0);
+                    meter.bpm_from_map = true;
+                }
+                if let Some((numerator, denominator)) = map.meter_at(0.0) {
+                    meter.numerator = numerator.clamp(1, 32);
+                    meter.denominator = if matches!(denominator, 1 | 2 | 4 | 8 | 16 | 32) {
+                        denominator
+                    } else {
+                        4
+                    };
+                    meter.meter_from_map = true;
+                }
+            }
+            None => {
+                meter.bpm_from_map = false;
+                meter.meter_from_map = false;
+            }
+        }
+    }
+
+    /// 当前生效的宿主 tempo map（native 优先、ARA 兜底、失败保留好值）。
+    pub(crate) fn effective_host_tempo_map(&self) -> Option<crate::ara::model::HostTempoMap> {
+        self.host_tempo_sources.lock_or_recover().effective_cloned()
+    }
+
+    /// 当前文档的速度权威：宿主有有效 tempo map → HostMap；否则 PluginOwned。
     pub(crate) fn tempo_authority(&self) -> hifishifter_kernel::state::TempoAuthority {
-        if self.host_tempo_map.lock_or_recover().is_some() {
+        if self
+            .host_tempo_sources
+            .lock_or_recover()
+            .effective()
+            .is_some()
+        {
             hifishifter_kernel::state::TempoAuthority::HostMap
         } else {
             hifishifter_kernel::state::TempoAuthority::PluginOwned
@@ -6307,11 +6371,21 @@ impl DocumentSession {
             .iter()
             .map(|(guid, id)| (id.as_str(), guid.as_str()))
             .collect::<std::collections::BTreeMap<_, _>>();
-        let id_of = aliases
+        let mut id_of = aliases
             .iter()
             .map(|(guid, id)| (guid.as_str(), id.as_str()))
             .collect::<std::collections::BTreeMap<_, _>>();
-        let Some(&root_guid) = guid_of.get(root) else {
+        // 本地轨以稳定键（`local-track-*`）作为分组键，id 映射为它自己（编辑集里是裸 id）。
+        for track in &edits.local_timeline.tracks {
+            if let Some(key) = crate::editor::private_groups::local_key(&track.id) {
+                id_of.insert(key, track.id.as_str());
+            }
+        }
+        let root_guid = guid_of.get(root).copied().or_else(|| {
+            let key = crate::editor::private_groups::local_key(root).unwrap_or(root);
+            edits.groups.nodes.contains_key(key).then_some(key)
+        });
+        let Some(root_guid) = root_guid else {
             return Vec::new();
         };
         let mut visited = std::collections::BTreeSet::from([root_guid]);
@@ -7180,7 +7254,7 @@ impl DocumentSession {
         self.sources.lock_or_recover().clear();
         self.edit_sources.lock_or_recover().clear();
         self.media_facts.lock_or_recover().clear();
-        *self.host_tempo_map.lock_or_recover() = None;
+        self.host_tempo_sources.lock_or_recover().clear();
         *self.pending_archive_restore.lock_or_recover() = None;
         // 【为什么文档关闭时要清共振峰代次表】那张表在**内核里是进程级**的
         // （`FORMANT_REBUILD_GENERATIONS`），按 clip_id 索引且只增不减：条目仅在同一个
@@ -7686,6 +7760,31 @@ impl DocumentSession {
         }
         merged.fades.retain(|item, _| !items.contains(item));
         merged.fades.extend(restored.fades);
+        // 本地 MIDI / 本地轨不经过宿主 bindings 过滤：权威恢复时整份接管，旧载荷只补缺。
+        if authoritative {
+            merged.local_timeline = restored.local_timeline.clone();
+        } else {
+            for track in &restored.local_timeline.tracks {
+                if !merged
+                    .local_timeline
+                    .tracks
+                    .iter()
+                    .any(|item| item.id == track.id)
+                {
+                    merged.local_timeline.tracks.push(track.clone());
+                }
+            }
+            for clip in &restored.local_timeline.midi_clips {
+                if !merged
+                    .local_timeline
+                    .midi_clips
+                    .iter()
+                    .any(|item| item.id == clip.id)
+                {
+                    merged.local_timeline.midi_clips.push(clip.clone());
+                }
+            }
+        }
         merged.reconcile(&self.track_bindings.lock_or_recover())?;
         merged.authority.sanitize();
         // 恢复后的显示必须立刻由 authority 合成，不能沿用载荷里空的 params。
@@ -7726,7 +7825,9 @@ impl DocumentSession {
                     .count()
             );
         }
+        let local_cache = merged.local_timeline.clone();
         *edits = merged;
+        *self.local_timeline_cache.lock_or_recover() = local_cache;
         // 恢复换了参数权威 ⇒ 旧渲染快照不再代表用户数据；必须让准备队列重算。
         self.render_epoch.fetch_add(1, Ordering::AcqRel);
         Ok(RestoreMerge::Merged)

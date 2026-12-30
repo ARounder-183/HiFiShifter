@@ -119,20 +119,29 @@ impl EditorSession {
         &self,
         owner: &Arc<crate::render::extension::ExtensionOwner>,
     ) -> Result<bool, String> {
-        if !self.is_capture() {
+        // Capture 的 MIDI 一律本地；宿主 MIDI 工作区不进入 Capture 时间线。
+        if self.is_capture() {
             return Ok(false);
         }
         let host = owner
             .native_host()
             .ok_or("host MIDI requires a native host")?;
         let authorized = || !owner.is_closed();
-        self.host_midi.refresh(&host, &authorized, &[])?;
+        if let Some(document) = self.document() {
+            document.host_midi.refresh(&host, &authorized, &[])?;
+        } else {
+            self.host_midi.refresh(&host, &authorized, &[])?;
+        }
         Ok(true)
     }
 
     /// 按 clip id 取非 ARA 的宿主 MIDI target。
     pub(crate) fn host_midi_target(&self, clip_id: &str) -> Option<crate::host::HostMidiTarget> {
-        self.host_midi.find(clip_id)
+        let bare = clip_id.strip_prefix(&self.namespace).unwrap_or(clip_id);
+        if let Some(document) = self.document() {
+            return document.host_midi.find(bare);
+        }
+        self.host_midi.find(bare)
     }
 
     /// 这条片段最近一次 MIDI 读取走的路径。
@@ -146,9 +155,7 @@ impl EditorSession {
         &self,
         clip_id: &str,
     ) -> Option<crate::host::reaper::MidiReadPath> {
-        let bare = clip_id.strip_prefix(&self.namespace).unwrap_or(clip_id);
-        self.host_midi
-            .find(bare)
+        self.host_midi_target(clip_id)
             .and_then(|target| target.snapshot)
             .map(|snapshot| snapshot.read_path)
     }
@@ -162,8 +169,7 @@ impl EditorSession {
         clip_id: &str,
     ) -> Result<crate::host::HostClipTarget, String> {
         let target = self
-            .host_midi
-            .find(clip_id)
+            .host_midi_target(clip_id)
             .ok_or("host MIDI target unavailable")?;
         if !target.writable {
             return Err("host MIDI write is unavailable".into());
@@ -212,6 +218,9 @@ impl EditorSession {
         track_id: &str,
     ) -> Option<crate::host::HostTrackTarget> {
         let bare = track_id.strip_prefix(&self.namespace).unwrap_or(track_id);
+        if let Some(document) = self.document() {
+            return document.host_midi.track_target(bare);
+        }
         self.host_midi.track_target(bare)
     }
 
@@ -228,6 +237,7 @@ impl EditorSession {
             || !timeline.tracks.is_empty()
             || !timeline.project_scale_notes.is_empty()
             || timeline.tempo_map.is_some()
+            || !self.capture_arrangement.lock_or_recover().is_empty()
             || !timeline.disabled_group_ids.is_empty()
             || timeline.clips.iter().any(|clip| clip.is_midi_take())
             || timeline.clips.iter().any(|clip| {
@@ -260,13 +270,18 @@ impl EditorSession {
     /// 【为什么 ARA 形态也允许调用】调用方已经按形态分支；这里不做形态判断，
     /// 是为了让"存的是不是用户内容"这一条只有一个定义。
     pub(crate) fn serialize_capture_edits(&self) -> Result<Vec<u8>, String> {
-        crate::editor::capture_edits::capture(
+        let mut edits = crate::editor::capture_edits::capture(
             &self
                 .timeline
                 .lock_or_recover_ranked(crate::sync::LockRank::Timeline),
             &self.namespace,
-        )
-        .encode()
+        );
+        // 本地音频编排是会话的 live 权威；写盘前剥掉会话命名空间。
+        let mut arrangement = self.capture_arrangement.lock_or_recover().clone();
+        arrangement.stabilize(&self.namespace);
+        edits.local.capture = arrangement;
+        edits.schema = 2;
+        edits.encode()
     }
 
     /// 会话尚未加载时间线时，序列化**恢复载荷**。
@@ -445,7 +460,10 @@ impl EditorSession {
         // 时间线上已有 tempo_map（宿主 map 或插件自管 map 的投影）时，0 位置点就是
         // BPM / 拍号的权威；没有 map 才读 VST3 进程上下文的单点值。两者各自取锁
         // （不嵌套），最后合成一次变更通知 —— 一次回调触发两次刷新会让 GUI 做两遍工作。
-        let projected_head = {
+        let effective_map = document.effective_host_tempo_map();
+        let projected_head = if let Some(map) = effective_map.as_ref() {
+            map.bpm_at(0.0).map(|bpm| (Some(bpm), map.meter_at(0.0)))
+        } else {
             let timeline = self
                 .timeline
                 .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
@@ -519,24 +537,65 @@ impl EditorSession {
         // 变成"每次回调都整体重载"。
         {
             let mut meter = document.host_meter.lock_or_recover();
-            if let Some(tempo) = document.clock.tempo() {
-                if tempo.is_finite() && tempo > 0. && (meter.bpm - tempo).abs() > 1e-6 {
-                    meter.bpm = tempo;
+            let clock_tempo = document
+                .clock
+                .tempo()
+                .filter(|tempo| tempo.is_finite() && *tempo > 0.0);
+            let clock_meter = document
+                .clock
+                .time_signature()
+                .map(|(numerator, denominator)| {
+                    let numerator = (numerator as u32).clamp(1, 32);
+                    let denominator = (denominator as u32).clamp(1, 32);
+                    // 与 `normalize_tempo_map` 同口径地夹取分母，不让宿主读数的越界值
+                    // 进入 Tempo Map。
+                    let denominator = if matches!(denominator, 1 | 2 | 4 | 8 | 16 | 32) {
+                        denominator
+                    } else {
+                        4
+                    };
+                    (numerator, denominator)
+                });
+            // effective map 存在时，0 位置点就是权威；只有 map 缺这个字段时才退回
+            // VST3 单点种子。绝不能再用播放头处的 clock 覆盖完整 map 的 0 点。
+            let map_bpm = effective_map
+                .as_ref()
+                .and_then(|map| map.bpm_at(0.0))
+                .filter(|bpm| bpm.is_finite() && *bpm > 0.0)
+                .map(|bpm| bpm.clamp(10.0, 960.0));
+            let map_meter = effective_map.as_ref().and_then(|map| map.meter_at(0.0));
+            match map_bpm {
+                Some(bpm) => {
+                    if (meter.bpm - bpm).abs() > 1e-6 {
+                        meter.bpm = bpm;
+                    }
+                    meter.bpm_from_map = true;
+                }
+                None => {
+                    if let Some(tempo) = clock_tempo {
+                        if (meter.bpm - tempo).abs() > 1e-6 {
+                            meter.bpm = tempo;
+                        }
+                    }
+                    meter.bpm_from_map = false;
                 }
             }
-            if let Some((numerator, denominator)) = document.clock.time_signature() {
-                let numerator = (numerator as u32).clamp(1, 32);
-                let denominator = (denominator as u32).clamp(1, 32);
-                // 与 `normalize_tempo_map` 同口径地夹取分母，不让宿主读数的越界值
-                // 进入 Tempo Map。
-                let denominator = if matches!(denominator, 1 | 2 | 4 | 8 | 16 | 32) {
-                    denominator
-                } else {
-                    4
-                };
-                if meter.numerator != numerator || meter.denominator != denominator {
-                    meter.numerator = numerator;
-                    meter.denominator = denominator;
+            match map_meter {
+                Some((numerator, denominator)) => {
+                    meter.numerator = numerator.clamp(1, 32);
+                    meter.denominator = if matches!(denominator, 1 | 2 | 4 | 8 | 16 | 32) {
+                        denominator
+                    } else {
+                        4
+                    };
+                    meter.meter_from_map = true;
+                }
+                None => {
+                    if let Some((numerator, denominator)) = clock_meter {
+                        meter.numerator = numerator;
+                        meter.denominator = denominator;
+                    }
+                    meter.meter_from_map = false;
                 }
             }
         }

@@ -4,7 +4,8 @@ import React from "react";
 import {
     isPluginMode,
     canEditFadeCurvature,
-    canEditItemGain,
+    canEditItemGainOrigin,
+    clipOrigin,
 } from "../../../../services/hostCapabilities";
 import { clipItemGain } from "../clipGain";
 import { hostMediaState, hostMediaReason } from "../../../../features/ara/hostAudio";
@@ -241,16 +242,21 @@ export function useTimelineKernelFade({
                             length: formatDurationText(clip.lengthSec, timeValueFormatCtx),
                         });
                     }
+                    if (clipOrigin(clip) === "local_midi") {
+                        text = `${text} · ${t("clip_local_badge")}`;
+                    }
                     break;
                 }
                 case "gain-label":
-                    text = canEditItemGain() ? t("clip_badge_gain_tip") : t("gain_host_controlled");
+                    text = canEditItemGainOrigin(clipOrigin(clip))
+                        ? t("clip_badge_gain_tip")
+                        : t("gain_host_controlled");
                     break;
                 case "formant":
                     text = t("clip_formant_title");
                     break;
                 case "gain-knob":
-                    text = canEditItemGain()
+                    text = canEditItemGainOrigin(clipOrigin(clip))
                         ? t("gain_value_tooltip").replace(
                               "{gain}",
                               formatGainDbLabel(clipItemGain(clip)),

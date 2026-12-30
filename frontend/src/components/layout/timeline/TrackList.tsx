@@ -4,7 +4,10 @@ import {
     isPluginMode,
     canGroupPluginTracks,
     canCreateHostTracks,
-    canEditTrackVolume,
+    canEditTrackVolumeOrigin,
+    canEditTrackOrigin,
+    trackOrigin,
+    localTimelineCapabilities,
 } from "../../../services/hostCapabilities";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
 import { ownsFocus, wheelPolicyAllows } from "../../../utils/wheelPolicy";
@@ -153,6 +156,8 @@ type TrackListProps = {
     /** 拖动/滚轮期间的可丢弃试听；缺省 = 只写 Redux（测试/旧调用方）。 */
     audition?: GainAudition;
     onAddTrack: () => void;
+    /** 添加插件自有轨道（Capture / ARA 本地轨）。 */
+    onAddLocalTrack?: () => void;
     onCreateTrackBelow?: (trackId: string) => void;
     onTrackColorChange?: (trackId: string, color: string) => void;
     onAlgoChange?: (trackId: string, algo: string) => void;
@@ -190,6 +195,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
     onVolumeCommit,
     audition,
     onAddTrack,
+    onAddLocalTrack,
     onCreateTrackBelow,
     onTrackColorChange,
     onAlgoChange,
@@ -547,7 +553,8 @@ const TrackListInner: React.FC<TrackListProps> = ({
     }
 
     function beginTrackGainEdit(trackId: string, volume: number) {
-        if (!canEditTrackVolume()) return;
+        const target = tracks.find((entry) => entry.id === trackId);
+        if (!canEditTrackVolumeOrigin(trackOrigin(target))) return;
         const db = clampGainDb(dbOrFloor(volume));
         editingGainTrackIdRef.current = trackId;
         setEditingGainTrackId(trackId);
@@ -710,7 +717,14 @@ const TrackListInner: React.FC<TrackListProps> = ({
             // 【旋钮的滚轮也要过归属判据】列表自己就是那个可滚动容器：未聚焦时
             // 滚轮应当滚列表（走下面的滚动/缩放分支），只有点过它（beginVolumeKnobDrag
             // 里 focus）之后才轮到音量步进。
-            if (volumeKnobEl && canEditTrackVolume() && ownsFocus(volumeKnobEl)) {
+            const wheelTrack = volumeKnobEl
+                ? tracks.find((entry) => entry.id === volumeKnobEl.dataset.trackId)
+                : undefined;
+            if (
+                volumeKnobEl &&
+                canEditTrackVolumeOrigin(trackOrigin(wheelTrack)) &&
+                ownsFocus(volumeKnobEl)
+            ) {
                 const trackId = volumeKnobEl.dataset.trackId;
                 if (trackId) {
                     const currentVolume = currentTrackVolumeById[trackId];
@@ -876,7 +890,8 @@ const TrackListInner: React.FC<TrackListProps> = ({
         clearPendingVolumeCommit(trackId);
 
         const knobEl = e.currentTarget;
-        if (!canEditTrackVolume()) return;
+        if (!canEditTrackVolumeOrigin(trackOrigin(tracks.find((entry) => entry.id === trackId))))
+            return;
         const startY = e.clientY;
         const startGain = Math.max(0, Math.min(GAIN_MAX_LINEAR, Number(volume) || 0));
         const startDb = clampGainDb(dbOrFloor(startGain));
@@ -1101,7 +1116,8 @@ const TrackListInner: React.FC<TrackListProps> = ({
     );
 
     const buildVolumeTooltip = (trackId: string, volume: number): string => {
-        if (!canEditTrackVolume()) return t("gain_host_controlled");
+        if (!canEditTrackVolumeOrigin(trackOrigin(tracks.find((entry) => entry.id === trackId))))
+            return t("gain_host_controlled");
         if (volumeDrag && volumeDrag.trackId === trackId) {
             return t("gain_value_tooltip_drag")
                 .replace("{gain}", formatGainDbLabel(volume))
@@ -1253,12 +1269,13 @@ const TrackListInner: React.FC<TrackListProps> = ({
                             const clipped = Boolean(meter?.clipped);
                             // 与 Clip 旋钮共用同一个角度函数；负值不会被钉死在 −135°。
                             const knobDeg = gainKnobAngleDeg(volume);
-                            const volumeEditable = canEditTrackVolume();
+                            const volumeEditable = canEditTrackVolumeOrigin(trackOrigin(track));
                             // 【插件里 M/S 是宿主状态】REAPER 的轨道静音/独奏只有宿主自己的
                             // 控件能改（插件没有写回入口）。本地翻转的只是插件时间线里的
                             // 假状态，且宿主撤销栈里没有这一步 —— 实测撤销回不来。与增益
                             // 同一处置：禁用并说明原因，而不是让用户对着一个点了没反应的钮。
-                            const trackStateEditable = !isPluginMode();
+                            const trackStateEditable =
+                                !isPluginMode() || canEditTrackOrigin(trackOrigin(track));
                             const volumeTooltip = buildVolumeTooltip(track.id, volume);
 
                             // 算法下拉的选项与取值：唯一来源（见 pitchAlgoOptions.ts）。
@@ -1739,6 +1756,17 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                                 {track.name}
                                                             </span>
                                                         )}
+                                                        {isPluginMode() &&
+                                                        trackOrigin(track) === "local" ? (
+                                                            <span
+                                                                className="hs-type-caption shrink-0 rounded border border-qt-border px-1 text-qt-text-muted"
+                                                                data-tooltip={t(
+                                                                    "track_local_badge",
+                                                                )}
+                                                            >
+                                                                {t("track_local_badge")}
+                                                            </span>
+                                                        ) : null}
                                                     </Flex>
                                                     {isRoot && composeEnabled && onAlgoChange ? (
                                                         <div
@@ -1796,7 +1824,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                     onClick={(e) => e.stopPropagation()}
                                                     onDoubleClick={(e) => {
                                                         e.stopPropagation();
-                                                        if (!canEditTrackVolume()) return;
+                                                        if (!volumeEditable) return;
                                                         const target =
                                                             e.target instanceof HTMLElement
                                                                 ? e.target
@@ -2074,34 +2102,50 @@ const TrackListInner: React.FC<TrackListProps> = ({
 
                 {/* 整行是一条"添加轨道"按钮。它是可点区域，因此必须有键盘等价操作
                     与按钮角色 —— 一个只响应 onClick 的 `div` 对键盘用户不存在。
-                    插件里这条建的是**宿主**轨道（`create_host_track`），标签与 aria
-                    跟着换，否则读屏用户听到的是一个做不到的动作。 */}
-                <Flex
-                    align="center"
-                    justify="center"
-                    role="button"
-                    tabIndex={0}
-                    aria-label={
-                        isPluginMode() && canCreateHostTracks()
-                            ? t("track_add_host")
-                            : t("track_add")
-                    }
-                    className="h-8 border-b border-qt-border border-dashed text-qt-text-muted hover:text-qt-text hover:bg-qt-button-hover cursor-pointer transition-colors"
-                    style={{ height: TRACK_ADD_ROW_HEIGHT }}
-                    onClick={onAddTrack}
-                    onKeyDown={(event) => {
-                        if (event.key !== "Enter" && event.key !== " ") return;
-                        event.preventDefault();
-                        onAddTrack();
-                    }}
-                >
-                    <PlusIcon className="mr-1" />{" "}
-                    <span className="hs-type-label">
-                        {isPluginMode() && canCreateHostTracks()
-                            ? t("track_add_host")
-                            : t("track_add")}
-                    </span>
-                </Flex>
+                    ARA+REAPER 同时提供宿主轨与本地轨；Capture / ARA-only 只有本地轨；
+                    独立 App 保持单一条目。 */}
+                {!isPluginMode() || canCreateHostTracks() ? (
+                    <Flex
+                        align="center"
+                        justify="center"
+                        role="button"
+                        tabIndex={0}
+                        aria-label={isPluginMode() ? t("track_add_host") : t("track_add")}
+                        className="h-8 border-b border-qt-border border-dashed text-qt-text-muted hover:text-qt-text hover:bg-qt-button-hover cursor-pointer transition-colors"
+                        style={{ height: TRACK_ADD_ROW_HEIGHT }}
+                        onClick={onAddTrack}
+                        onKeyDown={(event) => {
+                            if (event.key !== "Enter" && event.key !== " ") return;
+                            event.preventDefault();
+                            onAddTrack();
+                        }}
+                    >
+                        <PlusIcon className="mr-1" />{" "}
+                        <span className="hs-type-label">
+                            {isPluginMode() ? t("track_add_host") : t("track_add")}
+                        </span>
+                    </Flex>
+                ) : null}
+                {isPluginMode() && localTimelineCapabilities().trackCreate ? (
+                    <Flex
+                        align="center"
+                        justify="center"
+                        role="button"
+                        tabIndex={0}
+                        aria-label={t("track_add_local")}
+                        className="h-8 border-b border-qt-border border-dashed text-qt-text-muted hover:text-qt-text hover:bg-qt-button-hover cursor-pointer transition-colors"
+                        style={{ height: TRACK_ADD_ROW_HEIGHT }}
+                        onClick={() => onAddLocalTrack?.()}
+                        onKeyDown={(event) => {
+                            if (event.key !== "Enter" && event.key !== " ") return;
+                            event.preventDefault();
+                            onAddLocalTrack?.();
+                        }}
+                    >
+                        <PlusIcon className="mr-1" />{" "}
+                        <span className="hs-type-label">{t("track_add_local")}</span>
+                    </Flex>
+                ) : null}
             </div>
 
             {/* 底部占位条：高度 = 右侧时间轴水平滚动条的占用高度（TimelinePanel

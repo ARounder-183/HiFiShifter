@@ -862,6 +862,13 @@ impl std::ops::Deref for EditorTimelineLock {
     }
 }
 
+/// 最近一次写入属于哪条历史栈（ARA+REAPER 的双栈分发依据）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum EditOrigin {
+    Host,
+    Local,
+}
+
 pub struct EditorSession {
     /// 时间线/参数来源（[`SessionBacking`]）。
     ///
@@ -876,10 +883,18 @@ pub struct EditorSession {
     /// 与 `load_capture_timeline` 的 `kept` 机制是同一件事。owner 只负责在会话
     /// **还不存在**时把字节块暂存下来（见 `ExtensionOwner::pending_capture_edits`）。
     pub(super) pending_capture_edits: Mutex<Option<super::capture_edits::CaptureEdits>>,
+    /// 当前编辑器时间线每个对象由哪一层产出（payload 的 `origin` / `track_origin`）。
+    pub(super) origins: Mutex<super::origins::TimelineOrigins>,
+    /// Capture 本地音频编排（字段级编辑 / 墓碑 / 额外片段），随载荷持久化。
+    pub(crate) capture_arrangement: Mutex<super::local_timeline::CaptureArrangement>,
+    /// 插件自有的片段剪贴板（只装本地片段，不调用宿主 item 剪贴板）。
+    pub(super) local_clipboard: Mutex<Option<Vec<hifishifter_kernel::state::Clip>>>,
     /// 最近一批显式参数写入意图；capture 用它区分"用户真的写了这几帧"与
     /// "几何刷新后整份视图看起来不同"。
     pub(super) param_intents: Mutex<Vec<hifishifter_kernel::editor::ParamEditIntent>>,
     pub(super) history: Mutex<TimelineHistory>,
+    /// 最近一次编辑的来源；默认 Host（ARA 宿主栈），本地写入时切到 Local。
+    last_edit_origin: AtomicU8,
     pub(super) project: Mutex<ProjectState>,
     // 设置**不在**这里：它属于用户，不属于某一个 ARA 文档。此前它是本结构体的字段，
     // 于是每个工程一份、初始化为出厂默认，换工程即丢。现在由进程级的
@@ -1256,6 +1271,69 @@ struct FadeReadout {
 }
 
 impl EditorSession {
+    pub(crate) fn has_local_clipboard(&self) -> bool {
+        self.local_clipboard.lock_or_recover().is_some()
+    }
+
+    /// 当前编辑器时间线里这条 clip 的来源（运行时账本）。
+    pub(crate) fn clip_origin(&self, clip_id: &str) -> Option<crate::editor::origins::ClipOrigin> {
+        self.origins.lock_or_recover().clip(clip_id)
+    }
+
+    /// 把当前时间线上的本地轨 / 本地 MIDI 写回 ARA 的 `EditState.local_timeline`。
+    /// Capture 的本地层由 `CaptureEdits` 持久化，不走这里。
+    pub(crate) fn persist_local_layer(&self, timeline: &TimelineState) {
+        let Some(document) = self.document() else {
+            return;
+        };
+        let origins = self.origins.lock_or_recover().clone();
+        let mut local = crate::editor::local_timeline::LocalTimeline::default();
+        for track in &timeline.tracks {
+            if origins.track(&track.id) == Some(crate::editor::origins::TrackOrigin::Local) {
+                local
+                    .tracks
+                    .push(crate::editor::local_timeline::LocalTrack::from_track(track));
+            }
+        }
+        for clip in &timeline.clips {
+            if origins.clip(&clip.id) != Some(crate::editor::origins::ClipOrigin::LocalMidi) {
+                continue;
+            }
+            if let Some(local_clip) = crate::editor::local_timeline::LocalMidiClip::from_clip(clip)
+            {
+                local.midi_clips.push(local_clip);
+            }
+        }
+        local.stabilize(&self.namespace);
+        {
+            let mut edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
+            if edits.local_timeline.tracks == local.tracks
+                && edits.local_timeline.midi_clips.len() == local.midi_clips.len()
+                && edits
+                    .local_timeline
+                    .midi_clips
+                    .iter()
+                    .zip(&local.midi_clips)
+                    .all(|(a, b)| {
+                        a.id == b.id
+                            && a.track_id == b.track_id
+                            && a.start_sec == b.start_sec
+                            && a.length_sec == b.length_sec
+                            && a.take.content_hash == b.take.content_hash
+                    })
+            {
+                return;
+            }
+            edits.local_timeline = local.clone();
+            edits.revision = edits.revision.saturating_add(1);
+        }
+        *document.local_timeline_cache.lock_or_recover() = local;
+        document.render_epoch.fetch_add(1, Ordering::AcqRel);
+        document.note_presentation_changed();
+    }
+
     /// 宿主是否为本文档提供撤销栈（由 `ExtensionOwner::editor_session` 写入）。
     pub(crate) fn set_host_history(&self, available: bool) {
         // Capture 没有文档：它的历史永远是本地时间线历史。
@@ -1277,7 +1355,11 @@ impl EditorSession {
     /// 推一次本地历史状态事件。宿主模式不发：那一份由 `owner.history_authority().snapshot`
     /// 推送（宿主栈），本地 `TimelineHistory` 的载荷会把它覆盖成另一本账。
     pub(super) fn emit_history_state(&self) {
-        if self.host_history_enabled() {
+        // 双栈：宿主模式下只有本地层刚被编辑且本地栈有记录时才推本地历史，
+        // 否则沿用宿主栈（避免把宿主面板覆盖成另一本账）。
+        if self.host_history_enabled()
+            && !(self.last_edit_origin() == EditOrigin::Local && self.local_history_has_records())
+        {
             return;
         }
         self.emit(
@@ -1286,8 +1368,40 @@ impl EditorSession {
         );
     }
 
+    /// 记录最近一次编辑的来源。
+    pub(crate) fn note_edit_origin(&self, origin: EditOrigin) {
+        self.last_edit_origin
+            .store(matches!(origin, EditOrigin::Local) as u8, Ordering::Release);
+    }
+
+    pub(crate) fn last_edit_origin(&self) -> EditOrigin {
+        if self.last_edit_origin.load(Ordering::Acquire) != 0 {
+            EditOrigin::Local
+        } else {
+            EditOrigin::Host
+        }
+    }
+
+    /// 本地栈能否按 delta 走一步（越界返回 false，调用方回退宿主栈）。
+    pub(crate) fn local_history_can_step(&self, delta: i64) -> bool {
+        let history = self.history.lock_or_recover();
+        if delta < 0 {
+            history.position >= delta.unsigned_abs() as usize && !history.records.is_empty()
+        } else if delta > 0 {
+            history.position < history.records.len()
+                && history.position.saturating_add(delta as usize) <= history.records.len()
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn local_history_has_records(&self) -> bool {
+        !self.history.lock_or_recover().records.is_empty()
+    }
+
     /// 本地（无宿主撤销栈）时间线历史打点；调用方已判定应记录。
     pub(super) fn record_local_history_checkpoint(&self, timeline: &TimelineState, label: &str) {
+        self.note_edit_origin(EditOrigin::Local);
         history::checkpoint(
             &mut self.history.lock_or_recover(),
             timeline,
@@ -1430,7 +1544,11 @@ impl ParamHost for EditorSession {
     }
     fn checkpoint_timeline(&self, timeline: &TimelineState, operation: HistoryOp) {
         // 宿主模式只有一本历史（宿主栈 + ParamHistory）；组内写入由组自己的检查点覆盖。
-        if self.host_history_enabled() || self.gesture_open() {
+        if self.host_history_enabled() {
+            self.note_edit_origin(EditOrigin::Host);
+            return;
+        }
+        if self.gesture_open() {
             return;
         }
         self.record_local_history_checkpoint(timeline, operation.key());

@@ -58,6 +58,15 @@ fn default_volume() -> f32 {
 /// Capture 会话里"属于用户"的那一份时间线。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct CaptureEdits {
+    /// 载荷版本：1 = 旧版（无 local）；2 = 本地时间线 + 用户内容。
+    #[serde(default)]
+    pub schema: u32,
+    /// 插件自有时间线（轨道 / 本地 MIDI / Capture 本地音频编排）。
+    #[serde(
+        default,
+        skip_serializing_if = "crate::editor::local_timeline::LocalTimeline::is_empty"
+    )]
+    pub local: crate::editor::local_timeline::LocalTimeline,
     /// 根轨道 id → 曲线（含 `pitch_edit` 与全部自动化曲线）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params_by_root_track: BTreeMap<String, TrackParamsState>,
@@ -119,6 +128,7 @@ pub(crate) type CaptureTakeKey = crate::state_channel::TakeSyllableKey;
 
 impl CaptureEdits {
     pub(crate) fn encode(&self) -> Result<Vec<u8>, String> {
+        self.local.validate_budget()?;
         let json =
             serde_json::to_vec(self).map_err(|error| format!("capture edits encode: {error}"))?;
         if json.len() <= COMPRESS_THRESHOLD {
@@ -169,6 +179,7 @@ impl CaptureEdits {
 
     /// 去掉所有会话命名空间前缀，得到与进程/会话无关的稳定键。
     pub(crate) fn stabilize(&mut self) {
+        self.local.stabilize("");
         stabilize_map(&mut self.params_by_root_track);
         stabilize_map(&mut self.track_settings);
         stabilize_map(&mut self.param_block_edits);
@@ -196,6 +207,53 @@ impl CaptureEdits {
             clip.id = strip_session_namespace(&clip.id).to_owned();
             clip.track_id = strip_session_namespace(&clip.track_id).to_owned();
         }
+        self.migrate_legacy();
+        self.local.normalize_schema();
+    }
+
+    /// 旧版 `midi_clips` / `track_settings` → v2 `local`。幂等：迁移后旧字段清空。
+    fn migrate_legacy(&mut self) {
+        for clip in self.midi_clips.drain(..) {
+            if self
+                .local
+                .midi_clips
+                .iter()
+                .any(|existing| existing.id == clip.id)
+            {
+                continue;
+            }
+            self.local
+                .midi_clips
+                .push(crate::editor::local_timeline::LocalMidiClip {
+                    id: clip.id,
+                    track_id: clip.track_id,
+                    name: clip.name,
+                    start_sec: clip.start_sec,
+                    length_sec: clip.length_sec,
+                    take: clip.take,
+                    state: Default::default(),
+                });
+        }
+        let old = std::mem::take(&mut self.track_settings);
+        for (index, (id, settings)) in old.into_iter().enumerate() {
+            if self.local.tracks.iter().any(|track| track.id == id) {
+                continue;
+            }
+            self.local
+                .tracks
+                .push(crate::editor::local_timeline::LocalTrack {
+                    id,
+                    name: settings.name,
+                    parent_id: None,
+                    order: index as i32,
+                    muted: settings.muted,
+                    solo: settings.solo,
+                    volume: settings.volume,
+                    compose_enabled: settings.compose_enabled,
+                    pitch_analysis_algo: settings.pitch_analysis_algo,
+                    color: settings.color,
+                });
+        }
     }
 
     /// 把稳定键绑定到**当前会话**的命名空间。
@@ -203,6 +261,8 @@ impl CaptureEdits {
     /// 【为什么必须做】`load_capture_timeline` 会把投影时间线的 id 改写成当前
     /// 命名空间；载荷里的键如果不跟着改，`kept.get(root)` 永远 miss，曲线被静默丢弃。
     pub(crate) fn bind_to_namespace(&mut self, namespace: &str) {
+        self.migrate_legacy();
+        self.local.bind_to_namespace(namespace);
         bind_map(&mut self.params_by_root_track, namespace);
         bind_map(&mut self.track_settings, namespace);
         bind_map(&mut self.param_block_edits, namespace);
@@ -310,28 +370,17 @@ pub(crate) fn capture(
                 })
             })
             .collect(),
-        midi_clips: timeline
-            .clips
-            .iter()
-            // 【必须按剥掉命名空间后的 id 判】编辑器时间线里的 id 带 `hfs-ui-…-`
-            // 前缀（`rewrite_ids`）；直接 starts_with 会让本地 MIDI 片段永远收不进来，
-            // 重开工程就丢。
-            .filter(|clip| {
-                strip_exact_namespace(&clip.id, namespace).starts_with(CAPTURE_MIDI_CLIP_PREFIX)
-            })
-            .filter_map(|clip| {
-                let take = clip.midi_take.clone()?;
-                Some(CaptureMidiClip {
-                    id: clip.id.clone(),
-                    track_id: clip.track_id.clone(),
-                    name: clip.name.clone(),
-                    start_sec: clip.start_sec,
-                    length_sec: clip.length_sec,
-                    take,
-                })
-            })
-            .collect(),
+        // v2 写出只写 local；旧 midi_clips 字段只用于读取旧载荷。
+        midi_clips: Vec::new(),
+        schema: 2,
+        local: crate::editor::local_timeline::LocalTimeline::default(),
     };
+    // 轨道与本地 MIDI 从 live 时间线抽出；Capture 的本地音频编排由会话另行注入。
+    edits.local = crate::editor::local_timeline::extract_local_layer(
+        timeline,
+        namespace,
+        crate::editor::local_timeline::CaptureArrangement::default(),
+    );
     // 先按当前命名空间精确剥离，再用通用模式兜住历史载荷。
     strip_namespace_map(&mut edits.params_by_root_track, namespace);
     strip_namespace_map(&mut edits.track_settings, namespace);
@@ -1092,25 +1141,40 @@ mod tests {
         let namespace = "hfs-ui-1234-1-";
         let timeline = timeline_with_local_midi_clip(namespace);
         let edits = capture(&timeline, namespace);
-        assert_eq!(edits.midi_clips.len(), 1, "带命名空间的 id 也必须被收进来");
-        assert_eq!(edits.midi_clips[0].id, "capture-midi-abc");
-        assert!(!edits.midi_clips[0].track_id.starts_with("hfs-ui-"));
-        assert_eq!(edits.midi_clips[0].take.notes.len(), 1);
+        assert_eq!(
+            edits.local.midi_clips.len(),
+            1,
+            "带命名空间的 id 也必须被收进来"
+        );
+        assert_eq!(edits.local.midi_clips[0].id, "capture-midi-abc");
+        assert!(!edits.local.midi_clips[0].track_id.starts_with("hfs-ui-"));
+        assert_eq!(edits.local.midi_clips[0].take.notes.len(), 1);
 
         // 编码 → 解码：稳定 id（无命名空间）保真。
         let decoded = CaptureEdits::decode(&edits.encode().unwrap()).unwrap();
-        assert_eq!(decoded.midi_clips.len(), 1);
-        assert_eq!(decoded.midi_clips[0].id, "capture-midi-abc");
+        assert_eq!(decoded.local.midi_clips.len(), 1);
+        assert_eq!(decoded.local.midi_clips[0].id, "capture-midi-abc");
 
         // 绑定到新会话命名空间：clip / 轨道 id 都补前缀。
         let mut bound = decoded.clone();
         bound.bind_to_namespace("hfs-ui-9999-2-");
-        assert_eq!(bound.midi_clips[0].id, "hfs-ui-9999-2-capture-midi-abc");
-        assert!(bound.midi_clips[0].track_id.starts_with("hfs-ui-9999-2-"));
+        assert_eq!(
+            bound.local.midi_clips[0].id,
+            "hfs-ui-9999-2-capture-midi-abc"
+        );
+        assert!(bound.local.midi_clips[0]
+            .track_id
+            .starts_with("hfs-ui-9999-2-"));
 
         // 叠回重建的时间线：片段带 midi_take 出现，重复叠加不产生第二条。
         let mut rebuilt = TimelineState::default();
-        apply_capture_midi_clips(&mut rebuilt, &bound);
+        let mut origins = crate::editor::origins::TimelineOrigins::default();
+        crate::editor::local_timeline::present_local_layer(
+            &mut rebuilt,
+            &bound.local,
+            "hfs-ui-9999-2-",
+            &mut origins,
+        );
         assert_eq!(rebuilt.clips.len(), 1);
         assert_eq!(rebuilt.clips[0].id, "hfs-ui-9999-2-capture-midi-abc");
         assert!(rebuilt.clips[0].is_midi_take());
@@ -1118,8 +1182,13 @@ mod tests {
         assert!(rebuilt
             .tracks
             .iter()
-            .any(|track| track.id == bound.midi_clips[0].track_id));
-        apply_capture_midi_clips(&mut rebuilt, &bound);
+            .any(|track| track.id == bound.local.midi_clips[0].track_id));
+        crate::editor::local_timeline::present_local_layer(
+            &mut rebuilt,
+            &bound.local,
+            "hfs-ui-9999-2-",
+            &mut origins,
+        );
         assert_eq!(rebuilt.clips.len(), 1, "重复叠加必须是幂等的");
     }
 
@@ -1134,6 +1203,7 @@ mod tests {
             clip.set_midi_take(midi_take());
         }
         let edits = capture(&timeline, "hfs-ui-1234-1-");
+        assert!(edits.local.midi_clips.is_empty());
         assert!(edits.midi_clips.is_empty());
     }
 }

@@ -295,13 +295,30 @@ fn grouped_edits_preserve_local_undo_checkpoint() {
             response["value"].clone()
         };
         let timeline = call(1, "get_timeline_state", json!({}));
+        let before_ids: std::collections::HashSet<String> = timeline["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|track| track["id"].as_str().map(str::to_owned))
+            .collect();
+        // 宿主轨属性在插件里只读；历史检查点用例改用本地轨。
+        let added = call(10, "add_track", json!({}));
+        let track_id = added["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|track| {
+                let id = track["id"].as_str()?;
+                (!before_ids.contains(id)).then(|| id.to_owned())
+            })
+            .expect("new local track id");
         if grouped {
             call(2, "begin_undo_group", json!({"label":"diagnostic"}));
         }
         call(
             3,
             "set_track_state",
-            json!({"trackId":timeline["tracks"][0]["id"],"volume":0.5}),
+            json!({"trackId":track_id,"volume":0.5}),
         );
         if grouped {
             call(4, "end_undo_group", json!({}));
@@ -351,8 +368,23 @@ fn diagnostic_grouped_state_round_trip_without_host_history() {
         response["value"].clone()
     };
     let initial = call(1, "get_timeline_state", json!({}));
-    let track = initial["tracks"][0]["id"].clone();
-    let initial_volume = initial["tracks"][0]["volume"].clone();
+    let before_ids: std::collections::HashSet<String> = initial["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|track| track["id"].as_str().map(str::to_owned))
+        .collect();
+    let added = call(10, "add_track", json!({}));
+    let track = added["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|track| {
+            let id = track["id"].as_str()?;
+            (!before_ids.contains(id)).then(|| track["id"].clone())
+        })
+        .expect("new local track id");
+    let initial_volume = json!(1.0);
     assert_ne!(initial_volume, json!(0.5));
     let before = owner.encode_state().unwrap();
     call(2, "begin_undo_group", json!({"label": "diagnostic"}));
@@ -364,14 +396,30 @@ fn diagnostic_grouped_state_round_trip_without_host_history() {
     call(4, "end_undo_group", json!({}));
     let after = owner.encode_state().unwrap();
     let saved: Value = crate::state_codec::decode_component_state_json(&after);
-    assert_eq!(saved["edits"]["tracks"][0]["volume"], json!(0.5));
+    assert_eq!(
+        saved["edits"]["local_timeline"]["tracks"][0]["volume"],
+        json!(0.5)
+    );
     assert_ne!(before, after, "未等待音频渲染，组件state已包含分组编辑");
     owner.restore_state(&before).unwrap();
     let restored = call(5, "get_timeline_state", json!({}));
-    assert_eq!(restored["tracks"][0]["volume"], initial_volume);
+    let restored_track = restored["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == track)
+        .unwrap();
+    // 非权威载荷不覆盖插件自有的本地层（本地撤销由本地栈负责）；宿主回放才整份接管。
+    assert_eq!(restored_track["volume"], json!(0.5));
     owner.restore_state(&after).unwrap();
     let reapplied = call(6, "get_timeline_state", json!({}));
-    assert_eq!(reapplied["tracks"][0]["volume"], json!(0.5));
+    let reapplied_track = reapplied["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == track)
+        .unwrap();
+    assert_eq!(reapplied_track["volume"], json!(0.5));
     println!(
         "state contains grouped edit before DSP; restore before/after reaches actor GUI timeline"
     );
@@ -477,10 +525,10 @@ fn the_tempo_map_keeps_only_the_scale_axis() {
     let (model, owner, _id) = crate::editor::session::tests::fixture();
     let document = model.session();
     // 宿主提供完整 tempo map ⇒ 速度权威是 HostMap（BPM / 拍号只读）。
-    document.set_host_tempo_map(Some(hifishifter_kernel::state::HostTempoMap {
+    document.set_native_tempo_map(Ok(Some(hifishifter_kernel::state::HostTempoMap {
         tempo: vec![(0.0, 120.0)],
         meter: vec![(0.0, 4, 4)],
-    }));
+    })));
     assert_eq!(
         document.tempo_authority(),
         hifishifter_kernel::state::TempoAuthority::HostMap
@@ -857,14 +905,18 @@ fn midi_import_writes_the_curve_but_never_a_local_clip() {
     assert_eq!(tracks["ok"], true, "{tracks}");
     assert_eq!(tracks["tracks"][0]["note_count"], 1);
 
-    // 夹具轨默认既没开合成、也没有音高算法，而写曲线要求目标轨真的会去读它 ——
-    // 先按 GUI 的正常路径把它打开，再导入。
-    dispatch(
-        &editor,
-        "set_track_state",
-        json!({"trackId":track,"composeEnabled":true,"pitchAnalysisAlgo":"nsf_hifigan_onnx"}),
-    )
-    .unwrap();
+    // 夹具轨默认既没开合成、也没有音高算法，而写曲线要求目标轨真的会去读它。
+    // 宿主轨属性在插件里只读（真实 GUI 由宿主提供这些值），夹具直接改会话时间线。
+    {
+        let mut timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        if let Some(entry) = timeline.tracks.iter_mut().find(|entry| entry.id == track) {
+            entry.compose_enabled = true;
+            entry.pitch_analysis_algo =
+                hifishifter_kernel::state::PitchAnalysisAlgo::NsfHifiganOnnx;
+        }
+    }
     let result = dispatch(
         &editor,
         "import_midi_to_pitch",
@@ -1306,8 +1358,8 @@ fn capture_import_midi_as_take_creates_a_local_clip_that_survives_reload() {
     assert_eq!(created.len(), 1);
     let created_id = created[0].as_str().unwrap().to_owned();
     assert!(
-        created_id.contains("capture-midi-"),
-        "本地 MIDI 片段的 id 必须是 capture-midi-*：{created_id}"
+        created_id.contains("local-midi-"),
+        "本地 MIDI 片段的 id 必须是 local-midi-*：{created_id}"
     );
     {
         let timeline = session
@@ -1317,7 +1369,7 @@ fn capture_import_midi_as_take_creates_a_local_clip_that_survives_reload() {
         let clip = &timeline.clips[0];
         assert_eq!(clip.id, created_id);
         assert!(clip.is_midi_take(), "必须写进真正的 midi_take");
-        assert!(clip.id.contains("capture-midi-"));
+        assert!(clip.id.contains("local-midi-"));
         let take = clip.midi_take.as_ref().expect("midi take data");
         assert!(!take.pitch_source.enabled, "导入默认不得启用音高来源");
         assert_eq!(take.notes.len(), 1);
@@ -1326,11 +1378,7 @@ fn capture_import_midi_as_take_creates_a_local_clip_that_survives_reload() {
             .iter()
             .find(|track| track.id == clip.track_id)
             .expect("new local MIDI track");
-        assert!(
-            track.id.contains("capture-midi-track-"),
-            "track id={}",
-            track.id
-        );
+        assert!(track.id.contains("local-track-"), "track id={}", track.id);
         let map = timeline.tempo_map.as_ref().expect("tempo map written");
         assert_eq!(map.len(), 2, "{map:?}");
         assert!((map[1].bpm - 90.0).abs() < 0.01, "bpm={}", map[1].bpm);
@@ -1342,7 +1390,7 @@ fn capture_import_midi_as_take_creates_a_local_clip_that_survives_reload() {
         // 持久化载荷：MIDI 片段与 tempo map 都要在。
         let edits = crate::editor::capture_edits::capture(&timeline, &session.namespace);
         assert_eq!(
-            edits.midi_clips.len(),
+            edits.local.midi_clips.len(),
             1,
             "midi clip must be captured for persistence"
         );
@@ -1476,10 +1524,10 @@ fn tempo_authority_flips_with_the_host_tempo_map_and_reaches_the_bootstrap() {
 
     // 权威翻转必须让视图定时器补发 bootstrap（否则前端还停在旧的只读/可编辑态）。
     let _ = owner.take_bootstrap_changed();
-    document.set_host_tempo_map(Some(hifishifter_kernel::state::HostTempoMap {
+    document.set_native_tempo_map(Ok(Some(hifishifter_kernel::state::HostTempoMap {
         tempo: vec![(0.0, 100.0)],
         meter: vec![(0.0, 4, 4)],
-    }));
+    })));
     assert_eq!(
         document.tempo_authority(),
         hifishifter_kernel::state::TempoAuthority::HostMap
@@ -1492,7 +1540,7 @@ fn tempo_authority_flips_with_the_host_tempo_map_and_reaches_the_bootstrap() {
         crate::editor::gui::client::bootstrap_capabilities(Some(&owner), "tempo-authority-test");
     assert_eq!(bootstrap["tempoAuthority"], "host_map");
 
-    document.set_host_tempo_map(None);
+    document.set_native_tempo_map(Ok(None));
     assert_eq!(
         document.tempo_authority(),
         hifishifter_kernel::state::TempoAuthority::PluginOwned

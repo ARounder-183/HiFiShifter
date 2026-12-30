@@ -110,6 +110,23 @@ export type PluginBootstrap = {
         /** 宿主能否写工程 tempo map（REAPER 的 SetTempoTimeSigMarker 一族）。 */
         tempoMapWrite?: boolean;
     };
+    /** 当前时间线由谁拥有：`"ara"`（宿主 region 投影）或 `"capture"`（插件自有）。 */
+    timelineMode?: "ara" | "capture";
+    /** 默认 MIDI 落点。Capture 恒为 local_clip；ARA 原生宿主默认 host_item。 */
+    midiTarget?: "host_item" | "local_clip" | "none";
+    /** 宿主 MIDI item 是否进入当前时间线。 */
+    hostMidiWorkspace?: boolean;
+    /** 插件自有时间线的运行时能力（与宿主 item 能力正交）。 */
+    localTimeline?: {
+        clipEdit?: boolean;
+        clipSplit?: boolean;
+        clipClipboard?: boolean;
+        midiClips?: boolean;
+        trackCreate?: boolean;
+        trackEdit?: boolean;
+        history?: boolean;
+        paramLinesFollowLocalEdits?: boolean;
+    };
     /**
      * 速度权威（运行时读数）：`"host_map"` = 宿主有完整 tempo map（BPM/拍号只读）；
      * `"plugin"` = 宿主没有 tempo map（插件自管、可编辑）。
@@ -154,6 +171,14 @@ export type PluginBootstrap = {
         reason?: string | null;
     } | null;
 };
+/** WebView2 专属：DOM File 可通过 AdditionalObjects 换成真实磁盘路径。 */
+export function canResolveNativeFiles(): boolean {
+    return (
+        typeof window !== "undefined" &&
+        typeof window.chrome?.webview?.postMessageWithAdditionalObjects === "function"
+    );
+}
+
 export interface WebViewMessagePort {
     postMessage(message: unknown): void;
     postMessageWithAdditionalObjects?(message: unknown, objects: File[]): void;
@@ -404,7 +429,8 @@ export function createPluginHost(
                 files &&
                 (!port.postMessageWithAdditionalObjects ||
                     (command !== "import_native_audio_file" &&
-                        command !== "import_native_midi_file") ||
+                        command !== "import_native_midi_file" &&
+                        command !== "resolve_native_file") ||
                     files.length !== 1)
             ) {
                 return Promise.reject(

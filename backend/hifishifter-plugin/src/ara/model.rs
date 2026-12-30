@@ -1739,7 +1739,7 @@ impl MusicalContexts for ModelHandle {
         // 变化单独发 `updateMusicalContextContent`）。读不到时保持 `None`，
         // 投影退回 VST3 的单点 tempo。
         self.session
-            .set_host_tempo_map(read_host_musical_content(host));
+            .set_ara_tempo_map(read_host_musical_content(host));
         Ok(())
     }
 
@@ -1780,7 +1780,7 @@ impl MusicalContexts for ModelHandle {
         );
         self.mark_model_dirty();
         self.session
-            .set_host_tempo_map(read_host_musical_content(host));
+            .set_ara_tempo_map(read_host_musical_content(host));
         self.sync_session_derived_tables();
         Ok(())
     }
@@ -1824,37 +1824,126 @@ impl MusicalContexts for ModelHandle {
 /// 内核里的纯函数，要能独立单测。
 pub(crate) use hifishifter_kernel::state::HostTempoMap;
 
+/// ARA tempo 事件（纯输入，便于单测）。
+#[derive(Debug, Clone, Copy)]
+struct AraTempoEvent {
+    time_sec: f64,
+    quarter: f64,
+}
+
+/// ARA 拍号事件（只给四分音符位置）。
+#[derive(Debug, Clone, Copy)]
+struct AraBarEvent {
+    quarter: f64,
+    numerator: u32,
+    denominator: u32,
+}
+
 /// 把"四分音符位置"换算成秒。
 ///
-/// 【为什么要换算】`ARAContentTempoEntry` 同时给秒与四分音符位置，而
-/// `ARAContentBarSignature` **只给四分音符位置**。拍号点要落到时间线上，就必须先用
-/// tempo 分段把它折成秒。
-///
-/// 【为什么分段线性】tempo map 的语义就是"每两个相邻 tempo 点之间速度恒定"，
-/// 所以段内 `秒 = 段起点秒 + (q − 段起点q) × 60 / bpm`。
+/// `tempo` 是 `(秒, 四分音符, bpm)`，按四分音符升序；分段恒速。落在首点之前取首点，
+/// 末点之后按最后一段速度外推。
 fn quarters_to_seconds(tempo: &[(f64, f64, f64)], quarter: f64) -> Option<f64> {
-    // `tempo` 是 `(秒, 四分音符, bpm)`，按四分音符升序。
     let first = tempo.first()?;
     if quarter <= first.1 {
         return Some(first.0);
     }
     for pair in tempo.windows(2) {
         let (sec0, q0, bpm) = pair[0];
-        let (sec1, q1, _) = pair[1];
+        let (_, q1, _) = pair[1];
         if quarter <= q1 {
-            if bpm <= 0.0 {
+            if !(bpm > 0.0) {
                 return Some(sec0);
             }
             return Some(sec0 + (quarter - q0) * 60.0 / bpm);
         }
-        let _ = sec1;
     }
-    // 落在最后一个点之后：按最后一段的速度外推。
     let (sec, q, bpm) = *tempo.last()?;
-    if bpm <= 0.0 {
+    if !(bpm > 0.0) {
         return Some(sec);
     }
     Some(sec + (quarter - q) * 60.0 / bpm)
+}
+
+/// ARA 音乐内容 → 内核 `HostTempoMap` 的**纯函数**。
+///
+/// - 非有限 / 负位置 / 非单调（排序后仍重复）的事件丢弃；
+/// - 至少两个有效 tempo 点才构成可推导的 map（单点不伪造第二点）；
+/// - 首段速度由第一到第二点推出，末段沿用前一段；
+/// - 拍号 quarter 用同一份 tempo 分段映射换算成秒。
+fn build_ara_host_tempo_map(tempo: &[AraTempoEvent], bars: &[AraBarEvent]) -> Option<HostTempoMap> {
+    let mut points: Vec<(f64, f64)> = tempo
+        .iter()
+        .filter(|event| {
+            event.time_sec.is_finite()
+                && event.quarter.is_finite()
+                && event.time_sec >= 0.0
+                && event.quarter >= 0.0
+        })
+        .map(|event| (event.quarter, event.time_sec))
+        .collect();
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    points.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-9);
+    if points.len() < 2 {
+        return None;
+    }
+    let mut raw: Vec<(f64, f64, f64)> = Vec::with_capacity(points.len());
+    for index in 0..points.len() {
+        let (q0, sec0) = points[index];
+        let bpm = if index + 1 < points.len() {
+            let (q1, sec1) = points[index + 1];
+            let dq = q1 - q0;
+            let dt = sec1 - sec0;
+            if dq > 1e-9 && dt > 1e-9 {
+                60.0 * dq / dt
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        raw.push((sec0, q0, bpm));
+    }
+    // 末段沿用前一段有效速度；中间无效段也尽量沿用上一段，但绝不凭空造第一段。
+    let mut last_bpm = 0.0;
+    for (_, _, bpm) in &mut raw {
+        if bpm.is_finite() && *bpm > 0.0 {
+            last_bpm = *bpm;
+        } else {
+            *bpm = last_bpm;
+        }
+    }
+    if raw.first().is_none_or(|(_, _, bpm)| !(*bpm > 0.0)) {
+        return None;
+    }
+    let tempo_points: Vec<(f64, f64)> = raw
+        .iter()
+        .filter(|(_, _, bpm)| bpm.is_finite() && *bpm > 0.0)
+        .map(|(sec, _, bpm)| (*sec, *bpm))
+        .collect();
+    if tempo_points.len() < 2 {
+        return None;
+    }
+    let mut meter: Vec<(f64, u32, u32)> = bars
+        .iter()
+        .filter(|bar| {
+            bar.quarter.is_finite()
+                && bar.quarter >= 0.0
+                && bar.numerator > 0
+                && bar.denominator > 0
+        })
+        .filter_map(|bar| {
+            let sec = quarters_to_seconds(&raw, bar.quarter)?;
+            sec.is_finite()
+                .then_some((sec, bar.numerator, bar.denominator))
+        })
+        .collect();
+    meter.sort_by(|a, b| a.0.total_cmp(&b.0));
+    meter.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
+    Some(HostTempoMap {
+        tempo: tempo_points,
+        meter,
+    })
 }
 
 /// 读取宿主的 tempo map 与拍号；读不到就返回 `None`（调用方退回单点 tempo）。
@@ -1883,91 +1972,50 @@ fn read_host_musical_content(host: &HostContentScope<'_, '_>) -> Option<HostTemp
         }
     }
 
-    // tempo 点：`(秒, 四分音符, bpm)`。BPM 由相邻两点推出（段内速度恒定）。
-    let mut raw_tempo: Vec<(f64, f64, f64)> = Vec::new();
+    let mut tempo: Vec<AraTempoEvent> = Vec::new();
     match host.musical_context::<Tempo>(context, None) {
         Ok(mut reader) => {
             for index in 0..reader.len() {
                 let Ok(event) = reader.event(index) else {
                     continue;
                 };
-                raw_tempo.push((event.time_position(), event.quarter_position(), 0.0));
+                tempo.push(AraTempoEvent {
+                    time_sec: event.time_position(),
+                    quarter: event.quarter_position(),
+                });
             }
         }
         Err(error) => log::info!("[ara] tempo entries unavailable: {error}"),
     }
-    raw_tempo.sort_by(|a, b| a.1.total_cmp(&b.1));
-    raw_tempo.dedup_by(|a, b| (a.1 - b.1).abs() < 1e-9);
-    for index in 0..raw_tempo.len() {
-        let bpm = if index + 1 < raw_tempo.len() {
-            let (sec0, q0, _) = raw_tempo[index];
-            let (sec1, q1, _) = raw_tempo[index + 1];
-            let dq = q1 - q0;
-            let dt = sec1 - sec0;
-            if dq > 1e-9 && dt > 1e-9 {
-                60.0 * dq / dt
-            } else {
-                0.0
-            }
-        } else {
-            0.0
-        };
-        raw_tempo[index].2 = bpm;
-    }
-    // 最后一段没有后继点：沿用前一段的速度（tempo map 的常规外推）。
-    if raw_tempo.last().is_some_and(|(_, _, bpm)| *bpm <= 0.0) {
-        // 先取前一段的速度，再写最后一个点 —— 同时借可变与不可变会借用冲突。
-        let previous = raw_tempo
-            .iter()
-            .rev()
-            .find(|(_, _, bpm)| *bpm > 0.0)
-            .map(|(_, _, bpm)| *bpm)
-            .unwrap_or(0.0);
-        if let Some(last) = raw_tempo.last_mut() {
-            last.2 = previous;
-        }
-    }
-    let tempo: Vec<(f64, f64)> = raw_tempo
-        .iter()
-        .filter(|(_, _, bpm)| *bpm > 0.0)
-        .map(|(sec, _, bpm)| (*sec, *bpm))
-        .collect();
-
-    // 拍号点只给四分音符位置：先折成秒再落到时间线上。
-    let mut meter: Vec<(f64, u32, u32)> = Vec::new();
+    let mut bars: Vec<AraBarEvent> = Vec::new();
     match host.musical_context::<BarSignatures>(context, None) {
         Ok(mut reader) => {
             for index in 0..reader.len() {
                 let Ok(event) = reader.event(index) else {
                     continue;
                 };
-                let Some(sec) = quarters_to_seconds(&raw_tempo, event.position()) else {
-                    continue;
-                };
-                let numerator = u32::try_from(event.numerator()).unwrap_or(0);
-                let denominator = u32::try_from(event.denominator()).unwrap_or(0);
-                if numerator == 0 || denominator == 0 {
-                    continue;
-                }
-                meter.push((sec, numerator, denominator));
+                bars.push(AraBarEvent {
+                    quarter: event.position(),
+                    numerator: u32::try_from(event.numerator()).unwrap_or(0),
+                    denominator: u32::try_from(event.denominator()).unwrap_or(0),
+                });
             }
         }
         Err(error) => log::info!("[ara] bar signatures unavailable: {error}"),
     }
-    meter.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-    let map = HostTempoMap { tempo, meter };
-    if map.is_empty() {
-        log::info!("[ara] musical content: the host supplied no tempo or bar-signature entries");
-        None
-    } else {
-        log::info!(
+    let map = build_ara_host_tempo_map(&tempo, &bars);
+    match map.as_ref() {
+        Some(map) => log::info!(
             "[ara] musical content: {} tempo point(s), {} bar signature(s)",
             map.tempo.len(),
             map.meter.len()
-        );
-        Some(map)
+        ),
+        None => log::info!(
+            "[ara] musical content: insufficient tempo content (need at least two valid points)"
+        ),
     }
+    map
 }
 
 impl RegionSequences for ModelHandle {

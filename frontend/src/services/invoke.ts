@@ -243,6 +243,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
         case "plugin_heap":
         case "import_native_audio_file":
         case "import_native_midi_file":
+        case "resolve_native_file":
             // 两条都仅走 PluginHost 桥（后者还携带 File 附件，根本无法进 Tauri
             // IPC；后端分别在 protocol::PAGE_HEAP / client.rs 的
             // Some("import_native_audio_file") 与平台改写器处理）：载荷本身就是
@@ -1338,6 +1339,7 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     "capture_stop",
     "capture_cancel",
     "capture_clear",
+    "reset_capture_arrangement",
     // 前端就绪握手（无参）。
     "mark_frontend_ready",
     "plugin_get_apply_state",

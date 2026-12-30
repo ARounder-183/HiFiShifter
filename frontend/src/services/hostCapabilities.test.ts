@@ -27,6 +27,15 @@ import {
     canExportDataFiles,
     hostFadeAxes,
     dawControlledReason,
+    clipOrigin,
+    trackOrigin,
+    canEditClipOrigin,
+    canSplitClipOrigin,
+    localTimelineCapabilities,
+    midiTarget,
+    canCreateLocalMidi,
+    selectionHasMixedOrigins,
+    canEditTrackOrigin,
 } from "./hostCapabilities";
 import { araOnlyCaps, writableHostCaps } from "./pluginBootstrapFixtures";
 import { resolveActionByFocus, resolvePasteRoute } from "../features/keybindings/focusRouting";
@@ -435,4 +444,91 @@ test("parameter lines are only remapped locally outside ARA plugin mode", () => 
         hostCapabilities: araOnlyCaps(),
     };
     expect(canRewriteParamLinesLocally()).toBe(false);
+});
+
+test("capture origin defaults are local and host item edits stay closed", () => {
+    window.__HFS_PLUGIN_BOOTSTRAP__ = {
+        version: 1,
+        viewId: "capture-origins",
+        hostKind: "capture",
+        timelineMode: "capture",
+        midiTarget: "local_clip",
+        hostCapabilities: araOnlyCaps(),
+        localTimeline: {
+            clipEdit: true,
+            clipSplit: true,
+            clipClipboard: true,
+            midiClips: true,
+            trackCreate: true,
+            trackEdit: true,
+            history: true,
+            paramLinesFollowLocalEdits: true,
+        },
+    };
+    expect(midiTarget()).toBe("local_clip");
+    expect(clipOrigin({})).toBe("local_audio");
+    expect(trackOrigin({})).toBe("local");
+    expect(canEditClipOrigin("local_audio")).toBe(true);
+    expect(canEditClipOrigin("host_audio")).toBe(false);
+    expect(canSplitClipOrigin("local_audio")).toBe(true);
+    expect(canEditTrackOrigin("local")).toBe(true);
+    expect(canEditTrackOrigin("host")).toBe(false);
+    expect(localTimelineCapabilities().clipEdit).toBe(true);
+    expect(selectionHasMixedOrigins(["local_audio", "host_audio"])).toBe(true);
+});
+
+test("ARA-only offers local MIDI but keeps host audio read-only", () => {
+    window.__HFS_PLUGIN_BOOTSTRAP__ = {
+        version: 1,
+        viewId: "ara-only-origins",
+        hostKind: "ara_only",
+        timelineMode: "ara",
+        midiTarget: "local_clip",
+        hostCapabilities: araOnlyCaps(),
+        localTimeline: {
+            clipEdit: true,
+            clipSplit: true,
+            clipClipboard: true,
+            midiClips: true,
+            trackCreate: true,
+            trackEdit: true,
+            history: true,
+            paramLinesFollowLocalEdits: true,
+        },
+    };
+    expect(midiTarget()).toBe("local_clip");
+    expect(canCreateLocalMidi()).toBe(true);
+    expect(canImportMidiAsClip()).toBe(true);
+    expect(clipOrigin({})).toBe("host_audio");
+    expect(trackOrigin({})).toBe("host");
+    expect(canEditClipOrigin("host_audio")).toBe(false);
+    expect(canEditClipOrigin("local_midi")).toBe(true);
+});
+
+test("ARA with native host keeps host_item as default while local MIDI stays available", () => {
+    window.__HFS_PLUGIN_BOOTSTRAP__ = {
+        version: 1,
+        viewId: "ara-reaper-origins",
+        hostKind: "reaper",
+        timelineMode: "ara",
+        midiTarget: "host_item",
+        hostMidiWorkspace: true,
+        hostCapabilities: writableHostCaps(),
+        localTimeline: {
+            clipEdit: true,
+            clipSplit: true,
+            clipClipboard: true,
+            midiClips: true,
+            trackCreate: true,
+            trackEdit: true,
+            history: true,
+            paramLinesFollowLocalEdits: true,
+        },
+    };
+    expect(midiTarget()).toBe("host_item");
+    expect(canCreateLocalMidi()).toBe(true);
+    expect(canEditClipOrigin("host_audio")).toBe(true);
+    expect(clipOrigin({ origin: "host_midi" })).toBe("host_midi");
+    expect(clipOrigin({ origin: "local_midi" })).toBe("local_midi");
+    expect(trackOrigin({ trackOrigin: "local" })).toBe("local");
 });

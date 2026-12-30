@@ -161,7 +161,7 @@ impl EditorSession {
     /// 下一轮准备立刻判定"输入变了"并重渲染 —— 自激循环，状态栏会永远显示「渲染中」。
     /// 内容没变时连 `revision_bumps_publish` 也不该涨：它存在的意义正是把这种
     /// "内部路径每轮都在推进版本"从健康状态里区分出来（见 `log_revision_bumps`）。
-    pub(super) fn publish_timeline_derived(&self) {
+    pub(in crate::editor) fn publish_timeline_derived(&self) {
         let (clip_count, mut fingerprint) = {
             use std::hash::{Hash, Hasher};
             let timeline = self
@@ -239,16 +239,16 @@ impl EditorSession {
         // 出投影（不持任何时间线锁），再只持时间线锁拷两个字段。
         // 【为什么每轮都做】`set_host_tempo_map` 只写文档的槽；时间线的 `tempo_map` 由
         // 这里按缓存键重算 —— 否则宿主改速度后网格要等到下一次完整重载才动。
-        let musical_projection = {
-            let plugin_tempo_map = document
+        let (musical_projection, local_layer) = {
+            let edits = document
                 .edits
-                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
-                .tempo_map
-                .clone();
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
+            let plugin_tempo_map = edits.tempo_map.clone();
+            let local_layer = edits.local_timeline.clone();
             let mut scratch = hifishifter_kernel::state::TimelineState::default();
             document
                 .project_plugin_musical_context_locked(&mut scratch, plugin_tempo_map.as_deref());
-            scratch
+            (scratch, local_layer)
         };
         let mut fade_readout: Option<FadeReadout> = None;
         {
@@ -257,6 +257,17 @@ impl EditorSession {
                 .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             self.retain_display_waveforms(&mut timeline, false);
             document.present_host_inventory(&mut timeline, &self.namespace);
+            document.present_host_midi_locked(&mut timeline, &self.namespace);
+            {
+                // 本地层先叠加，私有分组才能把本地轨作为根/父级应用。
+                let mut scratch = crate::editor::origins::TimelineOrigins::default();
+                crate::editor::local_timeline::present_local_layer(
+                    &mut timeline,
+                    &local_layer,
+                    &self.namespace,
+                    &mut scratch,
+                );
+            }
             document.present_private_groups(&mut timeline, &self.namespace);
             // 与 `ensure_loaded` 同一条不变量：清单之后必须补一次事实投影，
             // 否则增量刷新会把已经复原的正向窗口重新打回镜像。
@@ -331,6 +342,15 @@ impl EditorSession {
                 .timeline
                 .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             self.restore_plugin_clip_state(&edits, &mut timeline);
+            let mut origins = self.origins.lock_or_recover();
+            *origins = document.origins.lock_or_recover().clone();
+            crate::editor::local_timeline::present_local_layer(
+                &mut timeline,
+                &edits.local_timeline,
+                &self.namespace,
+                &mut origins,
+            );
+            origins.prune(&timeline);
         }
         let mut adopted = !adopt_view;
         // 【take 事实也是几何】清单改写了 clip 的方向 / Loop / 窗口 ⇒ 图集几何变了 ⇒

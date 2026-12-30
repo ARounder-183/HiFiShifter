@@ -213,6 +213,7 @@ export const zhTW = {
     import_project_tempo_map_unavailable: "目前專案已有速度映射，將跳過匯入專案的速度映射。",
     import_project_import: "匯入",
     menu_import_midi: "匯入 MIDI...",
+    menu_import_midi_local: "匯入為本機 MIDI 片段",
     menu_import_midi_tempo_map: "從 MIDI 匯入速度對應...",
     menu_import_external_project: "匯入外部工程",
     menu_clone_selected_track: "複製選取軌道",
@@ -570,6 +571,19 @@ export const zhTW = {
     common_tracks: "軌道",
     track_add: "新增軌道",
     track_add_host: "新增宿主軌道",
+    track_add_local: "新增本機軌道",
+    track_local_badge: "僅外掛內",
+    clip_local_badge: "外掛內 MIDI",
+    selection_mixed_origins: "選取範圍混合了主機與外掛內項目。請只選取同一類後繼續。",
+    capture_audio_import_blocked: "Capture 不匯入外部音訊，請拖入 MIDI 或透過主機匯入音訊。",
+    plugin_media_import_unavailable: "目前主機不允許向此外掛匯入媒體。",
+    native_file_path_unavailable: "無法讀取拖入檔案的磁碟路徑，請改用「檔案」選單匯入。",
+    capture_reset_action: "重設擷取編排",
+    capture_reset_title: "重設擷取編排？",
+    capture_reset_desc:
+        "對擷取片段的移動、裁切、分割與刪除將會捨棄，編排會重新跟隨最新擷取。外掛內 MIDI 片段與本機軌道會保留。",
+    capture_reset_confirm: "重設",
+    capture_reset_done: "擷取編排已重設。",
     track_remove_selected: "刪除選取軌道",
     param_editor_short: "參數編輯器",
     param_toolbar_more: "更多參數",
@@ -2060,6 +2074,7 @@ export const zhTW = {
     history_op_import_vocalshifter: "匯入 VocalShifter 專案",
     history_op_recording: "錄音",
     history_op_batch: "批次操作",
+    history_op_reset_capture: "重設擷取編排",
 
     // ---- 顫音預設 ---------------------------------------------------------
     // 預設按**聽感**命名而不是按波形命名：使用者找的是「演歌那種顫音」，

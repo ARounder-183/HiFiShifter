@@ -1,23 +1,35 @@
 // 时间轴 DOM 拖入预览与落点导入。拆自 TimelinePanel。
-import { isPluginMode, canImportHostAudio } from "../../../../services/hostCapabilities";
+import {
+    isPluginMode,
+    canImportHostAudio,
+    timelineMode,
+} from "../../../../services/hostCapabilities";
+import { canResolveNativeFiles, getPluginHost } from "../../../../services/pluginHost";
+import { notifyPanel } from "../../../../utils/appNoticeBus";
+import { translateOutsideReact } from "../../../../i18n/I18nProvider";
 import { SNAP_HIGHLIGHT_GROUP, clearSnapHighlights } from "../../../../utils/snapHighlight";
 import { isTauriRuntime } from "../../../../services/hostDetect";
 import {
     importAudioAtPosition,
     importAudioFileAtPosition,
     importMidiFileObject,
+    importMultipleAudioAtPosition,
     importMultipleAudioFilesAtPosition,
 } from "../../../../features/session/sessionSlice";
 import { emitExternalFileAction } from "../../../../features/session/projectOpenEvents";
 import {
+    cachedNativeFilePath,
+    clearNativeFileResolutionFailures,
     detectExternalPathAction,
+    dropFileToken,
     extractLocalFilePath,
     hasFileDrag,
     isAcceptedDropFile,
     isAcceptedDropPath,
+    resolveNativeFilePath,
 } from "../../timeline";
 import type { AppDispatch } from "../../../../app/store";
-import type React from "react";
+import React from "react";
 import {
     resolveDropRegion,
     resolveDropTarget,
@@ -31,6 +43,7 @@ type DropPreview = {
     trackId: string | null;
     startSec: number;
     durationSec: number;
+    token?: string;
 };
 
 type Deps = {
@@ -119,10 +132,56 @@ export function useTimelineFileDrop({
         });
     };
 
+    const pluginResolveInvoke = (
+        command: string,
+        args: Record<string, unknown>,
+        files: File[],
+    ): Promise<unknown> => {
+        const host = getPluginHost();
+        if (!host) return Promise.reject(new Error("plugin host unavailable"));
+        return host.invoke(command, args, files);
+    };
+
+    const notifyAudioImportBlocked = () => {
+        notifyPanel(
+            translateOutsideReact(
+                timelineMode() === "capture"
+                    ? "capture_audio_import_blocked"
+                    : "plugin_media_import_unavailable",
+            ),
+            { tone: "danger", holdMs: 0 },
+        );
+    };
+
+    const importResolvedPath = (
+        path: string,
+        actionKind: ReturnType<typeof detectExternalPathAction>,
+        trackId: string | null,
+        startSec: number,
+        audioImportBlocked: boolean,
+    ) => {
+        if (actionKind === "importMidi") {
+            onDirectMidiImport(path, trackId, startSec);
+            return;
+        }
+        if (actionKind === "importAudio") {
+            if (audioImportBlocked) {
+                notifyAudioImportBlocked();
+                return;
+            }
+            void dispatch(importAudioAtPosition({ audioPath: path, trackId, startSec }));
+            return;
+        }
+        if (actionKind && actionKind !== "importFolder") {
+            emitExternalFileAction(actionKind, path);
+        }
+    };
+
     const handleTimelineDragOver = (e: React.DragEvent<HTMLDivElement>) => {
         const dt = e.dataTransfer;
         const tauriPath = tauriDraggedPathRef.current;
-        const hasDomFile = Boolean(dt?.files && dt.files.length > 0);
+        const files = Array.from(dt?.files ?? []);
+        const hasDomFile = files.length > 0;
         const isTauri = isTauriRuntime();
         /*
          * 自定义 MIME 的本地路径：桌面 WebView 与浏览器验收的**同一条**入口。
@@ -150,13 +209,43 @@ export function useTimelineFileDrop({
         e.preventDefault();
         const beat = target.startSec;
         const trackId = target.trackId;
-        const path = info?.path || customPath || tauriPath || "";
+        const domFile = hasDomFile ? files[0] : null;
+        let path = info?.path || customPath || tauriPath || "";
+        const token = domFile ? dropFileToken(domFile) : path;
+        // WebView2 的 DOM File 没有磁盘路径：按 token 缓存解析结果，未解析时
+        // 用 `name:size:lastModified` 作预览身份，解析完成后回填 path 与真实时长。
+        if (!path && domFile && isPluginMode() && canResolveNativeFiles()) {
+            const cached = cachedNativeFilePath(token);
+            if (cached) {
+                path = cached;
+            } else {
+                const file = domFile;
+                void resolveNativeFilePath(file, token, pluginResolveInvoke).then((resolved) => {
+                    if (!resolved) return;
+                    const kind =
+                        detectExternalPathAction(resolved) === "importMidi"
+                            ? "importMidi"
+                            : "importAudio";
+                    setDropPreview((prev) => {
+                        if (!prev || (prev.token ?? prev.path) !== token) return prev;
+                        if (prev.path === resolved) return prev;
+                        return {
+                            ...prev,
+                            path: resolved,
+                            token,
+                            durationSec: initialDropPreviewDurationSec(resolved, kind),
+                        };
+                    });
+                    ensureDropPreviewDuration(resolved, kind);
+                });
+            }
+        }
         const fileName =
             info?.name ||
-            (tauriPath
-                ? String(tauriPath.split(/[\\/]/).pop() ?? tauriPath)
-                : hasDomFile
-                  ? String(dt?.files?.[0]?.name ?? "Audio")
+            (path
+                ? String(path.split(/[\\/]/).pop() ?? path)
+                : domFile
+                  ? String(domFile.name ?? "Audio")
                   : "Audio");
         // DOM File 兜底（WebView2 的 File 没有磁盘 path）只能按文件名判类型。
         const dragAction = detectExternalPathAction(path || (hasDomFile ? fileName : ""));
@@ -178,24 +267,29 @@ export function useTimelineFileDrop({
             clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
             return;
         }
-        // 插件模式也保留 MIDI 落点预览：松手会打开导入对话框，而对话框里的
-        // "导入到音高曲线"在插件里可用（见 `MidiTrackSelectDialog`）。此前这里
-        // 整条挡掉，理由是"插件没有 MIDI 导入链路" —— 那条理由已经不成立。
-        // dragover 在文件悬停期间高频连发；落点各字段都没变时不 setState（新对象
-        // 无法让 React 跳过重渲，逐事件重渲整个面板纯属浪费）。
+        // Capture / 无媒体导入能力的宿主：音频没有落点（不画预览），drop 时给出
+        // 结构化说明；MIDI 不受此限制。
+        if (dragAction === "importAudio" && isPluginMode() && !canImportHostAudio()) {
+            if (dropPreview !== null) setDropPreview(null);
+            clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
+            return;
+        }
+        // 插件模式也保留 MIDI 落点预览：松手会走 `midiTarget` 路由（宿主 item 或
+        // 本地片段）。dragover 在文件悬停期间高频连发；落点各字段都没变时不 setState。
         /*
          * 伪影宽度：音频与 MIDI 走**同一条**探测（`probeDropPreviewDuration`）。
          * 旧实现给 MIDI 一个字面量 2 秒，于是 8 秒的素材在松手那一刻突然变长。
          */
-        const nextDurationSec =
-            dropPreview?.path === path
-                ? dropPreview.durationSec
-                : initialDropPreviewDurationSec(
-                      path,
-                      dragAction === "importMidi" ? "importMidi" : "importAudio",
-                  );
+        const kind = dragAction === "importMidi" ? "importMidi" : "importAudio";
+        const previewToken = path || token;
+        const samePreview =
+            dropPreview !== null && (dropPreview.token ?? dropPreview.path) === previewToken;
+        const nextDurationSec = samePreview
+            ? dropPreview.durationSec
+            : initialDropPreviewDurationSec(path, kind);
         if (
             dropPreview !== null &&
+            samePreview &&
             dropPreview.path === path &&
             dropPreview.fileName === fileName &&
             dropPreview.trackId === trackId &&
@@ -205,13 +299,11 @@ export function useTimelineFileDrop({
             return;
         }
         if (path) {
-            ensureDropPreviewDuration(
-                path,
-                dragAction === "importMidi" ? "importMidi" : "importAudio",
-            );
+            ensureDropPreviewDuration(path, kind);
         }
         setDropPreview({
             path,
+            token: previewToken,
             fileName,
             trackId,
             startSec: beat,
@@ -247,6 +339,9 @@ export function useTimelineFileDrop({
             return;
         }
 
+        // 原生拖放通道已经处理过这次 drop（新 `native_file_drag` 或旧 `native_drop`）。
+        if (Date.now() - (tauriDropHandledAtRef.current || 0) < 500) return;
+
         const info = extractLocalFilePath(dt);
         /*
          * 落点由位置决定（I26）：落在参数编辑器或面板外时**不处理**。
@@ -265,29 +360,11 @@ export function useTimelineFileDrop({
         if (resolvedPath) {
             tauriDraggedPathRef.current = null;
             tauriLastDropPathRef.current = null;
+            clearNativeFileResolutionFailures();
             const actionKind = detectExternalPathAction(resolvedPath);
             // 准入判据（缺陷修复点）：未知扩展名不再落入下面的音频导入默认分支。
             if (actionKind === null) return;
-            if (actionKind === "importMidi") {
-                // 默认路径：直接导入，不弹对话框。
-                onDirectMidiImport(resolvedPath, trackId, beat);
-                return;
-            }
-            if (actionKind !== "importAudio") {
-                // 目录不经这条通道：`ExternalFileActionKind` 表达不了"导入目录"
-                // （它只带一个路径，没有落点与选项），而且 HTML5 的 dataTransfer
-                // 拿不到目录信息 —— 目录由 Tauri 原生拖放通道处理。
-                if (actionKind !== "importFolder") emitExternalFileAction(actionKind, resolvedPath);
-                return;
-            }
-            if (audioImportBlocked) return;
-            void dispatch(
-                importAudioAtPosition({
-                    audioPath: resolvedPath,
-                    trackId,
-                    startSec: beat,
-                }),
-            );
+            importResolvedPath(resolvedPath, actionKind, trackId, beat, audioImportBlocked);
             return;
         }
 
@@ -300,29 +377,87 @@ export function useTimelineFileDrop({
                 const actionKind = detectExternalPathAction(p);
                 // 同上的准入判据：延迟分支也必须拒绝未知类型。
                 if (actionKind === null) return;
-                if (actionKind === "importMidi") {
-                    onDirectMidiImport(p, trackId, beat);
-                    return;
-                }
-                if (actionKind !== "importAudio") {
-                    // 同上：目录不走这条通道。
-                    if (actionKind !== "importFolder") emitExternalFileAction(actionKind, p);
-                    return;
-                }
-                if (audioImportBlocked) return;
-                void dispatch(
-                    importAudioAtPosition({
-                        audioPath: p,
-                        trackId,
-                        startSec: beat,
-                    }),
-                );
+                importResolvedPath(p, actionKind, trackId, beat, audioImportBlocked);
             }, 0);
         }
 
         const fallbackFile = dt.files?.[0] ?? null;
+        if (isPluginMode() && hasDomFile && canResolveNativeFiles()) {
+            // 插件（WebView2）：DOM File 没有磁盘路径，但平台桥能读
+            // `ICoreWebView2File.Path`。等待解析后按真实路径走统一导入路由；
+            // 解析失败给结构化说明，绝不把 File 当音频字节去解码。
+            const files = Array.from(dt.files ?? []);
+            void (async () => {
+                const paths = await Promise.all(
+                    files.map(async (file) => {
+                        const token = dropFileToken(file);
+                        return (
+                            cachedNativeFilePath(token) ??
+                            (await resolveNativeFilePath(file, token, pluginResolveInvoke))
+                        );
+                    }),
+                );
+                clearNativeFileResolutionFailures();
+                const resolved = paths.filter(
+                    (path): path is string => typeof path === "string" && path.length > 0,
+                );
+                if (resolved.length === 0) {
+                    notifyPanel(translateOutsideReact("native_file_path_unavailable"), {
+                        tone: "danger",
+                        holdMs: 0,
+                    });
+                    return;
+                }
+                const midiPaths = resolved.filter(
+                    (path) => detectExternalPathAction(path) === "importMidi",
+                );
+                const audioPaths = resolved.filter(
+                    (path) => detectExternalPathAction(path) === "importAudio",
+                );
+                for (const midiPath of midiPaths) {
+                    onDirectMidiImport(midiPath, trackId, beat);
+                }
+                if (audioPaths.length > 0) {
+                    if (audioImportBlocked) {
+                        notifyAudioImportBlocked();
+                    } else if (audioPaths.length === 1) {
+                        void dispatch(
+                            importAudioAtPosition({
+                                audioPath: audioPaths[0],
+                                trackId,
+                                startSec: beat,
+                            }),
+                        );
+                    } else {
+                        void dispatch(
+                            importMultipleAudioAtPosition({
+                                audioPaths,
+                                mode: "across-time",
+                                trackId,
+                                startSec: beat,
+                            }),
+                        );
+                    }
+                }
+                for (const path of resolved) {
+                    const kind = detectExternalPathAction(path);
+                    if (
+                        kind &&
+                        kind !== "importAudio" &&
+                        kind !== "importMidi" &&
+                        kind !== "importFolder"
+                    ) {
+                        emitExternalFileAction(kind, path);
+                    }
+                }
+            })();
+            return;
+        }
         if (isPluginMode() && dt.files?.length > 1) {
-            if (audioImportBlocked) return;
+            if (audioImportBlocked) {
+                notifyAudioImportBlocked();
+                return;
+            }
             const files = Array.from(dt.files).filter(
                 (file) =>
                     isAcceptedDropFile(file) &&
@@ -347,7 +482,10 @@ export function useTimelineFileDrop({
             void dispatch(importMidiFileObject({ file: fallbackFile, trackId, startSec: beat }));
             return;
         }
-        if (audioImportBlocked) return;
+        if (audioImportBlocked) {
+            notifyAudioImportBlocked();
+            return;
+        }
         if (fallbackFile && isAcceptedDropFile(fallbackFile)) {
             void dispatch(
                 importAudioFileAtPosition({

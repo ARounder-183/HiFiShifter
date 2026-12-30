@@ -272,6 +272,7 @@ export const enUS = {
     history_op_import_vocalshifter: "Import VocalShifter project",
     history_op_recording: "Recording",
     history_op_batch: "Batch operation",
+    history_op_reset_capture: "Reset capture arrangement",
     export_dialog_desc: "Configure export mode, range and output target.",
     export_dialog_mode: "Export Type",
     export_dialog_mode_project: "Project",
@@ -371,6 +372,7 @@ export const enUS = {
         "The current project already has a tempo map, so the imported tempo map will be skipped.",
     import_project_import: "Import",
     menu_import_midi: "Import MIDI...",
+    menu_import_midi_local: "Import MIDI as Local Clip",
     menu_import_midi_tempo_map: "Import Tempo Map from MIDI...",
     menu_import_external_project: "Import External Projects",
     menu_clone_selected_track: "Clone Selected Track",
@@ -739,6 +741,22 @@ export const enUS = {
     common_tracks: "Tracks",
     track_add: "Add Track",
     track_add_host: "Add Host Track",
+    track_add_local: "Add Local Track",
+    track_local_badge: "Plug-in only",
+    clip_local_badge: "Plug-in MIDI",
+    selection_mixed_origins:
+        "The selection mixes host and plug-in items. Select only one kind to continue.",
+    capture_audio_import_blocked:
+        "Capture does not import external audio. Drag MIDI or import audio through the host.",
+    plugin_media_import_unavailable: "This host does not allow media import into the plug-in.",
+    native_file_path_unavailable:
+        "Could not read the disk path of the dropped file. Use the File menu instead.",
+    capture_reset_action: "Reset Capture Arrangement",
+    capture_reset_title: "Reset capture arrangement?",
+    capture_reset_desc:
+        "Moves, trims, splits, and deletions of captured clips will be discarded and the arrangement will follow the latest capture again. Plug-in MIDI clips and local tracks are kept.",
+    capture_reset_confirm: "Reset",
+    capture_reset_done: "Capture arrangement reset.",
     track_remove_selected: "Remove Selected Track",
     param_editor_short: "Param Editor",
     param_toolbar_more: "More parameters",

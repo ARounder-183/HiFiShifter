@@ -12,6 +12,165 @@ export function hostMode(): HostMode {
 export function isPluginMode(): boolean {
     return hostMode() === "plugin";
 }
+
+export type TimelineMode = "ara" | "capture";
+export type MidiTarget = "host_item" | "local_clip" | "none";
+export type ClipOrigin = "host_audio" | "host_midi" | "local_audio" | "local_midi";
+export type TrackOrigin = "host" | "local";
+export interface LocalTimelineCapabilities {
+    clipEdit: boolean;
+    clipSplit: boolean;
+    clipClipboard: boolean;
+    midiClips: boolean;
+    trackCreate: boolean;
+    trackEdit: boolean;
+    history: boolean;
+    paramLinesFollowLocalEdits: boolean;
+}
+
+/** 当前时间线的运行形态。旧后端缺省按最保守的 ARA 处理。 */
+export function timelineMode(): TimelineMode {
+    const mode = pluginBootstrap()?.timelineMode;
+    if (mode === "capture" || mode === "ara") return mode;
+    return pluginBootstrap()?.hostKind === "capture" ? "capture" : "ara";
+}
+
+/** 插件自有时间线的能力；旧后端缺省为全部关闭（不猜测）。 */
+export function localTimelineCapabilities(): LocalTimelineCapabilities {
+    const caps = pluginBootstrap()?.localTimeline;
+    return {
+        clipEdit: caps?.clipEdit === true,
+        clipSplit: caps?.clipSplit === true,
+        clipClipboard: caps?.clipClipboard === true,
+        midiClips: caps?.midiClips === true,
+        trackCreate: caps?.trackCreate === true,
+        trackEdit: caps?.trackEdit === true,
+        history: caps?.history === true,
+        paramLinesFollowLocalEdits: caps?.paramLinesFollowLocalEdits === true,
+    };
+}
+
+/** 默认 MIDI 落点；Capture 的 MIDI 一律本地，ARA 原生宿主默认宿主 item。 */
+export function midiTarget(): MidiTarget {
+    const target = pluginBootstrap()?.midiTarget;
+    if (target === "host_item" || target === "local_clip" || target === "none") return target;
+    if (!isPluginMode()) return "host_item";
+    if (timelineMode() === "capture")
+        return caps()?.midiCreateLocal === true ? "local_clip" : "none";
+    if (caps()?.midiCreate === true) return "host_item";
+    return caps()?.midiCreateLocal === true ? "local_clip" : "none";
+}
+
+export function hostMidiWorkspaceAvailable(): boolean {
+    return pluginBootstrap()?.hostMidiWorkspace === true;
+}
+
+/** 片段来源。旧后端只按运行形态做保守缺省，不在前端按 id 前缀推断。 */
+export function clipOrigin(clip: { origin?: string } | null | undefined): ClipOrigin {
+    const origin = clip?.origin;
+    if (
+        origin === "host_audio" ||
+        origin === "host_midi" ||
+        origin === "local_audio" ||
+        origin === "local_midi"
+    ) {
+        return origin;
+    }
+    if (timelineMode() === "capture") return "local_audio";
+    return "host_audio";
+}
+
+export function trackOrigin(
+    track: { trackOrigin?: string; track_origin?: string } | null | undefined,
+): TrackOrigin {
+    const origin = track?.trackOrigin ?? track?.track_origin;
+    if (origin === "host" || origin === "local") return origin;
+    return timelineMode() === "capture" ? "local" : "host";
+}
+
+export function isLocalClipOrigin(origin: ClipOrigin): boolean {
+    return origin === "local_audio" || origin === "local_midi";
+}
+
+export function isHostClipOrigin(origin: ClipOrigin): boolean {
+    return origin === "host_audio" || origin === "host_midi";
+}
+
+/** 某个来源的片段能否编辑几何。本地来源读 localTimeline；宿主来源读宿主能力。 */
+export function canEditClipOrigin(origin: ClipOrigin): boolean {
+    if (!isPluginMode()) return true;
+    if (isLocalClipOrigin(origin)) return localTimelineCapabilities().clipEdit;
+    return canEditHostClips();
+}
+
+/** 某个来源的片段能否分割。 */
+export function canSplitClipOrigin(origin: ClipOrigin): boolean {
+    if (!isPluginMode()) return true;
+    if (isLocalClipOrigin(origin)) return localTimelineCapabilities().clipSplit;
+    return canSplitHostClips();
+}
+
+/** 某个来源的片段能否进剪贴板。 */
+export function canClipboardClipOrigin(origin: ClipOrigin): boolean {
+    if (!isPluginMode()) return true;
+    if (isLocalClipOrigin(origin)) return localTimelineCapabilities().clipClipboard;
+    return canClipboardHostClips();
+}
+
+/** 某个来源的片段能否改 item 增益。 */
+export function canEditItemGainOrigin(origin: ClipOrigin): boolean {
+    if (!isPluginMode()) return true;
+    if (origin === "local_audio") return localTimelineCapabilities().clipEdit;
+    if (isLocalClipOrigin(origin)) return false;
+    return caps()?.clipItemGain === true;
+}
+
+/** 某个来源的片段能否改 take 增益。 */
+export function canEditTakeGainOrigin(origin: ClipOrigin): boolean {
+    if (!isPluginMode()) return true;
+    if (origin === "local_audio") return localTimelineCapabilities().clipEdit;
+    if (isLocalClipOrigin(origin)) return false;
+    return caps()?.clipTakeGain === true;
+}
+
+/** 某条轨道的编辑能力。 */
+export function canEditTrackOrigin(origin: TrackOrigin): boolean {
+    if (!isPluginMode()) return true;
+    if (origin === "local") return localTimelineCapabilities().trackEdit;
+    // 宿主轨的静音/独奏/改名/重排目前没有宿主写口；音量有独立能力位。
+    return false;
+}
+
+/** 某条轨道能否改音量。 */
+export function canEditTrackVolumeOrigin(origin: TrackOrigin): boolean {
+    if (!isPluginMode()) return true;
+    if (origin === "local") return localTimelineCapabilities().trackEdit;
+    return caps()?.trackVolume === true;
+}
+
+/** 某条轨道能否创建。 */
+export function canCreateTrackOrigin(origin: TrackOrigin): boolean {
+    if (!isPluginMode()) return true;
+    if (origin === "local") return localTimelineCapabilities().trackCreate;
+    return caps()?.trackCreate === true;
+}
+
+/** 几何是否只读（按片段来源）。 */
+export function isClipGeometryReadOnly(origin: ClipOrigin): boolean {
+    return isPluginMode() && !canEditClipOrigin(origin);
+}
+
+/** 归一化：本地片段走本地 clip state；宿主片段要求宿主写口。 */
+export function canNormalizeClipOrigin(origin: ClipOrigin): boolean {
+    if (!isPluginMode()) return true;
+    if (isLocalClipOrigin(origin)) return localTimelineCapabilities().clipEdit;
+    return canEditHostClips();
+}
+
+/** 本地/宿主选区混合时拒绝原地编辑；调用方必须提示拆分选区。 */
+export function selectionHasMixedOrigins(origins: ClipOrigin[]): boolean {
+    return origins.some(isLocalClipOrigin) && origins.some(isHostClipOrigin);
+}
 /**
  * 参数线是否由前端/内核在本地做时域重映射。
  *
@@ -19,8 +178,10 @@ export function isPluginMode(): boolean {
  * stretch_track_linked_params 会把已经投影过的数组二次映射，产生偏移/截断。
  * 独立 App 没有 ARA 投影，仍走本地重映射。
  */
-export function canRewriteParamLinesLocally(): boolean {
-    return !isPluginMode();
+export function canRewriteParamLinesLocally(origin?: ClipOrigin): boolean {
+    if (!isPluginMode()) return true;
+    if (origin === "local_audio" || origin === "local_midi") return true;
+    return timelineMode() === "capture";
 }
 /**
  * 宿主写能力的**唯一**读取入口：后端 `hostCapabilities` 快照。
@@ -213,6 +374,22 @@ export function canEditHostFadeAxes(): boolean {
  */
 export function canEditFadeLength(): boolean {
     return !isPluginMode() || canEditHostClips();
+}
+
+/** 某个来源的片段能否改淡变长度。 */
+export function canEditFadeLengthOrigin(origin: ClipOrigin): boolean {
+    if (!isPluginMode()) return true;
+    if (origin === "local_audio") return localTimelineCapabilities().clipEdit;
+    if (isLocalClipOrigin(origin)) return false;
+    return canEditHostClips();
+}
+
+/** 某个来源的片段能否改淡变形状。 */
+export function canEditFadeShapeOrigin(origin: ClipOrigin): boolean {
+    if (!isPluginMode()) return true;
+    if (origin === "local_audio") return localTimelineCapabilities().clipEdit;
+    if (isLocalClipOrigin(origin)) return false;
+    return canEditHostClips() && hostFadeAxes() !== null;
 }
 
 /**
@@ -446,12 +623,12 @@ export function canImportMidiToPitch(): boolean {
  * 才不可用 —— 此时"导入到音高曲线"仍然成立。
  */
 export function canImportMidiAsClip(): boolean {
-    return !isPluginMode() || caps()?.midiCreate === true || caps()?.midiCreateLocal === true;
+    return !isPluginMode() || midiTarget() !== "none";
 }
 
 /** 插件能否把 MIDI 建成**宿主** MIDI item（REAPER 原生扩展）。 */
 export function canCreateHostMidi(): boolean {
-    return isPluginMode() && caps()?.midiCreate === true;
+    return isPluginMode() && midiTarget() === "host_item";
 }
 
 /**
@@ -462,7 +639,7 @@ export function canCreateHostMidi(): boolean {
  * 因此这条通路成立。
  */
 export function canCreateLocalMidi(): boolean {
-    return isPluginMode() && caps()?.midiCreateLocal === true;
+    return isPluginMode() && localTimelineCapabilities().midiClips;
 }
 
 /** 宿主 MIDI take 是否可读（REAPER 原生；ARA-only 恒 false）。 */
@@ -564,11 +741,26 @@ const CAPABILITIES: Record<CapabilityId, { allowed: () => boolean; reason: Capab
         allowed: canControlHostTransport,
         reason: "cap_reason_unsupported_by_host",
     },
-    "clip.edit": { allowed: canEditHostClips, reason: "cap_reason_unsupported_by_host" },
-    "clip.split": { allowed: canSplitHostClips, reason: "cap_reason_unsupported_by_host" },
-    "clip.clipboard": { allowed: canClipboardHostClips, reason: "cap_reason_unsupported_by_host" },
-    "clip.geometry": { allowed: () => false, reason: "cap_reason_host_owns" },
-    "clip.normalize": { allowed: () => true, reason: "cap_reason_host_owns" },
+    "clip.edit": {
+        allowed: () => canEditHostClips() || localTimelineCapabilities().clipEdit,
+        reason: "cap_reason_unsupported_by_host",
+    },
+    "clip.split": {
+        allowed: () => canSplitHostClips() || localTimelineCapabilities().clipSplit,
+        reason: "cap_reason_unsupported_by_host",
+    },
+    "clip.clipboard": {
+        allowed: () => canClipboardHostClips() || localTimelineCapabilities().clipClipboard,
+        reason: "cap_reason_unsupported_by_host",
+    },
+    "clip.geometry": {
+        allowed: () => canEditHostClips() || localTimelineCapabilities().clipEdit,
+        reason: "cap_reason_host_owns",
+    },
+    "clip.normalize": {
+        allowed: () => canEditHostClips() || localTimelineCapabilities().clipEdit,
+        reason: "cap_reason_host_owns",
+    },
     "clip.takes": { allowed: canEditHostTakes, reason: "cap_reason_not_in_plugin" },
     "clip.glue": { allowed: canGlueClips, reason: "cap_reason_not_in_plugin" },
     "clip.silenceDetection": { allowed: canDetectSilence, reason: "cap_reason_not_in_plugin" },
@@ -583,9 +775,15 @@ const CAPABILITIES: Record<CapabilityId, { allowed: () => boolean; reason: Capab
         allowed: canBridgeHostTakePitch,
         reason: "cap_reason_unsupported_by_host",
     },
-    "track.create": { allowed: canCreateHostTracks, reason: "cap_reason_unsupported_by_host" },
+    "track.create": {
+        allowed: () => canCreateHostTracks() || localTimelineCapabilities().trackCreate,
+        reason: "cap_reason_unsupported_by_host",
+    },
     "track.group": { allowed: canGroupPluginTracks, reason: "cap_reason_unsupported_by_host" },
-    "track.edit": { allowed: () => false, reason: "cap_reason_host_owns" },
+    "track.edit": {
+        allowed: () => localTimelineCapabilities().trackEdit,
+        reason: "cap_reason_host_owns",
+    },
     "fade.length": { allowed: canEditFadeLength, reason: "cap_reason_unsupported_by_host" },
     "fade.shape": { allowed: canEditFadeShape, reason: "cap_reason_unsupported_by_host" },
     "fade.curvature": { allowed: canEditFadeCurvature, reason: "cap_reason_unsupported_by_host" },

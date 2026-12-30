@@ -174,7 +174,9 @@ fn host_tick_defers_instead_of_waiting_for_a_busy_document_transaction() {
         let authorized = query_owner.host_query_authorized(&stamp);
         done_tx.send((deferred, authorized)).unwrap();
     });
-    let before_release = done_rx.recv_timeout(std::time::Duration::from_millis(200));
+    // 2 s：这条断言证明"不等待事务"，不是测调度延迟；负载高时 200 ms 会把
+    // 线程启动抖动误报成阻塞。
+    let before_release = done_rx.recv_timeout(std::time::Duration::from_secs(2));
     release_tx.send(()).unwrap();
     holder.join().unwrap();
     query.join().unwrap();

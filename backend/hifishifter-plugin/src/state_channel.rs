@@ -45,6 +45,33 @@ pub struct ClipLocalState {
     /// 否则重新加载后声音会退回未变形的版本。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formant_morph: Option<hifishifter_kernel::state::ClipFormantMorph>,
+    // ── 本地片段（LocalAudio / LocalMidi）可写的状态；宿主片段不使用这些字段。 ──
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take_gain: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_gain: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_in_sec: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_out_sec: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_in_shape: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_out_shape: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_in_dir: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_out_dir: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_in_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_out_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
 }
 
 /// MIDI 角色 / 试听设置的键：JSON map 的 key 必须可序列化为字符串，
@@ -134,6 +161,12 @@ pub struct EditState {
     /// `None` —— 宿主权威，插件不存第二份真相。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tempo_map: Option<Vec<hifishifter_kernel::state::TempoPointData>>,
+    /// 插件自有时间线（ARA 本地 MIDI / 本地轨）；不参与宿主 bindings 过滤。
+    #[serde(
+        default,
+        skip_serializing_if = "crate::editor::local_timeline::LocalTimeline::is_empty"
+    )]
+    pub local_timeline: crate::editor::local_timeline::LocalTimeline,
     /// 插件自有、宿主表达不到的音节分析缓存。
     ///
     /// 键必须同时含 Clip 与 Take 身份：ARA 的 clip 会在每次 `ensure_loaded` 中
@@ -1111,6 +1144,7 @@ impl EditState {
     /// 而摘要的全部价值就在于它描述的**正是**会被存下去的那份用户数据。
     fn archive_payload(&self) -> Result<serde_json::Value, String> {
         self.groups.validate()?;
+        self.local_timeline.validate_budget()?;
         self.authority.validate()?;
         self.validate_fades()?;
         self.validate_clip_local()?;
@@ -1453,6 +1487,7 @@ mod tests {
                     enabled: true,
                     ..Default::default()
                 }),
+                ..Default::default()
             },
         );
         let mut timeline: TimelineState = serde_json::from_value(serde_json::json!({

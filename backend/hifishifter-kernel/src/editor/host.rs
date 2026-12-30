@@ -249,7 +249,8 @@ impl HostCapabilities {
             midi_write: false,
             midi_bake: false,
             midi_split_tracks: false,
-            midi_create_local: false,
+            // ARA-only 宿主没有宿主 MIDI item，但插件自己的时间线可以存本地 MIDI 片段。
+            midi_create_local: true,
             tempo_map_write: false,
             capture: false,
             vs_clipboard: VsClipboardCapability::plugin_platform_default(),

@@ -1380,6 +1380,15 @@ pub(crate) fn pump(state: &Rc<RefCell<EditorClient>>) {
             //   * 前端拿到载荷之前，把**本次补丁写过的那几位**按 `after` 覆盖上去 ——
             //     否则前端整份应用一份旧载荷，视觉上仍然会回弹。
             if reply["ok"] == true {
+                if host.geometry.is_some()
+                    || host.split.is_some()
+                    || host.media.is_some()
+                    || host.imported.is_some()
+                    || host.action.is_some()
+                {
+                    host.editor
+                        .note_edit_origin(crate::editor::session::EditOrigin::Host);
+                }
                 if let Some(geometry) = host.geometry.as_ref() {
                     let diverged = geometry.divergences(&reply["value"]);
                     if !diverged.is_empty() {
@@ -1549,9 +1558,21 @@ pub(crate) fn pump(state: &Rc<RefCell<EditorClient>>) {
         state.borrow_mut().history_cache = Some((key, value.clone()));
         Some(value)
     });
+    // 双栈：最近一次编辑来自本地层且本地栈有记录时，历史事件保持本地载荷
+    // （actor 的 emit_history_state 已按同一判据推送），不被宿主快照覆盖。
+    let prefer_local_history = state
+        .borrow()
+        .link
+        .owner()
+        .ok()
+        .and_then(|owner| owner.existing_editor_session())
+        .is_some_and(|editor| {
+            editor.last_edit_origin() == crate::editor::session::EditOrigin::Local
+                && editor.local_history_has_records()
+        });
     if let Some(history) = &history {
         for response in &mut replies {
-            if response["event"] == "history_state" {
+            if response["event"] == "history_state" && !prefer_local_history {
                 response["payload"] = history.clone();
             }
             if response["value"]["clips"].is_array() {
@@ -1766,6 +1787,27 @@ struct BootstrapFlags {
     /// 见过位置就能录；没见过位置就该说"这个宿主没有把播放位置交给插件"，
     /// 而不是让用户对着一个点得动、永远不进度的按钮猜。
     capture_caps: Option<CaptureBootstrap>,
+    /// 当前时间线由谁拥有：`"ara"`（宿主 region 投影）或 `"capture"`（插件自有）。
+    timeline_mode: &'static str,
+    /// 默认 MIDI 落点：`"host_item"` / `"local_clip"` / `"none"`。
+    midi_target: &'static str,
+    /// 宿主 MIDI item 是否作为当前时间线的一等层。
+    host_midi_workspace: bool,
+    /// 插件自有时间线的运行时能力（与宿主 item 能力正交）。
+    local_timeline: LocalTimelineBootstrap,
+}
+
+/// 插件自有时间线的运行时能力快照。
+#[derive(Clone, Copy, Debug)]
+struct LocalTimelineBootstrap {
+    clip_edit: bool,
+    clip_split: bool,
+    clip_clipboard: bool,
+    midi_clips: bool,
+    track_create: bool,
+    track_edit: bool,
+    history: bool,
+    param_lines_follow_local_edits: bool,
 }
 
 /// Capture 的观察位（`hostKind == "capture"` 时才有值）。
@@ -1799,6 +1841,20 @@ impl BootstrapFlags {
             "hostCapabilities": self.host_capabilities,
             // Capture 的观察位（非 Capture 后端为 null）：前端据此选择引导语。
             "captureCaps": self.capture_caps,
+            // 运行形态与本地时间线能力：前端据此按 origin 而非 hostKind 门控。
+            "timelineMode": self.timeline_mode,
+            "midiTarget": self.midi_target,
+            "hostMidiWorkspace": self.host_midi_workspace,
+            "localTimeline": {
+                "clipEdit": self.local_timeline.clip_edit,
+                "clipSplit": self.local_timeline.clip_split,
+                "clipClipboard": self.local_timeline.clip_clipboard,
+                "midiClips": self.local_timeline.midi_clips,
+                "trackCreate": self.local_timeline.track_create,
+                "trackEdit": self.local_timeline.track_edit,
+                "history": self.local_timeline.history,
+                "paramLinesFollowLocalEdits": self.local_timeline.param_lines_follow_local_edits,
+            },
             // 【为什么是常量 true，而不是复用 mediaImport】它守卫的是
             // `move_private_track`（`editor/session.rs`）—— 那条路径只改插件自己的
             // timeline 与私有参数分组，注释里明写"不调用任何宿主轨道 setter"，因此
@@ -1825,6 +1881,27 @@ pub fn bootstrap_capabilities(
         owner.resolve_binding_mode();
     }
 
+    let timeline_mode = owner.as_ref().map_or("ara", |owner| owner.timeline_mode());
+    let effective_caps = owner
+        .as_ref()
+        .map(|owner| owner.effective_host_capabilities())
+        .unwrap_or_else(hifishifter_kernel::editor::host::HostCapabilities::none);
+    let host_midi_workspace = owner
+        .as_ref()
+        .is_some_and(|owner| owner.host_midi_workspace());
+    let midi_target = if timeline_mode == "capture" {
+        if effective_caps.midi_create_local {
+            "local_clip"
+        } else {
+            "none"
+        }
+    } else if host_midi_workspace && effective_caps.midi_create {
+        "host_item"
+    } else if effective_caps.midi_create_local {
+        "local_clip"
+    } else {
+        "none"
+    };
     let mut payload = BootstrapFlags {
         tempo_authority: owner
             .as_ref()
@@ -1859,10 +1936,20 @@ pub fn bootstrap_capabilities(
                     can_capture: status.saw_context,
                 }
             }),
-        host_capabilities: owner
-            .as_ref()
-            .map(|owner| owner.effective_host_capabilities())
-            .unwrap_or_else(hifishifter_kernel::editor::host::HostCapabilities::none),
+        host_capabilities: effective_caps,
+        timeline_mode,
+        midi_target,
+        host_midi_workspace,
+        local_timeline: LocalTimelineBootstrap {
+            clip_edit: true,
+            clip_split: true,
+            clip_clipboard: true,
+            midi_clips: effective_caps.midi_create_local,
+            track_create: true,
+            track_edit: true,
+            history: true,
+            param_lines_follow_local_edits: timeline_mode == "capture",
+        },
     }
     .to_json(view_id);
     // 【为什么 ARA 发现读数在共享 bootstrap 里】"这个宿主有没有把本插件当 ARA 插件"与外壳
@@ -2156,8 +2243,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
             .ok()
             .and_then(|owner| owner.existing_editor_session())
             .is_some_and(|editor| {
-                let bare = clip_id.strip_prefix(&editor.namespace).unwrap_or(&clip_id);
-                bare.starts_with(crate::editor::capture_edits::CAPTURE_MIDI_CLIP_PREFIX)
+                editor.clip_origin(&clip_id) == Some(crate::editor::origins::ClipOrigin::LocalMidi)
             });
         if local {
             let (sink, full) = {
@@ -2197,6 +2283,81 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                         "error": error,
                     }));
                     return;
+                }
+            }
+        }
+    }
+    // 本地片段命令分流：目标全部是 Local*（或 Capture 没有宿主层）时走 actor 的
+    // 本地编辑服务；宿主片段仍走下面的宿主写口。混合选区明确拒绝。
+    if let Some(command) = request["command"].as_str() {
+        if crate::editor::local_edit::is_local_clip_command(command) {
+            let link = state.borrow().link.clone();
+            let input = request
+                .get("args")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            if let Ok(owner) = link.owner() {
+                if let Ok(editor) = owner.editor_session() {
+                    let ids = crate::editor::local_edit::clip_ids_for_command(command, &input);
+                    let mut has_local = false;
+                    let mut has_host = false;
+                    for id in ids.iter().flatten() {
+                        match editor.clip_origin(id) {
+                            Some(crate::editor::origins::ClipOrigin::LocalAudio)
+                            | Some(crate::editor::origins::ClipOrigin::LocalMidi) => {
+                                has_local = true
+                            }
+                            Some(_) => has_host = true,
+                            None if editor.is_capture() => has_local = true,
+                            None => {}
+                        }
+                    }
+                    if ids.is_none() {
+                        if command == "paste_timeline_clipboard" {
+                            has_local = editor.has_local_clipboard();
+                        } else if command == "has_timeline_clipboard" {
+                            has_local = editor.has_local_clipboard();
+                        }
+                    }
+                    if has_local && has_host {
+                        state.borrow_mut().post(serde_json::json!({
+                            "version": 1, "viewId": view_id, "id": id, "ok": false,
+                            "errorKind": "transient",
+                            "error": "mixed local and host clip selection; split the selection first"
+                        }));
+                        return;
+                    }
+                    if has_local {
+                        let (sink, full) = {
+                            let mut state = state.borrow_mut();
+                            (state.sink.clone(), state.pending_full(id, false))
+                        };
+                        let outcome = if full {
+                            Err("native pending request budget exceeded".into())
+                        } else {
+                            editor.enqueue(crate::editor::session::UiRequest {
+                                id,
+                                command: command.to_owned(),
+                                args: input,
+                                sink,
+                                link: Some(link.clone()),
+                            })
+                        };
+                        match outcome {
+                            Ok(()) => {
+                                state.borrow_mut().mark_pending(id, false);
+                                return;
+                            }
+                            Err(error) => {
+                                state.borrow_mut().post(serde_json::json!({
+                                    "version": 1, "viewId": view_id, "id": id, "ok": false,
+                                    "errorKind": crate::editor::classify_error(&error),
+                                    "error": error,
+                                }));
+                                return;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2475,13 +2636,16 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let clip_id=request.clip_id.clone();
                 let take_id=request.take_id.clone();
                 let update=request.clone().into_update();
-                if document.is_none(){let _=editor.refresh_host_midi_workspace(&owner);}
-                let target=if document.is_some(){
-                    let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(&clip_id);
-                    owner.host_edit_target(bare)?
-                }else{
-                    editor.host_midi_write_target(&clip_id)?
+                let _=editor.refresh_host_midi_workspace(&owner);
+                let target=match editor.clip_origin(&clip_id){
+                    Some(crate::editor::origins::ClipOrigin::HostAudio)=>return Err("clip is not a MIDI clip".into()),
+                    Some(crate::editor::origins::ClipOrigin::HostMidi)=>editor.host_midi_write_target(&clip_id)?,
+                    _=>{
+                        let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(&clip_id);
+                        owner.host_edit_target(bare)?
+                    }
                 };
+                editor.note_edit_origin(crate::editor::session::EditOrigin::Host);
                 let host_snapshot=target.read_midi_take(&allowed)?.ok_or("host MIDI take is unavailable")?;
                 let mut base=host_snapshot.data.clone();
                 let (current_source,current_preview)={
@@ -2528,8 +2692,11 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     if let Some(document)=&document {document.host_undo.finish_request(&view_id,id);}
                     drop(non_ara_undo);
                     result?;
-                    if document.is_some(){owner.refresh_ui_inventory();if let Some(document)=&document{document.note_presentation_changed();}}
-                    else {let _=editor.refresh_host_midi_workspace(&owner);}
+                    if document.is_some(){
+                        owner.refresh_ui_inventory();
+                        let _=editor.refresh_host_midi_workspace(&owner);
+                        if let Some(document)=&document{document.note_presentation_changed();}
+                    } else {let _=editor.refresh_host_midi_workspace(&owner);}
                 }
                 // 会话时间线也要更新：投影里的 pitch_source 不是宿主内容，下一次
                 // get_midi_take 必须看到它。走同一条 actor 命令，避免第二条状态写路径。
@@ -2592,15 +2759,16 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 };
                 // 非 ARA 没有文档：target 来自 HostMidiWorkspace；ARA 仍走清单里的
                 // 唯一 host_edit_target。命令层不再自己 strip_prefix。
-                if document.is_none() {
-                    let _ = editor.refresh_host_midi_workspace(&owner);
-                }
-                let target=if document.is_some(){
-                    let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(clip_id);
-                    owner.host_edit_target(bare)?
-                } else {
-                    editor.host_midi_write_target(clip_id)?
+                let _ = editor.refresh_host_midi_workspace(&owner);
+                let target=match editor.clip_origin(clip_id){
+                    Some(crate::editor::origins::ClipOrigin::HostAudio)=>return Err("clip is not a MIDI clip".into()),
+                    Some(crate::editor::origins::ClipOrigin::HostMidi)=>editor.host_midi_write_target(clip_id)?,
+                    _=>{
+                        let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(clip_id);
+                        owner.host_edit_target(bare)?
+                    }
                 };
+                editor.note_edit_origin(crate::editor::session::EditOrigin::Host);
                 let host_snapshot=target.read_midi_take(&allowed)?.ok_or("host MIDI take is unavailable")?;
                 let mut base=host_snapshot.data.clone();
                 if let Some((source,preview))=base_role {
@@ -2743,7 +2911,11 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 if let Some(source)=pitch_source{
                     editor.seed_midi_pitch_source(&guid,hifishifter_kernel::midi_take::PitchSourceState::enabled_with(source));
                 }
-                if document.is_some(){owner.refresh_ui_inventory();if let Some(document)=&document{document.note_presentation_changed();}}
+                if document.is_some(){
+                    owner.refresh_ui_inventory();
+                    let _=editor.refresh_host_midi_workspace(&owner);
+                    if let Some(document)=&document{document.note_presentation_changed();}
+                }
                 else {let _=editor.refresh_host_midi_workspace(&owner);}
                 owner.refresh_host_transport();editor.notify_timeline();
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
@@ -2924,7 +3096,11 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 }
                 let clip_id=request["args"]["clipId"].as_str().ok_or("clipId missing")?;
                 let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(clip_id);
-                let target=owner.host_edit_target(bare)?;
+                let target=if editor.clip_origin(clip_id)==Some(crate::editor::origins::ClipOrigin::HostMidi){
+                    editor.host_midi_target(clip_id).ok_or("host MIDI target unavailable")?.target
+                }else{
+                    owner.host_edit_target(bare)?
+                };
                 target.open_host_midi_editor(&allowed)?;
                 Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:None,geometry:None,split:None,media:None,action:None})
             })();
@@ -2974,6 +3150,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 document.host_undo.begin_request(&view_id,id,true,true,false,&owner.project_history_host().ok_or("host project history missing")?,&allowed)?;
                 let result=target.write_midi_take(&data,&allowed);
                 document.host_undo.finish_request(&view_id,id);result?;
+                editor.note_edit_origin(crate::editor::session::EditOrigin::Host);
                 owner.refresh_host_transport();editor.notify_timeline();
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
                 Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:None,geometry:None,split:None,media:None,action:None})
@@ -3096,7 +3273,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                                 &allowed,
                             )?;
                             if let Some(document) = &document {
-                                document.set_host_tempo_map(host.read_reaper_tempo_map(&allowed));
+                                document.set_native_tempo_map(host.read_reaper_tempo_map(&allowed));
                             }
                             Some(snapshot)
                         } else if document.as_ref().is_some_and(|document| {
@@ -3153,7 +3330,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                                     log::warn!("[tempo] REAPER tempo map rollback failed after import error: {restore}");
                                 }
                                 if let Some(document)=&document {
-                                    document.set_host_tempo_map(host.read_reaper_tempo_map(&allowed));
+                                    document.set_native_tempo_map(host.read_reaper_tempo_map(&allowed));
                                 }
                             }
                             return Err(error);
@@ -3219,6 +3396,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     Ok(())
                 })();
                 document.host_undo.finish_request(&view_id,id);result?;
+                editor.note_edit_origin(crate::editor::session::EditOrigin::Host);
                 owner.refresh_host_transport();editor.notify_timeline();
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
                 Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:None,geometry:None,split:None,media:None,action:None})
@@ -3528,6 +3706,14 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 // （不需要）。此前这里无条件先取文档，于是 Capture 形态 —— 它**只有**
                 // 本地栈 —— 连"读一次历史状态"都失败。
                 let owner=link.owner()?;
+                // 双栈：最近一次是本地编辑且本地栈非空 ⇒ 面板显示本地栈。
+                if let Some(editor)=owner.existing_editor_session(){
+                    if editor.last_edit_origin()==crate::editor::session::EditOrigin::Local
+                        && editor.local_history_has_records()
+                    {
+                        return Ok(crate::editor::commands::history_state(&editor));
+                    }
+                }
                 let identity=interaction_identity(&link)?;
                 owner.history_authority().snapshot(&||interaction_unchanged(&link,&identity))
             })()
@@ -3540,15 +3726,34 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
             // `"host"`（`host::history`，随后端去品牌化改名）。此前这里比的是旧值
             // `"reaper"`，于是 `uses_host` 恒为 `false` —— REAPER 里宿主撤销/重做
             // 实际走了本地栈，`history_jump*` 整条路径不可达。
-            let uses_host = link
-                .owner()
-                .is_ok_and(|owner| owner.history_authority().backend() == "host");
-            // 【宿主模式一律走宿主】一次参数手势现在有真实的宿主撤销条目（anchor），
-            // 宿主退一步 ⇒ 游标移动 ⇒ `service_param_history` 按 host_entry 装回同一份
-            // `ParamHistory` 快照。不再按任何"当前位置是不是参数步"的位图分流 —— 那会让
-            // 同一个按钮在两种历史下标之间跳。没有宿主撤销栈（`LocalHistory`）时才走
-            // 会话队列里的本地历史。
-            if !uses_host {
+            let owner_for_history = link.owner().ok();
+            let uses_host = owner_for_history
+                .as_ref()
+                .is_some_and(|owner| owner.history_authority().backend() == "host");
+            // 双栈分发（ARA+REAPER）：最近一次编辑来自本地层且本地栈还能走这一步时，
+            // 走本地 TimelineHistory；否则回退宿主栈。本地栈为空/已到边界时不让宿主
+            // Ctrl+Z 静默吞掉本地编辑，也不让本地栈回滚宿主步骤。
+            let prefer_local = if uses_host {
+                owner_for_history
+                    .as_ref()
+                    .and_then(|owner| owner.existing_editor_session())
+                    .is_some_and(|editor| {
+                        if editor.last_edit_origin()
+                            != crate::editor::session::EditOrigin::Local
+                        {
+                            return false;
+                        }
+                        match command {
+                            "history_step" => request["args"]["delta"]
+                                .as_i64()
+                                .is_some_and(|delta| delta != 0 && editor.local_history_can_step(delta)),
+                            _ => editor.local_history_has_records(),
+                        }
+                    })
+            } else {
+                true
+            };
+            if prefer_local {
                 // 本地权威栈 ⇒ 与普通命令同一条队列：本地命令天然排在已入队写入之后，
                 // 不需要额外的 barrier，也不会被 `host_undo.pending` 的门控挡住。
                 let full=state.borrow_mut().pending_full(id,false);
@@ -3882,7 +4087,7 @@ mod backoff_tests {
 
 #[cfg(test)]
 mod bootstrap_tests {
-    use super::BootstrapFlags;
+    use super::{BootstrapFlags, LocalTimelineBootstrap};
 
     /// **不变量：每个格式的 bootstrap 都带同一份 ARA 发现读数。**
     ///
@@ -3914,6 +4119,19 @@ mod bootstrap_tests {
                 fade_axes: None,
                 history_backend: "local",
                 host_kind: "ara_only",
+                timeline_mode: "ara",
+                midi_target: "none",
+                host_midi_workspace: false,
+                local_timeline: LocalTimelineBootstrap {
+                    clip_edit: false,
+                    clip_split: false,
+                    clip_clipboard: false,
+                    midi_clips: false,
+                    track_create: false,
+                    track_edit: false,
+                    history: false,
+                    param_lines_follow_local_edits: false,
+                },
                 host_capabilities: hifishifter_kernel::editor::host::HostCapabilities {
                     media_import,
                     ..hifishifter_kernel::editor::host::HostCapabilities::ara_only()
@@ -3937,6 +4155,19 @@ mod bootstrap_tests {
             fade_axes: Some("legacy"),
             history_backend: "local",
             host_kind: "ara_only",
+            timeline_mode: "ara",
+            midi_target: "none",
+            host_midi_workspace: false,
+            local_timeline: LocalTimelineBootstrap {
+                clip_edit: false,
+                clip_split: false,
+                clip_clipboard: false,
+                midi_clips: false,
+                track_create: false,
+                track_edit: false,
+                history: false,
+                param_lines_follow_local_edits: false,
+            },
             host_capabilities: hifishifter_kernel::editor::host::HostCapabilities {
                 split: true,
                 media_import: true,
@@ -3983,6 +4214,19 @@ mod bootstrap_tests {
             fade_axes: None,
             history_backend: "local",
             host_kind: "ara_only",
+            timeline_mode: "ara",
+            midi_target: "none",
+            host_midi_workspace: false,
+            local_timeline: LocalTimelineBootstrap {
+                clip_edit: false,
+                clip_split: false,
+                clip_clipboard: false,
+                midi_clips: false,
+                track_create: false,
+                track_edit: false,
+                history: false,
+                param_lines_follow_local_edits: false,
+            },
             host_capabilities: hifishifter_kernel::editor::host::HostCapabilities::ara_only(),
         };
         let json = flags.to_json("v");
@@ -4013,6 +4257,19 @@ mod bootstrap_tests {
             fade_axes: None,
             history_backend: "local",
             host_kind: "ara_only",
+            timeline_mode: "ara",
+            midi_target: "none",
+            host_midi_workspace: false,
+            local_timeline: LocalTimelineBootstrap {
+                clip_edit: false,
+                clip_split: false,
+                clip_clipboard: false,
+                midi_clips: false,
+                track_create: false,
+                track_edit: false,
+                history: false,
+                param_lines_follow_local_edits: false,
+            },
             host_capabilities: hifishifter_kernel::editor::host::HostCapabilities {
                 media_import: false,
                 track_create: true,
@@ -4040,6 +4297,19 @@ mod bootstrap_tests {
             fade_axes: None,
             history_backend: "local",
             host_kind: "ara_only",
+            timeline_mode: "ara",
+            midi_target: "none",
+            host_midi_workspace: false,
+            local_timeline: LocalTimelineBootstrap {
+                clip_edit: false,
+                clip_split: false,
+                clip_clipboard: false,
+                midi_clips: false,
+                track_create: false,
+                track_edit: false,
+                history: false,
+                param_lines_follow_local_edits: false,
+            },
             host_capabilities: hifishifter_kernel::editor::host::HostCapabilities::ara_only(),
         };
         assert_eq!(flags.to_json("v")["fadeAxes"], serde_json::Value::Null);
@@ -4055,6 +4325,19 @@ mod bootstrap_tests {
             fade_axes: Some("continuous"),
             history_backend: "local",
             host_kind: "ara_only",
+            timeline_mode: "ara",
+            midi_target: "none",
+            host_midi_workspace: false,
+            local_timeline: LocalTimelineBootstrap {
+                clip_edit: false,
+                clip_split: false,
+                clip_clipboard: false,
+                midi_clips: false,
+                track_create: false,
+                track_edit: false,
+                history: false,
+                param_lines_follow_local_edits: false,
+            },
             host_capabilities: hifishifter_kernel::editor::host::HostCapabilities::ara_only(),
         };
         assert_eq!(

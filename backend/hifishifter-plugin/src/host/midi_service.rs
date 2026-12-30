@@ -56,6 +56,13 @@ impl HostMidiService {
             .refresh(host, authorized, adopted)
     }
 
+    /// 用同一轮已经枚举好的宿主清单重建 target 表（ARA 文档路径）。
+    pub(crate) fn refresh_from_tracks(&self, tracks: Vec<crate::host::UiTrack>, writable: bool) {
+        self.workspace
+            .lock_or_recover()
+            .refresh_from_tracks(tracks, writable);
+    }
+
     /// 借出整张表做一次只读投影（呈现层用）。
     ///
     /// 【为什么是闭包而不是返回引用】锁必须留在服务里：把 `&` 交给调用方等于把

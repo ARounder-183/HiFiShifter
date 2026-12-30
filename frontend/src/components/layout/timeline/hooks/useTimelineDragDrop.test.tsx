@@ -453,7 +453,9 @@ describe("DOM File MIDI drops route to the native MIDI bridge", () => {
                 dataTransfer: { files: [file], types: ["Files"], getData: () => "" },
             } as unknown as React.DragEvent<HTMLDivElement>);
         });
-        const actions = vi.mocked(args.dispatch).mock.calls.map((call) => call[0] as any);
+        const actions = vi
+            .mocked(args.dispatch)
+            .mock.calls.map((call) => call[0] as { type: string; payload?: unknown });
         expect(actions).toEqual([
             {
                 type: "importMidiFile",

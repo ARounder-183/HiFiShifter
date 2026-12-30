@@ -828,7 +828,7 @@ mod tests {
             .unwrap();
         call(
             2,
-            "set_track_state",
+            "__test_set_host_track_state",
             serde_json::json!({"trackId":timeline["tracks"][0]["id"],"volume":0.5}),
         );
         std::thread::sleep(Duration::from_millis(250));

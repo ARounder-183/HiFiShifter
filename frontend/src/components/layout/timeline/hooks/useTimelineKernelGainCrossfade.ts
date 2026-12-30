@@ -1,7 +1,11 @@
 // 时间轴内核增益拖拽、就地编辑与交叉淡化手柄。拆自 TimelinePanel。
 import React from "react";
 import { clipItemGain } from "../clipGain";
-import { canEditFadeCurvature, canEditItemGain } from "../../../../services/hostCapabilities";
+import {
+    canEditFadeCurvature,
+    canEditItemGainOrigin,
+    clipOrigin,
+} from "../../../../services/hostCapabilities";
 import { isModifierActive } from "../../../../features/keybindings/keybindingsSlice";
 import type { Keybinding } from "../../../../features/keybindings/types";
 import {
@@ -101,6 +105,14 @@ export function useTimelineKernelGainCrossfade({
         snapTimelineDetailed,
         crossfadeGripKb,
     } = state;
+    const canEditGainFor = React.useCallback(
+        (clipId: string) => {
+            const clip = sessionRef.current.clips.find((item) => item.id === clipId);
+            return clip ? canEditItemGainOrigin(clipOrigin(clip)) : false;
+        },
+        [sessionRef],
+    );
+
     const kernelGainOriginRef = React.useRef<{
         clipId: string;
         clipIds: string[];
@@ -124,7 +136,7 @@ export function useTimelineKernelGainCrossfade({
                 // 宿主不支持 item 增益写入：不开始手势。否则提交路径照样会
                 // `checkpointHistory` + 发一次远程写入 —— 画面毫无变化，却凭空
                 // 多出一步撤销。重置 / 行内编辑入口都已做同一判定。
-                if (!canEditItemGain()) return;
+                if (!canEditGainFor(args.clipId)) return;
                 const session = sessionRef.current;
                 const participants = resolveKernelEditParticipants({
                     anchorClipId: args.clipId,
@@ -172,7 +184,7 @@ export function useTimelineKernelGainCrossfade({
             //
             // 现在位移换算成锥度位置后由 `resolveGainDrag` 统一解析；锚点精确跟手，
             // 其余成员按同一 dB 增量平移 —— 多选时各 clip 的相对关系仍然保留。
-            if (!canEditItemGain()) return;
+            if (!canEditGainFor(args.clipId)) return;
             const anchorBaseGain = origin.baseGainById.get(args.clipId) ?? 1;
             // 唯一手势解析器：锚点精确等于指针位置，其余成员按同一 dB 增量平移。
             // 向上拖 = 变大 ⇒ 屏幕位移（向下为正）要取反；精细减速已由
@@ -231,6 +243,7 @@ export function useTimelineKernelGainCrossfade({
         [
             audition,
             beginKernelGestureInteraction,
+            canEditGainFor,
             dispatch,
             multiSelectedClipIds,
             paramFineAdjustKb,
@@ -266,7 +279,7 @@ export function useTimelineKernelGainCrossfade({
                 return;
             }
             // 能力在拖动期间被收回（宿主切换）：归还预览值，不写后端。
-            if (!canEditItemGain()) {
+            if (!origin.clipIds.every(canEditGainFor)) {
                 audition.cancel();
                 batch(() => {
                     for (const [clipId, gain] of origin.baseGainById) {
@@ -290,16 +303,16 @@ export function useTimelineKernelGainCrossfade({
             }).catch(() => undefined);
             void audition.commit(persist).finally(endKernelGestureInteraction);
         },
-        [audition, dispatch, endKernelGestureInteraction, sessionRef],
+        [audition, canEditGainFor, dispatch, endKernelGestureInteraction, sessionRef],
     );
 
     /** 内核双击旋钮 → 恢复 0 dB（复用旧实现的增益提交入口，含乐观更新与落库）。 */
     const handleKernelGainReset = React.useCallback(
         (clipId: string) => {
-            if (!canEditItemGain()) return;
+            if (!canEditGainFor(clipId)) return;
             commitTrackLaneGain(clipId, 0);
         },
-        [commitTrackLaneGain],
+        [canEditGainFor, commitTrackLaneGain],
     );
 
     /**
@@ -358,14 +371,14 @@ export function useTimelineKernelGainCrossfade({
         (clipId: string, field: "gain" | "rate") => {
             const clip = sessionRef.current.clips.find((item) => item.id === clipId);
             if (clip === undefined) return;
-            if (field === "gain" && !canEditItemGain()) return;
+            if (field === "gain" && !canEditGainFor(clipId)) return;
             const initialValue =
                 field === "rate"
                     ? formatEditNumber(clip.playbackRate)
                     : formatEditNumber(dbOrFloor(clipItemGain(clip)));
             setKernelInlineEdit({ clipId, field, initialValue, inputMode: "decimal" });
         },
-        [sessionRef],
+        [canEditGainFor, sessionRef],
     );
 
     /**

@@ -12,7 +12,6 @@ import {
     canSplitHostClips,
     canClipboardHostClips,
     canEditHostClips,
-    canEditFadeShape,
     canImportMidiAsClip,
     canSplitHostMidiTracks,
     canEditHostTakes,
@@ -24,6 +23,11 @@ import {
     canExportAudio,
     canReadHostMidi,
     canWriteHostMidi,
+    localTimelineCapabilities,
+    clipOrigin,
+    isLocalClipOrigin,
+    selectionHasMixedOrigins,
+    canEditFadeShapeOrigin,
 } from "../../../services/hostCapabilities";
 import { FadeShapeIcon } from "./FadeShapeIcon";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
@@ -497,6 +501,10 @@ export const ClipContextMenu: React.FC<{
         return () => window.removeEventListener("keydown", onKey);
     }, [onClose]);
 
+    const menuOrigins = [clip, ...selectedClips].map(clipOrigin);
+    const mixedOrigins = selectionHasMixedOrigins(menuOrigins);
+    const allLocal = menuOrigins.length > 0 && menuOrigins.every(isLocalClipOrigin);
+    const localCaps = localTimelineCapabilities();
     const entries = buildClipMenuModel({
         clip,
         selectedClips,
@@ -513,22 +521,33 @@ export const ClipContextMenu: React.FC<{
             // 会把独立 App 的 删除/复制/静音/声道模式/分割/编组 整段隐藏 —— 那正是
             // 用户报的"独立 APP 菜单缺一大堆选项"。与 TrackAreaContextMenu 的
             // `!plugin || cap()` 同一条约定。
-            editClips: !pluginMode || canEditHostClips(),
-            clipboard: !pluginMode || canClipboardHostClips(),
-            split: !pluginMode || canSplitHostClips(),
-            takes: canEditHostTakes(),
+            editClips:
+                !pluginMode ||
+                (!mixedOrigins && (allLocal ? localCaps.clipEdit : canEditHostClips())),
+            clipboard:
+                !pluginMode ||
+                (!mixedOrigins && (allLocal ? localCaps.clipClipboard : canClipboardHostClips())),
+            split:
+                !pluginMode ||
+                (!mixedOrigins && (allLocal ? localCaps.clipSplit : canSplitHostClips())),
+            takes: !pluginMode || (!mixedOrigins && !allLocal && canEditHostTakes()),
             glue: canGlueClips(),
             silenceDetection: canDetectSilence(),
             fakeStereoScan: canScanFakeStereo(),
-            reverse: canReverseHostClips(),
+            reverse: !pluginMode || (!mixedOrigins && !allLocal && canReverseHostClips()),
             quickExport: canExportAudio(),
             pitchBridge:
                 canBridgeHostTakePitch() &&
                 (onImportHostPitch != null || onExportHostPitch != null),
             midiAsClip: canImportMidiAsClip(),
             midiSplitTracks: canSplitHostMidiTracks(),
-            midiWrite: canWriteHostMidi(),
-            fadeShape: canEditFadeShape(),
+            midiWrite:
+                !pluginMode ||
+                menuOrigins.some((origin) => origin === "local_midi") ||
+                canWriteHostMidi(),
+            fadeShape:
+                !pluginMode ||
+                (!mixedOrigins && menuOrigins.every((origin) => canEditFadeShapeOrigin(origin))),
         },
         available: {
             replaceMidi: onReplaceMidi != null,
@@ -901,6 +920,7 @@ export const ClipContextMenu: React.FC<{
                 // 视口展开，不再被壳的滚动裁切（见 src/index.css 的 .hs-menu--submenu）。
                 className="hs-menu"
                 style={{ left: x, top: y }}
+                data-tooltip={mixedOrigins ? t("selection_mixed_origins") : undefined}
                 onPointerDown={(e) => e.stopPropagation()}
             >
                 {/* 壳自己不再持有内边距，也不再画滚动条：内容层负责内边距，两条

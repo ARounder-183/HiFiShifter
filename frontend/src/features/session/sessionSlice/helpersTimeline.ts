@@ -201,6 +201,7 @@ function applyTimelineStateInner(
         );
         const parsed = {
             id: clip.id,
+            origin: clip.origin,
             trackId: clip.track_id,
             name: clip.name,
             startSec: Number(clip.start_sec ?? 0),

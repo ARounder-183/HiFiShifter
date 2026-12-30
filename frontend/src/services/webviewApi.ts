@@ -99,6 +99,7 @@ export const webApi = {
 
     // Timeline
     getTimelineState: timelineApi.getTimelineState,
+    resetCaptureArrangement: timelineApi.resetCaptureArrangement,
     setGainPreview: timelineApi.setGainPreview,
     clearGainPreview: timelineApi.clearGainPreview,
     importAudioItem: timelineApi.importAudioItem,

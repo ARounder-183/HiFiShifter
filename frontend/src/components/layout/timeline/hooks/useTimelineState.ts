@@ -243,6 +243,7 @@ export interface TimelineStateResult {
     // Drop preview
     dropPreview: {
         path: string;
+        token?: string;
         fileName: string;
         trackId: string | null;
         startSec: number;
@@ -251,6 +252,7 @@ export interface TimelineStateResult {
     setDropPreview: React.Dispatch<
         React.SetStateAction<{
             path: string;
+            token?: string;
             fileName: string;
             trackId: string | null;
             startSec: number;
@@ -881,6 +883,7 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
     // ── dropPreview ──────────────────────────────────────────
     const [dropPreview, setDropPreview] = useState<{
         path: string;
+        token?: string;
         fileName: string;
         trackId: string | null;
         startSec: number;

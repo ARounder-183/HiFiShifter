@@ -205,6 +205,8 @@ export interface TimelineSnapSettings {
 
 export interface TrackInfo {
     id: string;
+    /** 轨道来源：宿主轨或插件自有轨。 */
+    trackOrigin?: "host" | "local";
     name: string;
     parentId?: string | null;
     depth?: number;
@@ -324,6 +326,8 @@ export interface ClipTakeInfo {
 
 export interface ClipInfo {
     id: string;
+    /** 片段来源：宿主音频/MIDI 或插件自有音频/MIDI。 */
+    origin?: "host_audio" | "host_midi" | "local_audio" | "local_midi";
     trackId: string;
     name: string;
     startSec: number;

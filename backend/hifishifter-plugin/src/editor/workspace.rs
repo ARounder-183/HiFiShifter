@@ -833,6 +833,34 @@ impl DocumentSession {
         pairs
     }
 
+    /// 把宿主 MIDI 工作区作为独立一层叠到时间线，并登记来源。
+    ///
+    /// 只增/更新 HostMidi；不 retain、不删除其它层。ARA 的音频层与本地层各自
+    /// 维护自己的存活规则。
+    pub(crate) fn present_host_midi_locked(&self, timeline: &mut TimelineState, namespace: &str) {
+        let clips: Vec<(String, String)> = self.host_midi.with_workspace(|workspace| {
+            present_host_midi(timeline, workspace, namespace);
+            workspace
+                .targets()
+                .map(|target| {
+                    (
+                        format!("{namespace}{}", target.clip_id),
+                        target.track_guid.clone(),
+                    )
+                })
+                .collect()
+        });
+        let mut origins = self.origins.lock_or_recover();
+        for (clip_id, track_guid) in clips {
+            origins.mark_clip(&clip_id, crate::editor::origins::ClipOrigin::HostMidi);
+            origins.mark_track(
+                &format!("{namespace}host-track-{track_guid}"),
+                crate::editor::origins::TrackOrigin::Host,
+            );
+        }
+        origins.prune(timeline);
+    }
+
     pub(crate) fn present_host_inventory(&self, timeline: &mut TimelineState, namespace: &str) {
         let prefix = |id: &str| format!("{namespace}{id}");
         // 【兜底占位不许比装配产物更差】
@@ -1127,6 +1155,9 @@ impl DocumentSession {
             host: &crate::host::UiTrack,
         ) -> Option<String> {
             for item in &host.items {
+                if item.is_midi() {
+                    continue;
+                }
                 // 【第一条线索：region → item 的映射边】音频 item 一定有活 region，
                 // 这条边也就是它唯一的模型身份来源。
                 let clip_id = items
@@ -1279,6 +1310,10 @@ impl DocumentSession {
                 }
             }
             for item in &host.items {
+                // MIDI item 由宿主 MIDI 层呈现；它没有 ARA region，不能进入音频占位。
+                if item.is_midi() {
+                    continue;
+                }
                 let g = &item.geometry;
                 // 【T3：同一个宿主 item 在一轮载荷里最多对应**一条** clip】
                 //
@@ -1468,17 +1503,22 @@ impl DocumentSession {
             //
             // 本函数只在**清单非空**时才走到这里（见开头的早退）：ARA-only 宿主的
             // 可见性由 `workspace_timeline_locked` 决定，不经过这一段。
+            let origins_snapshot = self.origins.lock_or_recover().clone();
             timeline.clips.retain(|clip| {
                 if present.contains(&clip.id) {
                     self.orphan_within_grace(&clip.id, true, complete);
                     return true;
                 }
+                // 本 presenter 只拥有 ARA 音频层：HostMidi / LocalAudio / LocalMidi
+                // 由各自的 presenter 维护，绝不能因为"不在宿主音频清单里"被删掉。
+                if origins_snapshot
+                    .clip(&clip.id)
+                    .is_some_and(|origin| origin != crate::editor::origins::ClipOrigin::HostAudio)
+                {
+                    return true;
+                }
                 // 【只有**带宿主 item 身份**的 clip 才享受宽限】它可能是"清单还没
                 // 枚举到"（宿主刚分割、枚举被节流），留一轮能避免闪烁。
-                //
-                // 其余形态（`ara-region-*` / `ara-clip-*` / 认不出的前缀）都是上一代
-                // 命名的残留：宿主暴露 item 之后，clip 的唯一来源就是 item，它们不该
-                // 存在。留着就是"同一个 item 两条 clip"，而且其中一条拖不动。
                 // 【还必须带**本次呈现**的命名空间】一个无前缀的 `ara-item-{guid}` 在
                 // 带命名空间的呈现里是**别的**会话留下的 id，不是"清单还没枚举到"——
                 // 它一旦被造出来就再也不会消失（用户报的"永生副本"）。
@@ -1637,6 +1677,16 @@ impl DocumentSession {
             clip_ids,
             region_items: (*self.region_items_snapshot()).clone(),
         };
+        {
+            let mut origins = self.origins.lock_or_recover();
+            for id in &present {
+                origins.mark_clip(id, crate::editor::origins::ClipOrigin::HostAudio);
+            }
+            for id in &owned {
+                origins.mark_track(id, crate::editor::origins::TrackOrigin::Host);
+            }
+            origins.prune(timeline);
+        }
         self.publish_pending_imports(&claims);
     }
     /// 组件保存/恢复仅操作其实际assigned clips的item GUID，防止另一个轨道的形状串入。
@@ -2915,7 +2965,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
         timeline: &mut TimelineState,
         plugin_tempo_map: Option<&[hifishifter_kernel::state::TempoPointData]>,
     ) {
-        let host_tempo_map = self.host_tempo_map.lock_or_recover().clone();
+        let host_tempo_map = self.effective_host_tempo_map();
         // 【为什么由调用方传入 EditState 的 tempo map】宿主没有 tempo map 时（TempoAuthority::
         // PluginOwned）用户编辑的 BPM / 拍号存在文档级 EditState 里；它是投影的输入。
         // 【为什么不在本函数里取 edits 锁】文档锁序是 `transaction → edits → timeline`，
@@ -3184,6 +3234,19 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
                 );
             }
         }
+        // 宿主 MIDI item 是时间线的一等层：音频 retain 之后叠加，供 MIDI 试听与
+        // 状态呈现；音频渲染按「没有 PCM」自然跳过。
+        self.present_host_midi_locked(&mut timeline, "");
+        {
+            let local = self.local_timeline_cache.lock_or_recover().clone();
+            let mut origins = crate::editor::origins::TimelineOrigins::default();
+            crate::editor::local_timeline::present_local_layer(
+                &mut timeline,
+                &local,
+                "",
+                &mut origins,
+            );
+        }
         // 分割派生：右半段的授权媒体借自父段。**渲染路径**过去没有这一步，于是界面显示
         // 正常、渲染出来的右半段却是无源静音（见 `derive_split_media`）。
         {
@@ -3193,6 +3256,12 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
         self.project_host_mutes_locked(&mut timeline);
         self.project_host_take_facts_locked(&mut timeline);
         self.project_plugin_musical_context_locked(&mut timeline, plugin_tempo_map);
+        // 有效宿主 map 的 0 位置点是 BPM / 拍号的权威；不能停在上一轮 timeline 或播放头单点。
+        if let Some(map) = self.effective_host_tempo_map() {
+            if let Some(bpm) = map.bpm_at(0.0).filter(|bpm| bpm.is_finite() && *bpm > 0.0) {
+                timeline.bpm = bpm.clamp(10.0, 960.0);
+            }
+        }
         let mut tracks = timeline
             .clips
             .iter()
@@ -5642,6 +5711,18 @@ pub(crate) fn present_host_midi(
             }
         }
         for target in targets {
+            // 同一 item 已被 ARA 音频层认领时，音频层优先，避免同一实体两条 clip。
+            let guid = target
+                .clip_id
+                .strip_prefix("host-item-")
+                .unwrap_or(&target.clip_id);
+            if timeline
+                .clips
+                .iter()
+                .any(|clip| clip.id.ends_with(&format!("ara-item-{guid}")))
+            {
+                continue;
+            }
             let clip_id = prefix(&target.clip_id);
             if !timeline.clips.iter().any(|clip| clip.id == clip_id) {
                 let Some(mut clip) =

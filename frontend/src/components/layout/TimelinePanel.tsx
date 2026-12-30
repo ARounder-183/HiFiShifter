@@ -31,8 +31,11 @@
  */
 import React, { useMemo, Profiler } from "react";
 import {
+    clipOrigin,
+    isClipGeometryReadOnly,
     isHostGeometryReadOnly,
     canEditFadeShape,
+    canEditFadeShapeOrigin,
     canEditFadeCurvature,
     canImportAsTakes,
 } from "../../services/hostCapabilities";
@@ -812,6 +815,14 @@ export const TimelinePanel: React.FC = () => {
     const kernelInteractions = React.useMemo(
         () => ({
             geometryReadOnly: isHostGeometryReadOnly(),
+            isClipGeometryReadOnly: (clipId: string) => {
+                const clip = sessionRef.current.clips.find((entry) => entry.id === clipId);
+                return clip ? isClipGeometryReadOnly(clipOrigin(clip)) : isHostGeometryReadOnly();
+            },
+            isClipFadeCurvatureReadOnly: (clipId: string) => {
+                const clip = sessionRef.current.clips.find((entry) => entry.id === clipId);
+                return clip ? !canEditFadeShapeOrigin(clipOrigin(clip)) : !canEditFadeShape();
+            },
             // 【为什么拆成两个标志】形状与曲率同门槛（都要宿主版本分得清轴语义），
             // 但分开表达让"哪件事被关掉"一目了然；长度永远可写，不受这两个影响。
             fadeShapeReadOnly: !canEditFadeShape(),
@@ -1031,6 +1042,7 @@ export const TimelinePanel: React.FC = () => {
         handleTrackVolumeUiChange,
         handleTrackVolumeCommit,
         handleAddTrack,
+        handleAddLocalTrack,
         handleTrackColorChange,
         handleTrackAlgoChange,
         handleTrackNameChange,
@@ -1338,6 +1350,7 @@ export const TimelinePanel: React.FC = () => {
                         onVolumeCommit={handleTrackVolumeCommit}
                         audition={gainAudition}
                         onAddTrack={handleAddTrack}
+                        onAddLocalTrack={handleAddLocalTrack}
                         onTrackColorChange={handleTrackColorChange}
                         onAlgoChange={handleTrackAlgoChange}
                         onTrackNameChange={handleTrackNameChange}

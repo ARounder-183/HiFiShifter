@@ -3618,6 +3618,8 @@ pub enum HistoryOp {
     ImportVocalShifter,
     // ── 其它 ──
     Recording,
+    /// 重置 Capture 的本地编排（回到捕获存储的默认投影）。
+    ResetCapture,
     /// 批量操作（`begin_undo_group` 包裹的一组命令）。
     Batch,
 }
@@ -3687,6 +3689,7 @@ impl HistoryOp {
             HistoryOp::HostPitchExport => "host_pitch_export",
             HistoryOp::ImportVocalShifter => "import_vocalshifter",
             HistoryOp::Recording => "recording",
+            HistoryOp::ResetCapture => "reset_capture",
             HistoryOp::Batch => "batch",
         }
     }

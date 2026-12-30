@@ -41,6 +41,7 @@ import {
 import { webApi } from "../../../../services/webviewApi";
 import {
     canClipboardHostClips,
+    localTimelineCapabilities,
     canRewriteParamLinesLocally,
     isPluginMode,
 } from "../../../../services/hostCapabilities";
@@ -388,7 +389,12 @@ export function useTimelineClipActions(
     useEffect(() => {
         // 新插件查询原生宿主剪贴板，旧插件仍不发未实现的App媒体命令。
         // 【为什么读能力位而不是旧顶层布尔】写能力只有 `hostCapabilities` 一个来源。
-        if (isPluginMode() && !canClipboardHostClips()) return;
+        if (
+            isPluginMode() &&
+            !canClipboardHostClips() &&
+            !localTimelineCapabilities().clipClipboard
+        )
+            return;
         let cancelled = false;
         const refresh = () => {
             void webApi
