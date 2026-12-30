@@ -71,3 +71,19 @@ export function planMidiDirectImport(args: {
         notesCount: withNotes.reduce((total, track) => total + track.note_count, 0),
     };
 }
+
+/** 「从 MIDI 导入速度映射」的三类事件开关（与对话框的 `MidiTempoMapSelection` 同形）。 */
+export interface MidiTempoMapSelection {
+    readonly tempo: boolean;
+    readonly timeSignature: boolean;
+    readonly keySignature: boolean;
+}
+
+/** 一次「统一 MIDI 直接导入」的入参（菜单 / 速度映射对话框共用）。 */
+export interface MidiDirectImportOptions {
+    readonly midiPath: string;
+    readonly trackId: string | null;
+    readonly startSec: number;
+    /** 给了 = 这次导入顺带把这三类事件写进速度映射。 */
+    readonly tempoMap?: MidiTempoMapSelection;
+}

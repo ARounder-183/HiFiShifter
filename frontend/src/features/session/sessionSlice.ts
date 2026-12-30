@@ -247,6 +247,8 @@ export {
     importAudioFileAtPosition,
     importMidiAsClip,
     importMidiDirectRemote,
+    importMidiFileObject,
+    runMidiDirectImport,
     importMultipleAudioAtPosition,
     importMultipleAudioFilesAtPosition,
 } from "./thunks/importThunks";

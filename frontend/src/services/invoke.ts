@@ -242,6 +242,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
             return { force: args[0] ?? false };
         case "plugin_heap":
         case "import_native_audio_file":
+        case "import_native_midi_file":
             // 两条都仅走 PluginHost 桥（后者还携带 File 附件，根本无法进 Tauri
             // IPC；后端分别在 protocol::PAGE_HEAP / client.rs 的
             // Some("import_native_audio_file") 与平台改写器处理）：载荷本身就是
@@ -989,6 +990,10 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 ...(args[8] != null ? { clipboardGuid: args[8] } : {}),
                 ...(args[9] !== undefined ? { closeLeadingGap: args[9] } : {}),
                 ...(args[10] !== undefined ? { midiPitchSource: args[10] } : {}),
+                ...(args[11] !== undefined ? { importMidiAsTempoMap: args[11] } : {}),
+                ...(args[12] !== undefined ? { importMidiTempo: args[12] } : {}),
+                ...(args[13] !== undefined ? { importMidiTimeSignature: args[13] } : {}),
+                ...(args[14] !== undefined ? { importMidiKeySignature: args[14] } : {}),
             };
 
         case "import_midi_as_host_take":
@@ -1004,6 +1009,10 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 ...(args[8] != null ? { clipboardGuid: args[8] } : {}),
                 ...(args[9] !== undefined ? { closeLeadingGap: args[9] } : {}),
                 ...(args[10] !== undefined ? { midiPitchSource: args[10] } : {}),
+                ...(args[11] !== undefined ? { importMidiAsTempoMap: args[11] } : {}),
+                ...(args[12] !== undefined ? { importMidiTempo: args[12] } : {}),
+                ...(args[13] !== undefined ? { importMidiTimeSignature: args[13] } : {}),
+                ...(args[14] !== undefined ? { importMidiKeySignature: args[14] } : {}),
             };
 
         case "read_midi_file_notes":

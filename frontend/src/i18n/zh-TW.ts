@@ -2372,6 +2372,7 @@ export const zhTW = {
     plugin_render_background_hint: "後台正在產生新版本；目前聽到的仍是上一版。",
     plugin_daw_controlled_reason: "由宿主控制；請在宿主中操作檔案、片段幾何、速度、拍號與播放",
     cap_reason_host_owns: "這一步由宿主完成，外掛不接管",
+    cap_reason_host_tempo_map: "由宿主工程的速度映射決定，請在宿主中修改",
     cap_reason_unsupported_by_host: "目前宿主沒有提供這個介面",
     cap_reason_app_only: "僅在獨立 App 中可用",
     cap_reason_plugin_only: "僅在外掛中可用",

@@ -1278,7 +1278,7 @@ fn cold_restores_are_merged_document_wide_before_background_jobs_start() {
             .recv_timeout(std::time::Duration::from_secs(3))
             .unwrap();
         gates.push(release);
-        let host = owner.assigned_timeline(&document).unwrap();
+        let host = owner.assigned_timeline(&document, None).unwrap();
         let mut client = host.clone();
         client.tracks[0].volume = if index == 0 { 0.5 } else { 0.25 };
         let mut saved = crate::state_channel::EditState::default()

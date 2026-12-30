@@ -4,6 +4,8 @@ import {
     canImportHostAudio,
     canCreateHostTracks,
     canImportAsTakes,
+    capability,
+    capabilityReasonText,
     vsClipboardScope,
 } from "../../services/hostCapabilities";
 import { Flex } from "@radix-ui/themes";
@@ -666,6 +668,9 @@ export const MenuBar: React.FC<MenuBarProps> = ({
      */
 
     /* ── 文件 ── */
+    // 「从 MIDI 导入速度映射」按落点分档：独立 App / 插件自管恒可；宿主有 tempo map
+    // 时只有宿主给了写口（REAPER）才可，ARA-only 只读 → 禁用并说明理由（不静默失败）。
+    const tempoMapImport = capability("tempo.importMap");
     const fileMenuItems: AppMenuItemSpec[] = isPluginMode()
         ? [
               /*
@@ -707,6 +712,10 @@ export const MenuBar: React.FC<MenuBarProps> = ({
               {
                   key: "import-midi-tempo-map",
                   label: t("menu_import_midi_tempo_map"),
+                  disabled: !tempoMapImport.allowed,
+                  description: tempoMapImport.allowed
+                      ? undefined
+                      : capabilityReasonText("tempo.importMap"),
                   onSelect: () => handleImportMidiTempoMap(),
               },
               {
@@ -812,6 +821,10 @@ export const MenuBar: React.FC<MenuBarProps> = ({
               {
                   key: "import-midi-tempo-map",
                   label: t("menu_import_midi_tempo_map"),
+                  disabled: !tempoMapImport.allowed,
+                  description: tempoMapImport.allowed
+                      ? undefined
+                      : capabilityReasonText("tempo.importMap"),
                   onSelect: () => handleImportMidiTempoMap(),
               },
               // 导入外部工程（HiFiShifter / Reaper / VocalShifter）

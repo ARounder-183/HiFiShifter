@@ -717,6 +717,16 @@ impl HostTrackTarget {
         // 最后的 `UpdateArrange` 同步触发 ARA `endEditing`，而那次回调去等了 2 s 的
         // 准备 worker。守卫的覆盖范围必须包含**整笔**，否则前面几步触发的回调照样会等。
         let _call = crate::host::HostCallGuard::enter("import_audio");
+        // 【音频入口绝不接 MIDI】在 `PCM_Source_CreateFromFileEx` 之前按扩展名拒绝：
+        // MIDI 源会返回 `quarter_notes=true`，落到下面只会得到一句含糊的
+        // `source must be nonempty time-based audio, not MIDI`（用户报的正是它）。
+        if std::path::Path::new(path)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "mid" | "midi" | "smf"))
+        {
+            return Err("midi_file_not_audio".into());
+        }
         if !std::path::Path::new(path).is_absolute()
             || path.len() > 32767
             || !start_sec.is_finite()

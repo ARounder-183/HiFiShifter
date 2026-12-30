@@ -5,6 +5,7 @@ import { isTauriRuntime } from "../../../../services/hostDetect";
 import {
     importAudioAtPosition,
     importAudioFileAtPosition,
+    importMidiFileObject,
     importMultipleAudioFilesAtPosition,
 } from "../../../../features/session/sessionSlice";
 import { emitExternalFileAction } from "../../../../features/session/projectOpenEvents";
@@ -157,7 +158,8 @@ export function useTimelineFileDrop({
                 : hasDomFile
                   ? String(dt?.files?.[0]?.name ?? "Audio")
                   : "Audio");
-        const dragAction = detectExternalPathAction(path);
+        // DOM File 兜底（WebView2 的 File 没有磁盘 path）只能按文件名判类型。
+        const dragAction = detectExternalPathAction(path || (hasDomFile ? fileName : ""));
         // 准入判据：未知扩展名**不再**显示落点预览。此前这里只挡"已知的非音频种类"，
         // 未知类型（`dragAction === null`）会一路穿透到音频导入分支并建出 Clip。
         if (path && !isAcceptedDropPath(path)) {
@@ -166,6 +168,12 @@ export function useTimelineFileDrop({
             return;
         }
         if (path && dragAction !== "importAudio" && dragAction !== "importMidi") {
+            if (dropPreview !== null) setDropPreview(null);
+            clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
+            return;
+        }
+        // 只有 File、没有路径：未知类型同样拒绝（否则会穿透到音频分支）。
+        if (!path && hasDomFile && dragAction === null) {
             if (dropPreview !== null) setDropPreview(null);
             clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
             return;
@@ -315,7 +323,11 @@ export function useTimelineFileDrop({
         const fallbackFile = dt.files?.[0] ?? null;
         if (isPluginMode() && dt.files?.length > 1) {
             if (audioImportBlocked) return;
-            const files = Array.from(dt.files).filter(isAcceptedDropFile);
+            const files = Array.from(dt.files).filter(
+                (file) =>
+                    isAcceptedDropFile(file) &&
+                    detectExternalPathAction(file.name) !== "importMidi",
+            );
             if (files.length)
                 void dispatch(
                     importMultipleAudioFilesAtPosition({
@@ -329,6 +341,12 @@ export function useTimelineFileDrop({
         }
         // 无本地路径的兜底分支同样必须过准入判据：此前它**完全不做校验**就把任何
         // `File` 按音频导入（后端内容嗅探会放行，于是无关文件也变成 Clip）。
+        if (fallbackFile && detectExternalPathAction(fallbackFile.name) === "importMidi") {
+            // MIDI 不落音频分支：走平台桥的 `import_native_midi_file`（Windows 会把
+            // File 换成磁盘路径；其它平台没有这条桥，会明确失败而不是当音频）。
+            void dispatch(importMidiFileObject({ file: fallbackFile, trackId, startSec: beat }));
+            return;
+        }
         if (audioImportBlocked) return;
         if (fallbackFile && isAcceptedDropFile(fallbackFile)) {
             void dispatch(

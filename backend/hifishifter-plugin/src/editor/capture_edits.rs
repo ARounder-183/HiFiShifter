@@ -88,7 +88,32 @@ pub(crate) struct CaptureEdits {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_block_baselines:
         BTreeMap<CaptureTakeKey, hifishifter_kernel::param_blocks::GameBlockBaseline>,
+    /// 插件**自有**的本地 MIDI 片段。
+    ///
+    /// 【为什么可以放进 CaptureEdits】它的原则是"不存几何，因为几何由捕获存储重投影"。
+    /// MIDI 片段不是捕获产物，没有别的几何来源 —— 它本来就必须由这份载荷保存。
+    /// 这是该原则的**唯一例外**。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub midi_clips: Vec<CaptureMidiClip>,
 }
+
+/// 插件自有的本地 MIDI 片段（Capture 没有宿主 MIDI item 概念）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct CaptureMidiClip {
+    /// 稳定 id（不含会话命名空间）：`capture-midi-<uuid>`。
+    pub id: String,
+    /// 稳定轨道 id（`capture-midi-track-<uuid>` 或现有 capture 轨）。
+    pub track_id: String,
+    pub name: String,
+    pub start_sec: f64,
+    pub length_sec: f64,
+    pub take: hifishifter_kernel::midi_take::MidiTakeData,
+}
+
+/// 本地 MIDI 片段 id 前缀（`capture()` 只收这一族）。
+pub(crate) const CAPTURE_MIDI_CLIP_PREFIX: &str = "capture-midi-";
+/// 本地 MIDI 轨 id 前缀。
+pub(crate) const CAPTURE_MIDI_TRACK_PREFIX: &str = "capture-midi-track-";
 
 pub(crate) type CaptureTakeKey = crate::state_channel::TakeSyllableKey;
 
@@ -167,6 +192,10 @@ impl CaptureEdits {
                 baseline,
             );
         }
+        for clip in &mut self.midi_clips {
+            clip.id = strip_session_namespace(&clip.id).to_owned();
+            clip.track_id = strip_session_namespace(&clip.track_id).to_owned();
+        }
     }
 
     /// 把稳定键绑定到**当前会话**的命名空间。
@@ -198,6 +227,10 @@ impl CaptureEdits {
                 },
                 baseline,
             );
+        }
+        for clip in &mut self.midi_clips {
+            clip.id = bind_key(&clip.id, namespace);
+            clip.track_id = bind_key(&clip.track_id, namespace);
         }
         // `disabled_group_ids` 不是轨道 id，`rewrite_ids` 从不改写它们 —— 保持原样。
     }
@@ -277,6 +310,27 @@ pub(crate) fn capture(
                 })
             })
             .collect(),
+        midi_clips: timeline
+            .clips
+            .iter()
+            // 【必须按剥掉命名空间后的 id 判】编辑器时间线里的 id 带 `hfs-ui-…-`
+            // 前缀（`rewrite_ids`）；直接 starts_with 会让本地 MIDI 片段永远收不进来，
+            // 重开工程就丢。
+            .filter(|clip| {
+                strip_exact_namespace(&clip.id, namespace).starts_with(CAPTURE_MIDI_CLIP_PREFIX)
+            })
+            .filter_map(|clip| {
+                let take = clip.midi_take.clone()?;
+                Some(CaptureMidiClip {
+                    id: clip.id.clone(),
+                    track_id: clip.track_id.clone(),
+                    name: clip.name.clone(),
+                    start_sec: clip.start_sec,
+                    length_sec: clip.length_sec,
+                    take,
+                })
+            })
+            .collect(),
     };
     // 先按当前命名空间精确剥离，再用通用模式兜住历史载荷。
     strip_namespace_map(&mut edits.params_by_root_track, namespace);
@@ -291,6 +345,10 @@ pub(crate) fn capture(
             },
             analysis,
         );
+    }
+    for clip in &mut edits.midi_clips {
+        clip.id = strip_exact_namespace(&clip.id, namespace);
+        clip.track_id = strip_exact_namespace(&clip.track_id, namespace);
     }
     edits.stabilize();
     edits
@@ -576,6 +634,56 @@ pub(crate) fn apply_project_state(
         if !settings.color.is_empty() {
             track.color = settings.color.clone();
         }
+    }
+}
+
+/// 把 CaptureEdits 里的本地 MIDI 片段叠回时间线（缺轨就建）。
+///
+/// 【为什么在 `load_capture_timeline` 里每次重建都要调】Capture 的时间线每次从捕获
+/// 存储整份重建；本地 MIDI 片段不在捕获存储里，不叠就消失。
+pub(crate) fn apply_capture_midi_clips(
+    timeline: &mut hifishifter_kernel::state::TimelineState,
+    edits: &CaptureEdits,
+) {
+    for clip in &edits.midi_clips {
+        if !timeline
+            .tracks
+            .iter()
+            .any(|track| track.id == clip.track_id)
+        {
+            let track: Option<hifishifter_kernel::state::Track> =
+                serde_json::from_value(serde_json::json!({
+                    "id": clip.track_id,
+                    "name": clip.track_id,
+                    "order": timeline.tracks.len() as i32,
+                    "compose_enabled": true,
+                }))
+                .ok();
+            if let Some(track) = track {
+                timeline.tracks.push(track);
+            }
+        }
+        if timeline.clips.iter().any(|existing| existing.id == clip.id) {
+            continue;
+        }
+        let new_id = timeline.add_clip(
+            Some(clip.track_id.clone()),
+            Some(clip.name.clone()),
+            Some(clip.start_sec),
+            Some(clip.length_sec.max(0.01)),
+            None,
+        );
+        if let Some(created) = timeline.clips.iter_mut().find(|c| c.id == new_id) {
+            created.id = clip.id.clone();
+            created.set_midi_take(clip.take.clone());
+            created.source_path = None;
+            created.source_path_relative = None;
+            created.color = "blue".to_string();
+        }
+        if timeline.selected_clip_id.as_deref() == Some(new_id.as_str()) {
+            timeline.selected_clip_id = Some(clip.id.clone());
+        }
+        timeline.project_sec = timeline.project_sec.max(clip.start_sec + clip.length_sec);
     }
 }
 
@@ -941,5 +1049,91 @@ mod tests {
         let key = payload.take_syllables.keys().next().unwrap();
         assert_eq!(key.clip_id, "hfs-ui-1234-2-capture-clip-1-0");
         assert_eq!(key.take_id, "capture-clip-1-0_take_1");
+    }
+
+    fn midi_take() -> hifishifter_kernel::midi_take::MidiTakeData {
+        let mut data = hifishifter_kernel::midi_take::MidiTakeData::default();
+        data.notes
+            .push(hifishifter_kernel::midi_import::MidiNoteEvent {
+                start_sec: 0.0,
+                end_sec: 0.5,
+                note: 60.0,
+                velocity: 100,
+                channel: 0,
+                muted: false,
+                release_velocity: 0,
+            });
+        data.length_sec = 1.0;
+        data
+    }
+
+    fn timeline_with_local_midi_clip(namespace: &str) -> TimelineState {
+        let mut timeline = TimelineState::default();
+        let track = timeline.add_track(Some("MIDI".into()), None, None);
+        let clip_id =
+            timeline.add_clip(Some(track), Some("MIDI".into()), Some(0.0), Some(1.0), None);
+        let stable_clip = format!("{namespace}{CAPTURE_MIDI_CLIP_PREFIX}abc");
+        if let Some(clip) = timeline.clips.iter_mut().find(|clip| clip.id == clip_id) {
+            clip.id = stable_clip;
+            clip.set_midi_take(midi_take());
+        }
+        if timeline.selected_clip_id.as_deref() == Some(clip_id.as_str()) {
+            timeline.selected_clip_id = Some(format!("{namespace}{CAPTURE_MIDI_CLIP_PREFIX}abc"));
+        }
+        timeline
+    }
+
+    /// **本地 MIDI 片段必须随 CaptureEdits 往返。**
+    ///
+    /// 【为什么是回归】`capture()` 只收 `capture-midi-*` 一族（编辑器时间线里的 id
+    /// 带 `hfs-ui-…-` 前缀，必须先剥）；漏掉任何一步，重开工程后片段就消失。
+    #[test]
+    fn local_midi_clips_round_trip_through_capture_edits() {
+        let namespace = "hfs-ui-1234-1-";
+        let timeline = timeline_with_local_midi_clip(namespace);
+        let edits = capture(&timeline, namespace);
+        assert_eq!(edits.midi_clips.len(), 1, "带命名空间的 id 也必须被收进来");
+        assert_eq!(edits.midi_clips[0].id, "capture-midi-abc");
+        assert!(!edits.midi_clips[0].track_id.starts_with("hfs-ui-"));
+        assert_eq!(edits.midi_clips[0].take.notes.len(), 1);
+
+        // 编码 → 解码：稳定 id（无命名空间）保真。
+        let decoded = CaptureEdits::decode(&edits.encode().unwrap()).unwrap();
+        assert_eq!(decoded.midi_clips.len(), 1);
+        assert_eq!(decoded.midi_clips[0].id, "capture-midi-abc");
+
+        // 绑定到新会话命名空间：clip / 轨道 id 都补前缀。
+        let mut bound = decoded.clone();
+        bound.bind_to_namespace("hfs-ui-9999-2-");
+        assert_eq!(bound.midi_clips[0].id, "hfs-ui-9999-2-capture-midi-abc");
+        assert!(bound.midi_clips[0].track_id.starts_with("hfs-ui-9999-2-"));
+
+        // 叠回重建的时间线：片段带 midi_take 出现，重复叠加不产生第二条。
+        let mut rebuilt = TimelineState::default();
+        apply_capture_midi_clips(&mut rebuilt, &bound);
+        assert_eq!(rebuilt.clips.len(), 1);
+        assert_eq!(rebuilt.clips[0].id, "hfs-ui-9999-2-capture-midi-abc");
+        assert!(rebuilt.clips[0].is_midi_take());
+        assert_eq!(rebuilt.clips[0].midi_take.as_ref().unwrap().notes.len(), 1);
+        assert!(rebuilt
+            .tracks
+            .iter()
+            .any(|track| track.id == bound.midi_clips[0].track_id));
+        apply_capture_midi_clips(&mut rebuilt, &bound);
+        assert_eq!(rebuilt.clips.len(), 1, "重复叠加必须是幂等的");
+    }
+
+    /// 非 `capture-midi-*` 的 MIDI 片段（例如宿主 MIDI item 的投影）不进这份载荷。
+    #[test]
+    fn only_capture_owned_midi_clips_are_persisted() {
+        let mut timeline = TimelineState::default();
+        let track = timeline.add_track(Some("Host".into()), None, None);
+        let clip_id =
+            timeline.add_clip(Some(track), Some("host".into()), Some(0.0), Some(1.0), None);
+        if let Some(clip) = timeline.clips.iter_mut().find(|clip| clip.id == clip_id) {
+            clip.set_midi_take(midi_take());
+        }
+        let edits = capture(&timeline, "hfs-ui-1234-1-");
+        assert!(edits.midi_clips.is_empty());
     }
 }

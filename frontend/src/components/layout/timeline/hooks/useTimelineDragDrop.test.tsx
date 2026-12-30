@@ -64,6 +64,7 @@ vi.mock("../../../../features/session/sessionSlice", () => ({
     importMultipleAudioAtPosition: (payload: unknown) => ({ type: "importMultipleAudio", payload }),
     importAudioFileAtPosition: (payload: unknown) => ({ type: "importFile", payload }),
     importMultipleAudioFilesAtPosition: (payload: unknown) => ({ type: "importFiles", payload }),
+    importMidiFileObject: (payload: unknown) => ({ type: "importMidiFile", payload }),
 }));
 
 type Preview = {
@@ -436,6 +437,30 @@ describe("repeated drag of the same media file", () => {
         expect(preview?.durationSec).toBe(12.5);
         expect(args.dropPreviewRef.current?.style.width).toBe("1250px");
         expect(native.getAudioFileInfo).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe("DOM File MIDI drops route to the native MIDI bridge", () => {
+    it("a .mid File without a disk path dispatches importMidiFileObject, never the audio import", async () => {
+        const file = new File([new Uint8Array(4)], "melody.mid", { type: "" });
+        vi.mocked(args.dispatch).mockClear();
+        await act(async () => {
+            domHandlers.handleTimelineDrop({
+                preventDefault: vi.fn(),
+                clientX: 400,
+                clientY: 120,
+                currentTarget: container,
+                dataTransfer: { files: [file], types: ["Files"], getData: () => "" },
+            } as unknown as React.DragEvent<HTMLDivElement>);
+        });
+        const actions = vi.mocked(args.dispatch).mock.calls.map((call) => call[0] as any);
+        expect(actions).toEqual([
+            {
+                type: "importMidiFile",
+                payload: { file, trackId: "track-1", startSec: 3 },
+            },
+        ]);
+        expect(actions.some((action) => action.type === "importFile")).toBe(false);
     });
 });
 

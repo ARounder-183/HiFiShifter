@@ -20,6 +20,8 @@ import {
     canEditFadeS,
     canSelectHostFadeShape,
     canEditTempoMapTempo,
+    canImportMidiTempoMap,
+    capability,
     canRewriteParamLinesLocally,
     canExportAudio,
     canExportDataFiles,
@@ -291,28 +293,70 @@ test("fade capabilities split by axis: length always writable, S only on 7.81+",
 });
 
 /**
- * 速度映射**按轴**切分，不按功能整组切。
+ * 速度权威是**运行时读数**：只有完整的宿主 tempo map 才让 BPM / 拍号只读。
  *
- * 【为什么音阶轴在插件里必须可用】Tempo Map 是"随时间变化的音阶"的存储
- * （`TempoPointData.scale`），音阶又是 HiFiShifter 自有的（REAPER 没有工程调号概念）。
- * 整组按模式隐藏 = 砍掉音阶功能的一半。
- *
- * 【为什么 BPM/拍号轴仍不可编辑】两者是宿主权威（VST3 进程上下文只读）。
+ * 【为什么】单点 BPM 标量只是种子 —— 宿主没有 tempo map（Capture / 无 musical
+ * context 的 ARA）时 BPM / 拍号归插件自管，必须可编辑。
  */
-test("tempo map splits by axis: BPM/time signature stay host-owned in the plugin", () => {
+test("tempo authority decides BPM editing: host map read-only, plugin-owned editable", () => {
     window.__HFS_PLUGIN_BOOTSTRAP__ = {
         version: 1,
         viewId: "tempo",
         hostCapabilities: writableHostCaps(),
+        tempoAuthority: "host_map",
     };
     expect(canEditTempoMapTempo()).toBe(false);
     // 与淡化轴能力正交：宿主轴再清楚也不放行 BPM/拍号。
     window.__HFS_PLUGIN_BOOTSTRAP__.fadeAxes = "legacy";
     expect(canEditHostFadeAxes()).toBe(true);
     expect(canEditTempoMapTempo()).toBe(false);
+    expect(capability("tempo.bpm")).toEqual({
+        allowed: false,
+        reason: "cap_reason_host_tempo_map",
+    });
+
+    // 宿主没有完整 tempo map ⇒ 插件自管，可编辑。
+    window.__HFS_PLUGIN_BOOTSTRAP__.tempoAuthority = "plugin";
+    expect(canEditTempoMapTempo()).toBe(true);
+    expect(capability("tempo.bpm")).toEqual({ allowed: true, reason: null });
+
+    // 缺省（旧后端没有该字段）按 plugin 处理 —— 不能因为读不到就锁死用户。
+    delete window.__HFS_PLUGIN_BOOTSTRAP__.tempoAuthority;
+    expect(canEditTempoMapTempo()).toBe(true);
 
     delete window.__HFS_PLUGIN_BOOTSTRAP__;
     expect(canEditTempoMapTempo()).toBe(true);
+});
+
+/**
+ * 「从 MIDI 导入速度映射」的落点按权威分档：
+ * - 独立 App / 插件自管：可（写 EditState / CaptureEdits）；
+ * - 宿主有 map 且无写口（ARA-only）：禁用并给 `cap_reason_host_tempo_map`；
+ * - 宿主有 map 且有写口（REAPER 的 SetTempoTimeSigMarker）：可。
+ */
+test("MIDI tempo map import follows tempo authority and the host write capability", () => {
+    expect(canImportMidiTempoMap()).toBe(true);
+    expect(capability("tempo.importMap")).toEqual({ allowed: true, reason: null });
+
+    window.__HFS_PLUGIN_BOOTSTRAP__ = {
+        version: 1,
+        viewId: "tempo-import",
+        hostCapabilities: writableHostCaps(),
+    };
+    // 插件自管（没有 host map）。
+    expect(canImportMidiTempoMap()).toBe(true);
+
+    window.__HFS_PLUGIN_BOOTSTRAP__.tempoAuthority = "host_map";
+    window.__HFS_PLUGIN_BOOTSTRAP__.hostCapabilities!.tempoMapWrite = false;
+    expect(canImportMidiTempoMap()).toBe(false);
+    expect(capability("tempo.importMap")).toEqual({
+        allowed: false,
+        reason: "cap_reason_host_tempo_map",
+    });
+
+    window.__HFS_PLUGIN_BOOTSTRAP__.hostCapabilities!.tempoMapWrite = true;
+    expect(canImportMidiTempoMap()).toBe(true);
+    expect(capability("tempo.importMap")).toEqual({ allowed: true, reason: null });
 });
 
 test("dawControlledReason follows the current locale instead of freezing at module load", () => {

@@ -17,6 +17,7 @@
 use super::port::{EditorPort, NativeWindow};
 use super::protocol;
 use crate::editor::host_key_relay;
+use crate::sync::MutexExt;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -1750,6 +1751,12 @@ struct BootstrapFlags {
     /// 【为什么前端需要它】非 REAPER 宿主上片段几何**只读**（ARA 2.0 不允许插件改
     /// region 几何）。前端据此显示只读横幅，而不是让用户点了写操作再撞一个错误。
     host_kind: &'static str,
+    /// 速度权威（运行时读数）：`"host_map"` = 宿主有完整 tempo map（BPM/拍号只读），
+    /// `"plugin"` = 宿主没有 tempo map（插件自管、可编辑）。
+    ///
+    /// 【为什么不放进 hostCapabilities】它是每个文档的**运行时读数**（宿主改 map 会
+    /// 翻转），而能力位是静态快照；两者混用会让"只读/可编辑"停在上一轮。
+    tempo_authority: &'static str,
     /// **生效的**能力位快照：写片段 / 分割 / 剪贴板 / 导入 / 建轨 / 撤销栈的唯一来源。
     host_capabilities: hifishifter_kernel::editor::host::HostCapabilities,
     /// Capture 通路的观察位；非 Capture 后端时为 `None`。
@@ -1787,6 +1794,8 @@ impl BootstrapFlags {
             // 【这是写能力的唯一来源】clipWrite / split / itemClipboard / mediaImport /
             // trackCreate / undoStack 都从这里读，不再有并存的顶层布尔。
             "hostKind": self.host_kind,
+            // 速度权威：前端据此决定 BPM / 拍号是否可编辑（host_map = 只读）。
+            "tempoAuthority": self.tempo_authority,
             "hostCapabilities": self.host_capabilities,
             // Capture 的观察位（非 Capture 后端为 null）：前端据此选择引导语。
             "captureCaps": self.capture_caps,
@@ -1817,6 +1826,11 @@ pub fn bootstrap_capabilities(
     }
 
     let mut payload = BootstrapFlags {
+        tempo_authority: owner
+            .as_ref()
+            .and_then(|owner| owner.editor_document().ok())
+            .map(|document| document.tempo_authority().as_str())
+            .unwrap_or("plugin"),
         transport_control: owner
             .as_ref()
             .is_some_and(|owner| owner.host_playback().is_some()),
@@ -2095,9 +2109,98 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
         request["command"] = serde_json::json!("set_clip_state");
         request["args"] = patch;
     }
+    // 【平台桥的 MIDI 路径分流】windows.rs 从 WebView2 AdditionalObjects 取到真实路径后
+    // 把命令改写成 import_midi_file（平台层看不到 HostCapabilities）。这里按能力选落点：
+    // 宿主 MIDI item（REAPER 原生）或 Capture 的本地 MIDI 片段。
+    if request["command"] == "import_midi_file" {
+        let link = state.borrow().link.clone();
+        let caps = link
+            .owner()
+            .ok()
+            .map(|owner| owner.effective_host_capabilities());
+        match caps {
+            Some(caps) if caps.midi_create => {
+                request["command"] = serde_json::json!("import_midi_as_host_take");
+            }
+            Some(caps) if caps.midi_create_local => {
+                request["command"] = serde_json::json!("import_midi_as_take");
+            }
+            _ => {
+                state.borrow_mut().post(serde_json::json!({
+                    "version": 1, "viewId": view_id, "id": id, "ok": false,
+                    "errorKind": "transient", "error": "midi_import_unavailable"
+                }));
+                return;
+            }
+        }
+    }
     // 拖入的真实磁盘文件由**平台**在进入本函数之前解析成路径（见 `gui/windows.rs`）：
     // WebKit 的 `File` 没有磁盘路径（沙箱），macOS/Linux 走原生拖放事件 + `import_audio_item`。
     // 普通命令只排队；UI回调不得分析、推理、读文件或等待worker。
+    //
+    // 【本地 MIDI 片段的编辑走 actor】Capture 自有的 MIDI 片段（`capture-midi-*`）没有
+    // 宿主 take，不能走下面的宿主读写与 undo 块。判据是片段来源（id 前缀），不是
+    // hostKind；actor 侧的 `edit_midi_take` / `set_midi_pitch_source` 用与独立 App
+    // 同一份内核实现改时间线。
+    if matches!(
+        request["command"].as_str(),
+        Some("edit_midi_take") | Some("set_midi_pitch_source")
+    ) {
+        let clip_id = request["args"]["clipId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let link = state.borrow().link.clone();
+        let local = link
+            .owner()
+            .ok()
+            .and_then(|owner| owner.existing_editor_session())
+            .is_some_and(|editor| {
+                let bare = clip_id.strip_prefix(&editor.namespace).unwrap_or(&clip_id);
+                bare.starts_with(crate::editor::capture_edits::CAPTURE_MIDI_CLIP_PREFIX)
+            });
+        if local {
+            let (sink, full) = {
+                let mut state = state.borrow_mut();
+                (state.sink.clone(), state.pending_full(id, false))
+            };
+            let outcome = if full {
+                Err("native pending request budget exceeded".into())
+            } else {
+                link.owner().and_then(|owner| {
+                    owner
+                        .editor_session()?
+                        .enqueue(crate::editor::session::UiRequest {
+                            id,
+                            command: request["command"].as_str().unwrap_or_default().to_owned(),
+                            args: request
+                                .get("args")
+                                .cloned()
+                                .unwrap_or_else(|| serde_json::json!({})),
+                            sink,
+                            link: Some(link.clone()),
+                        })
+                })
+            };
+            match outcome {
+                Ok(()) => {
+                    state.borrow_mut().mark_pending(id, false);
+                    return;
+                }
+                Err(error) => {
+                    state.borrow_mut().post(serde_json::json!({
+                        "version": 1,
+                        "viewId": view_id,
+                        "id": id,
+                        "ok": false,
+                        "errorKind": crate::editor::classify_error(&error),
+                        "error": error,
+                    }));
+                    return;
+                }
+            }
+        }
+    }
     let result = match request["command"].as_str() {
         // main.tsx awaits preferences before importing/mounting React. Do not put
         // that read behind session creation, PCM materialization, or inference.
@@ -2223,6 +2326,13 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 if full {return Err("native import request budget exceeded".into());}
                 let owner=link.owner()?;let document=owner.editor_document()?;let lease=link.authorize(&document)?;let editor=owner.editor_session()?;
                 let input=&request["args"];let path=input["audioPath"].as_str().ok_or("audio path missing")?;
+                // 【音频入口绝不接 MIDI】MIDI 扩展在这里被结构化拒绝 —— 不再落到
+                // 宿主的 `source must be nonempty time-based audio, not MIDI`。
+                if std::path::Path::new(path).extension().and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "mid" | "midi" | "smf"))
+                {
+                    return Err("midi_file_not_audio".into());
+                }
                 if input["mediaAudioStreamIndex"].as_u64().is_some_and(|index|index!=0) {return Err("specific container audio stream import is not supported yet".into());}
                 let track=input["trackId"].as_str().map(|id|editor.host_track_id(id)).transpose()?;
                 let allowed=||link.authorize(&document).is_ok_and(|current|current==lease);
@@ -2961,22 +3071,94 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 }
                 let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None,false)?)}else{None};
                 let result=(||->Result<Vec<String>,String>{
-                    let mut created=Vec::new();
-                    if multi {
-                        let mut merged=hifishifter_kernel::midi_take::MidiTakeData::default();
-                        for data in &track_data { if !data.notes.is_empty(){merged.merge_from(data,0.0);} }
-                        if merged.notes.is_empty(){return Err("no_notes_in_track".into());}
-                        let length=merged.effective_length_sec().max(0.1);
-                        created.push(target.create_midi_item(start_sec,length,&merged,"HiFiShifter MIDI",&allowed)?);
-                    } else {
-                        let mut offset=0.0;
-                        for data in &track_data {
-                            if data.notes.is_empty(){continue;}
-                            let length=data.effective_length_sec().max(0.1);
-                            created.push(target.create_midi_item(start_sec+offset,length,data,"HiFiShifter MIDI",&allowed)?);
-                            offset+=length;
+                    // 【速度映射先写、失败可回滚】tempo map 是宿主工程结构的一部分：写在建
+                    // MIDI item 之前，写失败时还没有创建任何宿主对象；写成功之后建 item 失败
+                    // 则用快照把旧 tempo map 写回去（见下面的 restore）。
+                    let tempo_snapshot = if request["args"]["importMidiAsTempoMap"].as_bool().unwrap_or(false) {
+                        let (beats_per_bar, denominator) = {
+                            let project = editor.project.lock_or_recover();
+                            (project.beats_per_bar, project.time_signature_denominator)
+                        };
+                        let points = hifishifter_kernel::midi_import::build_tempo_map_points_from_midi(
+                            &parsed,
+                            request["args"]["importMidiTempo"].as_bool().unwrap_or(true),
+                            request["args"]["importMidiTimeSignature"].as_bool().unwrap_or(true),
+                            request["args"]["importMidiKeySignature"].as_bool().unwrap_or(false),
+                            fallback_bpm,
+                            beats_per_bar,
+                            denominator,
+                        );
+                        if host.can_write_tempo_map() {
+                            // REAPER 原生写口（ARA 与普通插入都算）：工程 tempo map 归宿主，
+                            // 直接重建宿主 marker；随后重读成 HostTempoMap（有文档时）。
+                            let snapshot = host.write_reaper_tempo_map(
+                                points.as_deref().unwrap_or(&[]),
+                                &allowed,
+                            )?;
+                            if let Some(document) = &document {
+                                document.set_host_tempo_map(host.read_reaper_tempo_map(&allowed));
+                            }
+                            Some(snapshot)
+                        } else if document.as_ref().is_some_and(|document| {
+                            document.tempo_authority() == hifishifter_kernel::state::TempoAuthority::HostMap
+                        }) {
+                            // ARA-only 宿主有完整 tempo map 但只读：不静默失败，给出结构化理由。
+                            return Err("host_owns_tempo_map".into());
+                        } else if let Some(document) = &document {
+                            // 插件自管（宿主没有 tempo map）：写文档级 EditState.tempo_map，
+                            // 随 ARA 存档 / 组件 state 走，与 `set_timeline_tempo_map` 同一落点。
+                            let mut edits = document
+                                .edits
+                                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
+                            edits.tempo_map = points;
+                            edits.revision = edits.revision.saturating_add(1);
+                            drop(edits);
+                            document.render_epoch.fetch_add(1, Ordering::AcqRel);
+                            document.note_presentation_changed();
+                            None
+                        } else {
+                            // 没有文档、也没有宿主写口：没有可落的速度映射存储。
+                            return Err("host_owns_tempo_map".into());
                         }
-                    }
+                    } else {
+                        None
+                    };
+                    let items=(||->Result<Vec<String>,String>{
+                        let mut created=Vec::new();
+                        if multi {
+                            let mut merged=hifishifter_kernel::midi_take::MidiTakeData::default();
+                            for data in &track_data { if !data.notes.is_empty(){merged.merge_from(data,0.0);} }
+                            if merged.notes.is_empty(){return Err("no_notes_in_track".into());}
+                            let length=merged.effective_length_sec().max(0.1);
+                            created.push(target.create_midi_item(start_sec,length,&merged,"HiFiShifter MIDI",&allowed)?);
+                        } else {
+                            let mut offset=0.0;
+                            for data in &track_data {
+                                if data.notes.is_empty(){continue;}
+                                let length=data.effective_length_sec().max(0.1);
+                                created.push(target.create_midi_item(start_sec+offset,length,data,"HiFiShifter MIDI",&allowed)?);
+                                offset+=length;
+                            }
+                        }
+                        if created.is_empty(){return Err("no_notes_in_track".into());}
+                        Ok(created)
+                    })();
+                    let created=match items {
+                        Ok(created)=>created,
+                        Err(error)=>{
+                            // 建 item 失败：把刚才写入的宿主 tempo map 恢复成快照，
+                            // 不让一次失败的导入留下半改的工程结构。
+                            if let Some(snapshot)=tempo_snapshot {
+                                if let Err(restore)=host.restore_reaper_tempo_map(&snapshot,&allowed) {
+                                    log::warn!("[tempo] REAPER tempo map rollback failed after import error: {restore}");
+                                }
+                                if let Some(document)=&document {
+                                    document.set_host_tempo_map(host.read_reaper_tempo_map(&allowed));
+                                }
+                            }
+                            return Err(error);
+                        }
+                    };
                     Ok(created)
                 })();
                 if let Some(document)=&document {document.host_undo.finish_request(&view_id,id);}
@@ -3475,6 +3657,8 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
         // 落到这里说明页面走了 WebView2 那条 API，如实说清楚该怎么导入。
         Some("import_native_audio_file")=>Err(
             "this window cannot read the disk path of a dropped file; drop it on the window itself or use the File menu".into()),
+        Some("import_native_midi_file")=>Err(
+            "this window cannot read the disk path of a dropped file; drop it on the window itself or use the File menu".into()),
         Some(command)=>{
             // 【为什么 Capture 命令在视图层拦下】它的全部状态都在
             // `ExtensionOwner` 上（捕获存储、take、观察位），而会话分发只拿得到
@@ -3725,6 +3909,7 @@ mod bootstrap_tests {
         for media_import in [true, false] {
             let flags = BootstrapFlags {
                 capture_caps: None,
+                tempo_authority: "plugin",
                 transport_control: false,
                 fade_axes: None,
                 history_backend: "local",
@@ -3747,6 +3932,7 @@ mod bootstrap_tests {
     fn host_capabilities_pass_through_unchanged() {
         let flags = BootstrapFlags {
             capture_caps: None,
+            tempo_authority: "plugin",
             transport_control: true,
             fade_axes: Some("legacy"),
             history_backend: "local",
@@ -3792,6 +3978,7 @@ mod bootstrap_tests {
     fn host_write_capabilities_have_a_single_source() {
         let flags = BootstrapFlags {
             capture_caps: None,
+            tempo_authority: "plugin",
             transport_control: false,
             fade_axes: None,
             history_backend: "local",
@@ -3821,6 +4008,7 @@ mod bootstrap_tests {
     fn track_creation_is_independent_of_audio_import() {
         let flags = BootstrapFlags {
             capture_caps: None,
+            tempo_authority: "plugin",
             transport_control: false,
             fade_axes: None,
             history_backend: "local",
@@ -3847,6 +4035,7 @@ mod bootstrap_tests {
     fn an_unknown_fade_axis_set_is_reported_as_null() {
         let flags = BootstrapFlags {
             capture_caps: None,
+            tempo_authority: "plugin",
             transport_control: false,
             fade_axes: None,
             history_backend: "local",
@@ -3861,6 +4050,7 @@ mod bootstrap_tests {
     fn a_continuous_fade_axis_host_is_reported_as_such() {
         let flags = BootstrapFlags {
             capture_caps: None,
+            tempo_authority: "plugin",
             transport_control: false,
             fade_axes: Some("continuous"),
             history_backend: "local",

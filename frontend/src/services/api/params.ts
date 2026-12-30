@@ -387,6 +387,10 @@ export const paramsApi = {
         clipboardGuid?: string,
         closeLeadingGap?: boolean,
         midiPitchSource?: boolean,
+        importMidiAsTempoMap?: boolean,
+        importMidiTempo?: boolean,
+        importMidiTimeSignature?: boolean,
+        importMidiKeySignature?: boolean,
     ) =>
         invoke<TimelineResult & { ok: boolean; error?: string }>(
             "import_midi_as_take",
@@ -401,6 +405,10 @@ export const paramsApi = {
             clipboardGuid ?? null,
             closeLeadingGap,
             midiPitchSource,
+            importMidiAsTempoMap,
+            importMidiTempo,
+            importMidiTimeSignature,
+            importMidiKeySignature,
         ),
 
     importMidiAsHostTake: (
@@ -415,6 +423,10 @@ export const paramsApi = {
         clipboardGuid?: string,
         closeLeadingGap?: boolean,
         midiPitchSource?: boolean,
+        importMidiAsTempoMap?: boolean,
+        importMidiTempo?: boolean,
+        importMidiTimeSignature?: boolean,
+        importMidiKeySignature?: boolean,
     ) =>
         invoke<TimelineResult & { ok: boolean; error?: string; imported_clip_id?: string }>(
             "import_midi_as_host_take",
@@ -429,6 +441,10 @@ export const paramsApi = {
             clipboardGuid ?? null,
             closeLeadingGap,
             midiPitchSource,
+            importMidiAsTempoMap,
+            importMidiTempo,
+            importMidiTimeSignature,
+            importMidiKeySignature,
         ),
 
     replaceMidiAsHostTake: (

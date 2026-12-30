@@ -2057,11 +2057,11 @@ fn after_musical_context_write(session: &EditorSession) {
     let Some(document) = session.document() else {
         return;
     };
-    document.project_plugin_musical_context_locked(
-        &mut session
-            .timeline
-            .lock_or_recover_ranked(crate::sync::LockRank::Timeline),
-    );
+    project_plugin_musical_context(session, &document);
+    let mut timeline = session
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+    sync_tempo_map_head_to_project(session, &mut timeline);
     document.render_epoch.fetch_add(1, Ordering::AcqRel);
 }
 /// 一条源的峰值文件；`Ok(None)` = **还没轮到它**（宿主尚未授权这条刚导入的源）。
@@ -2121,7 +2121,592 @@ pub(crate) fn startup_clipboard_text(input: &Value) -> Value {
     }
 }
 
+/// 重算插件音乐投影并写回编辑器时间线。
+///
+/// 【为什么先在临时时间线上算】`project_plugin_musical_context_locked` 要锁
+/// `document.edits`，而编辑器时间线锁的持有者与 actor 的 `edits → timeline` 取锁
+/// 顺序相反 —— 持时间线锁再取 edits 会 ABBA 死锁。所以：不持锁算出投影 → 只持
+/// 时间线锁拷两个字段。
+fn project_plugin_musical_context(
+    session: &EditorSession,
+    document: &crate::render::document::DocumentSession,
+) {
+    let plugin_tempo_map = document
+        .edits
+        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+        .tempo_map
+        .clone();
+    let mut scratch = hifishifter_kernel::state::TimelineState::default();
+    document.project_plugin_musical_context_locked(&mut scratch, plugin_tempo_map.as_deref());
+    let mut timeline = session
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+    timeline.project_scale_notes = scratch.project_scale_notes;
+    timeline.tempo_map = scratch.tempo_map;
+}
+
+/// 把 Tempo Map 的 0 位置点同步回 `timeline.bpm` 与工程拍号。
+///
+/// 【为什么需要】`project_plugin_musical_context_locked` 只写 `tempo_map`，而
+/// `payload()` 的 `bpm` / `project.beatsPerBar` 读的是 `timeline.bpm` /
+/// `session.project`。不同步，用户刚改的 BPM 会被回包里的旧值抹回去（前端把回包
+/// 当权威回声应用）。
+fn sync_tempo_map_head_to_project(
+    session: &EditorSession,
+    timeline: &mut hifishifter_kernel::state::TimelineState,
+) {
+    let Some(first) = timeline.tempo_map.as_ref().and_then(|map| map.first()) else {
+        return;
+    };
+    if first.bpm.is_finite() && first.bpm > 0.0 {
+        timeline.bpm = first.bpm.clamp(10.0, 960.0);
+    }
+    let mut project = session.project.lock_or_recover();
+    if let Some(numerator) = first.numerator {
+        project.beats_per_bar = numerator.clamp(1, 32);
+    }
+    if let Some(denominator) = first.denominator {
+        project.time_signature_denominator = denominator;
+    }
+}
+
 /// 仅actor线程调用。宿主PCM不可用/未知命令/平台能力缺失均明确报错。
+/// 插件自管（TempoAuthority::PluginOwned）的完整 Tempo Map 写入。
+///
+/// 宿主没有 tempo map 时，BPM / 拍号 / 音阶变化点全部归插件：ARA 文档写
+/// `EditState.tempo_map`（文档级、随存档走），Capture 写 live 时间线（随
+/// `CaptureEdits.tempo_map` 保存）。
+fn set_plugin_owned_tempo_map(
+    session: &EditorSession,
+    points: Vec<hifishifter_kernel::models::TempoPointPayload>,
+) -> Result<Value, String> {
+    let incoming: Vec<hifishifter_kernel::state::TempoPointData> = points
+        .into_iter()
+        .map(|point| hifishifter_kernel::state::TempoPointData {
+            id: point.id,
+            position_sec: point.position_sec,
+            bpm: point.bpm,
+            numerator: point.numerator,
+            denominator: point.denominator,
+            scale: point
+                .scale
+                .map(|scale| hifishifter_kernel::state::TempoScaleData {
+                    key: scale.key,
+                    name: scale.name,
+                    notes: scale.notes,
+                }),
+        })
+        .collect();
+    let incoming = if incoming.is_empty() {
+        None
+    } else {
+        Some(incoming)
+    };
+
+    if session.is_capture() {
+        let mut timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        let mut candidate = timeline.clone();
+        candidate.tempo_map = incoming;
+        candidate.normalize_tempo_map();
+        if candidate.tempo_map == timeline.tempo_map {
+            drop(timeline);
+            return payload(session, true);
+        }
+        session.checkpoint_timeline(&timeline, HistoryOp::EditTempo);
+        timeline.tempo_map = candidate.tempo_map.clone();
+        if let Some((bpm, numerator, denominator)) = timeline
+            .tempo_map
+            .as_ref()
+            .and_then(|map| map.first())
+            .map(|first| (first.bpm, first.numerator, first.denominator))
+        {
+            timeline.bpm = bpm.clamp(10.0, 960.0);
+            let mut project = session.project.lock_or_recover();
+            project.beats_per_bar = numerator.unwrap_or(4).clamp(1, 32);
+            project.time_signature_denominator = denominator.unwrap_or(4);
+        }
+        session.mark_dirty();
+        session.publish_timeline(timeline.clone());
+        drop(timeline);
+        after_write(session, json!({"ok": true}))?;
+        return payload(session, true);
+    }
+
+    let document = session.document().ok_or("the ARA document is closed")?;
+    let mut candidate = session
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clone();
+    candidate.tempo_map = incoming;
+    candidate.normalize_tempo_map();
+    {
+        let mut edits = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
+        if edits.tempo_map == candidate.tempo_map {
+            drop(edits);
+            return payload(session, true);
+        }
+        edits.tempo_map = candidate.tempo_map.clone();
+        edits.revision = edits.revision.saturating_add(1);
+    }
+    project_plugin_musical_context(session, &document);
+    {
+        let mut timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        sync_tempo_map_head_to_project(session, &mut timeline);
+    }
+    document.render_epoch.fetch_add(1, Ordering::AcqRel);
+    session.mark_dirty();
+    after_write(session, json!({"ok": true}))?;
+    payload(session, true)
+}
+
+/// 插件自管（TempoAuthority::PluginOwned）的 BPM 写入：时间线 + 0 位置点 + 持久化。
+fn set_plugin_owned_bpm(session: &EditorSession, bpm: f64) -> Result<(), String> {
+    let clamped = bpm.clamp(10.0, 960.0);
+    if session.is_capture() {
+        let mut timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        if (timeline.bpm - clamped).abs() < 1e-9 {
+            return Ok(());
+        }
+        session.checkpoint_timeline(&timeline, HistoryOp::EditTempo);
+        timeline.bpm = clamped;
+        if let Some(first) = timeline.tempo_map.as_mut().and_then(|map| map.first_mut()) {
+            first.bpm = clamped;
+        } else {
+            let project = session.project.lock_or_recover();
+            timeline.tempo_map = Some(vec![hifishifter_kernel::state::TempoPointData {
+                id: "plugin-tempo-0".to_string(),
+                position_sec: 0.0,
+                bpm: clamped,
+                numerator: Some(project.beats_per_bar.clamp(1, 32)),
+                denominator: Some(project.time_signature_denominator),
+                scale: Some(hifishifter_kernel::state::TempoScaleData {
+                    key: hifishifter_kernel::state::key_for_scale_notes(
+                        &timeline.project_scale_notes,
+                    ),
+                    name: None,
+                    notes: Some(timeline.project_scale_notes.clone()),
+                }),
+            }]);
+        }
+        session.mark_dirty();
+        session.publish_timeline(timeline.clone());
+        drop(timeline);
+        after_write(session, json!({"ok": true}))?;
+        return Ok(());
+    }
+
+    let document = session.document().ok_or("the ARA document is closed")?;
+    {
+        let mut edits = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
+        let mut map = match edits.tempo_map.clone() {
+            Some(map) => map,
+            None => {
+                let timeline = session
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+                let project = session.project.lock_or_recover();
+                vec![hifishifter_kernel::state::TempoPointData {
+                    id: "plugin-tempo-0".to_string(),
+                    position_sec: 0.0,
+                    bpm: timeline.bpm,
+                    numerator: Some(project.beats_per_bar.clamp(1, 32)),
+                    denominator: Some(project.time_signature_denominator),
+                    scale: Some(hifishifter_kernel::state::TempoScaleData {
+                        key: hifishifter_kernel::state::key_for_scale_notes(
+                            &timeline.project_scale_notes,
+                        ),
+                        name: None,
+                        notes: Some(timeline.project_scale_notes.clone()),
+                    }),
+                }]
+            }
+        };
+        if let Some(first) = map.first_mut() {
+            first.bpm = clamped;
+        }
+        edits.tempo_map = Some(map);
+        edits.revision = edits.revision.saturating_add(1);
+    }
+    project_plugin_musical_context(session, &document);
+    {
+        let mut timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        sync_tempo_map_head_to_project(session, &mut timeline);
+    }
+    document.render_epoch.fetch_add(1, Ordering::AcqRel);
+    session.mark_dirty();
+    after_write(session, json!({"ok": true}))?;
+    Ok(())
+}
+
+/// 插件自管（TempoAuthority::PluginOwned）的拍号写入：0 位置点的 numerator / denominator。
+fn set_plugin_owned_time_signature(
+    session: &EditorSession,
+    beats: Option<u32>,
+    denominator: Option<u32>,
+) -> Result<(), String> {
+    if session.is_capture() {
+        let mut timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        let before = timeline.tempo_map.clone();
+        if timeline.tempo_map.is_none() {
+            let project = session.project.lock_or_recover();
+            timeline.tempo_map = Some(vec![hifishifter_kernel::state::TempoPointData {
+                id: "plugin-tempo-0".to_string(),
+                position_sec: 0.0,
+                bpm: timeline.bpm,
+                numerator: Some(project.beats_per_bar.clamp(1, 32)),
+                denominator: Some(project.time_signature_denominator),
+                scale: None,
+            }]);
+        }
+        if let Some(first) = timeline.tempo_map.as_mut().and_then(|map| map.first_mut()) {
+            if let Some(beats) = beats {
+                first.numerator = Some(beats);
+            }
+            if let Some(denominator) = denominator {
+                first.denominator = Some(denominator);
+            }
+        }
+        if before == timeline.tempo_map {
+            return Ok(());
+        }
+        session.checkpoint_timeline(&timeline, HistoryOp::EditTempo);
+        session.mark_dirty();
+        session.publish_timeline(timeline.clone());
+        // 工程拍号（payload 的 project.beatsPerBar）跟着 0 点走。
+        let head = timeline
+            .tempo_map
+            .as_ref()
+            .and_then(|map| map.first())
+            .map(|first| (first.numerator, first.denominator));
+        if let Some((numerator, denominator)) = head {
+            let mut project = session.project.lock_or_recover();
+            if let Some(numerator) = numerator {
+                project.beats_per_bar = numerator.clamp(1, 32);
+            }
+            if let Some(denominator) = denominator {
+                project.time_signature_denominator = denominator;
+            }
+        }
+        return Ok(());
+    }
+
+    let document = session.document().ok_or("the ARA document is closed")?;
+    {
+        let mut edits = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
+        let mut map = edits.tempo_map.clone().unwrap_or_else(|| {
+            let timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            let project = session.project.lock_or_recover();
+            vec![hifishifter_kernel::state::TempoPointData {
+                id: "plugin-tempo-0".to_string(),
+                position_sec: 0.0,
+                bpm: timeline.bpm,
+                numerator: Some(project.beats_per_bar.clamp(1, 32)),
+                denominator: Some(project.time_signature_denominator),
+                scale: None,
+            }]
+        });
+        if let Some(first) = map.first_mut() {
+            if let Some(beats) = beats {
+                first.numerator = Some(beats);
+            }
+            if let Some(denominator) = denominator {
+                first.denominator = Some(denominator);
+            }
+        }
+        edits.tempo_map = Some(map);
+        edits.revision = edits.revision.saturating_add(1);
+    }
+    project_plugin_musical_context(session, &document);
+    {
+        let mut timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        sync_tempo_map_head_to_project(session, &mut timeline);
+    }
+    document.render_epoch.fetch_add(1, Ordering::AcqRel);
+    session.mark_dirty();
+    Ok(())
+}
+
+/// 插件内「把 MIDI 导入为**插件自有**本地片段」（Capture）。
+///
+/// 【为什么只在 Capture】ARA / REAPER 的时间线是宿主清单的投影，本地片段下一次
+/// 同步就消失 —— 那条路走 `import_midi_as_host_take`（宿主 MIDI item）。Capture
+/// 没有宿主 MIDI item 概念，但时间线是插件自己的：`CaptureEdits.midi_clips`。
+///
+/// 与独立 App 的 `import_midi_as_take` 同一份 `MidiTakeData` 语义：默认不启用
+/// 音高来源（`midiPitchSource` 缺省 false），音符时间按 `noteBpmMode` 缩放。
+fn import_midi_as_take_local(session: &EditorSession, input: &Value) -> Result<Value, String> {
+    if !session.is_capture() {
+        return Err("local MIDI clips are only available in the Capture backend".into());
+    }
+    let midi_path = input["midiPath"].as_str().unwrap_or_default().to_owned();
+    let clipboard_guid = input["clipboardGuid"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let fallback_bpm = session
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .bpm;
+    let mut parsed = if !midi_path.is_empty() {
+        hifishifter_kernel::midi_import::parse_midi_file(
+            std::path::Path::new(&midi_path),
+            Some(fallback_bpm),
+        )?
+    } else if !clipboard_guid.is_empty() {
+        let bytes = session
+            .clipboard_midi_payload(&clipboard_guid)
+            .ok_or("MIDI clipboard payload missing")?;
+        hifishifter_kernel::midi_import::parse_midi_bytes(&bytes, Some(fallback_bpm))?
+    } else {
+        return Err("MIDI path missing".into());
+    };
+    let initial_bpm = parsed.initial_bpm;
+    let target_bpm = match input["noteBpmMode"].as_str().unwrap_or("midi") {
+        "project" => Some(fallback_bpm),
+        "specified" => input["specifiedBpm"]
+            .as_f64()
+            .filter(|bpm| bpm.is_finite() && *bpm > 0.0),
+        _ => None,
+    };
+    if let Some(target) = target_bpm {
+        let scale = initial_bpm / target;
+        if scale.is_finite() && scale > 0.0 {
+            for data in &mut parsed.track_data {
+                data.scale_time(scale);
+            }
+        }
+    }
+    let source_path = if !midi_path.is_empty() && clipboard_guid.is_empty() {
+        midi_path.clone()
+    } else {
+        String::new()
+    };
+    for data in &mut parsed.track_data {
+        data.source_path = source_path.clone();
+    }
+    let pitch_source = input["midiPitchSource"]
+        .as_bool()
+        .unwrap_or(false)
+        .then(|| hifishifter_kernel::midi_take::PitchSourceOptions::default());
+    let close_gap = input["closeLeadingGap"]
+        .as_bool()
+        .unwrap_or(pitch_source.is_some());
+    let merge = input["multiTrackMerge"].as_bool().unwrap_or(true);
+    let indices: Vec<usize> = match input["trackIndices"].as_array() {
+        Some(values) if !values.is_empty() => values
+            .iter()
+            .filter_map(|value| value.as_u64().map(|index| index as usize))
+            .filter(|index| *index < parsed.track_data.len())
+            .collect(),
+        _ => (0..parsed.track_data.len()).collect(),
+    };
+    if indices.is_empty() {
+        return Err("no_notes_in_track".into());
+    }
+    let file_stem = "MIDI".to_string();
+    let start_sec = input["startSec"].as_f64().unwrap_or(0.0).max(0.0);
+    let track_id = input["trackId"].as_str().map(str::to_owned);
+
+    let mut timeline = session
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+    // 一次导入 = 一个撤销步：先打快照，再写（tempo map 与片段同一次）。
+    session.checkpoint_timeline(&timeline, HistoryOp::ImportMidi);
+
+    let mut created_clip_ids: Vec<String> = Vec::new();
+    if merge {
+        let mut merged = hifishifter_kernel::midi_take::MidiTakeData::default();
+        for &index in &indices {
+            let data = parsed.track_data[index].clone();
+            if data.notes.is_empty() {
+                continue;
+            }
+            merged.merge_from(&data, 0.0);
+        }
+        if merged.notes.is_empty() {
+            return Err("no_notes_in_track".into());
+        }
+        if close_gap {
+            merged.trim_leading_silence();
+        }
+        merged.pitch_source = pitch_source.map_or_else(
+            Default::default,
+            hifishifter_kernel::midi_take::PitchSourceState::enabled_with,
+        );
+        merged.source_path = source_path.clone();
+        merged.preview.enabled = pitch_source.is_none();
+        let clip_id = add_local_midi_clip(
+            session,
+            &mut timeline,
+            track_id.clone(),
+            file_stem.clone(),
+            start_sec,
+            &merged,
+            pitch_source.is_some(),
+        );
+        created_clip_ids.push(clip_id);
+    } else {
+        for (position, &index) in indices.iter().enumerate() {
+            let mut data = parsed.track_data[index].clone();
+            data.pitch_source = pitch_source.map_or_else(
+                Default::default,
+                hifishifter_kernel::midi_take::PitchSourceState::enabled_with,
+            );
+            data.preview.enabled = pitch_source.is_none();
+            if data.notes.is_empty() {
+                continue;
+            }
+            if close_gap {
+                data.trim_leading_silence();
+            }
+            let name = if data.name.trim().is_empty() {
+                file_stem.clone()
+            } else {
+                format!("{} - {}", file_stem, data.name)
+            };
+            let target_track = if position == 0 {
+                track_id.clone()
+            } else {
+                None
+            };
+            let clip_id = add_local_midi_clip(
+                session,
+                &mut timeline,
+                target_track,
+                name,
+                start_sec,
+                &data,
+                pitch_source.is_some(),
+            );
+            created_clip_ids.push(clip_id);
+        }
+    }
+    if created_clip_ids.is_empty() {
+        return Err("no_notes_in_track".into());
+    }
+
+    if input["importMidiAsTempoMap"].as_bool().unwrap_or(false) {
+        let project = session.project.lock_or_recover();
+        let points = hifishifter_kernel::midi_import::build_tempo_map_points_from_midi(
+            &parsed,
+            input["importMidiTempo"].as_bool().unwrap_or(true),
+            input["importMidiTimeSignature"].as_bool().unwrap_or(true),
+            input["importMidiKeySignature"].as_bool().unwrap_or(false),
+            timeline.bpm,
+            project.beats_per_bar,
+            project.time_signature_denominator,
+        );
+        drop(project);
+        timeline.tempo_map = points;
+        timeline.normalize_tempo_map();
+        if let Some((bpm, numerator, denominator)) = timeline
+            .tempo_map
+            .as_ref()
+            .and_then(|map| map.first())
+            .map(|first| (first.bpm, first.numerator, first.denominator))
+        {
+            timeline.bpm = bpm.clamp(10.0, 960.0);
+            let mut project = session.project.lock_or_recover();
+            project.beats_per_bar = numerator.unwrap_or(4).clamp(1, 32);
+            project.time_signature_denominator = denominator.unwrap_or(4);
+        }
+    }
+
+    timeline.sync_clip_takes_from_flat();
+    session.mark_dirty();
+    session.publish_timeline(timeline.clone());
+    drop(timeline);
+    let mut out = payload(session, true)?;
+    if let Some(ids) = out.get_mut("created_clip_ids") {
+        *ids = serde_json::json!(created_clip_ids);
+    } else {
+        out["created_clip_ids"] = serde_json::json!(created_clip_ids);
+    }
+    Ok(out)
+}
+
+/// 在本地时间线上加一条 MIDI 片段（Capture 的本地 MIDI 通路）。
+fn add_local_midi_clip(
+    _session: &EditorSession,
+    timeline: &mut hifishifter_kernel::state::TimelineState,
+    track_id: Option<String>,
+    name: String,
+    start_sec: f64,
+    data: &hifishifter_kernel::midi_take::MidiTakeData,
+    is_pitch_source: bool,
+) -> String {
+    let track = track_id.or_else(|| {
+        // 新轨用稳定的 `capture-midi-track-*` 身份（CaptureEdits 的 midi_clips 跨会话
+        // 要能对回同一条轨）。
+        let id = format!(
+            "{}{}",
+            crate::editor::capture_edits::CAPTURE_MIDI_TRACK_PREFIX,
+            hifishifter_kernel::state::new_id("t")
+        );
+        if let Ok(track) =
+            serde_json::from_value::<hifishifter_kernel::state::Track>(serde_json::json!({
+                "id": id,
+                "name": "MIDI",
+                "order": timeline.tracks.len() as i32,
+                "compose_enabled": true,
+            }))
+        {
+            timeline.tracks.push(track);
+        }
+        Some(id)
+    });
+    let length = data.effective_length_sec().max(0.1);
+    let clip_id = timeline.add_clip(track, Some(name), Some(start_sec), Some(length), None);
+    // 【id 必须是 capture-midi-* 一族】`capture_edits::capture()` 只收这个前缀的 clip；
+    // 用 `add_clip` 随机生成的 `clip_<uuid>` 存不下来，重开工程片段就消失。
+    let stable_id = format!(
+        "{}{}",
+        crate::editor::capture_edits::CAPTURE_MIDI_CLIP_PREFIX,
+        hifishifter_kernel::state::new_id("c")
+    );
+    if let Some(clip) = timeline.clips.iter_mut().find(|clip| clip.id == clip_id) {
+        clip.id = stable_id.clone();
+        clip.set_midi_take(data.clone());
+        clip.pitch_range = Some(hifishifter_kernel::models::PitchRange {
+            min: data
+                .notes
+                .iter()
+                .fold(127.0f32, |min, note| min.min(note.note)),
+            max: data
+                .notes
+                .iter()
+                .fold(0.0f32, |max, note| max.max(note.note)),
+        });
+        clip.color = if is_pitch_source { "cyan" } else { "blue" }.to_string();
+        clip.source_path = None;
+        clip.source_path_relative = None;
+    }
+    if timeline.selected_clip_id.as_deref() == Some(clip_id.as_str()) {
+        timeline.selected_clip_id = Some(stable_id.clone());
+    }
+    stable_id
+}
+
 pub(super) fn dispatch(
     session: &EditorSession,
     command: &str,
@@ -2811,6 +3396,14 @@ pub(super) fn dispatch(
                 value => serde_json::from_value(value)
                     .map_err(|_| "invalid tempo map payload".to_string())?,
             };
+            // 【速度权威】只有**完整的宿主 tempo map** 才让 BPM / 拍号只读（宿主权威）。
+            // 否则（Capture / 无 musical context 的 ARA）插件自管完整 Tempo Map。
+            let host_map_owned = session.document().is_some_and(|document| {
+                document.tempo_authority() == hifishifter_kernel::state::TempoAuthority::HostMap
+            });
+            if !host_map_owned {
+                return set_plugin_owned_tempo_map(session, points);
+            }
             let (host_bpm, host_numerator, host_denominator) = {
                 let timeline = session
                     .timeline
@@ -3079,8 +3672,18 @@ pub(super) fn dispatch(
             Ok(json!({"ok":true}))
         }
         "set_transport" => {
-            if input["bpm"].is_number() {
-                return Err("tempo is controlled by the host".into());
+            if let Some(bpm) = input["bpm"].as_f64() {
+                // 速度权威：宿主有完整 tempo map 才拒绝；否则插件自管，BPM 可写。
+                let host_map_owned = session.document().is_some_and(|document| {
+                    document.tempo_authority() == hifishifter_kernel::state::TempoAuthority::HostMap
+                });
+                if host_map_owned {
+                    return Err("tempo is controlled by the host tempo map".into());
+                }
+                if !(bpm.is_finite() && bpm > 0.0) {
+                    return Err("invalid bpm".into());
+                }
+                set_plugin_owned_bpm(session, bpm)?;
             }
             if let Some(position) = input["playheadSec"].as_f64() {
                 if position.is_finite() {
@@ -3109,6 +3712,26 @@ pub(super) fn dispatch(
                 // 网格是 HiFiShifter 自有的设置（宿主没有对应概念），因此要**落盘**：
                 // 只写进 per-document 的 `ProjectState` 会在换工程/重启后归零。
                 crate::settings_store::save_settings_patch(&json!({ "gridSize": grid }))?;
+            }
+            // 拍号：宿主有完整 tempo map 时它是宿主权威（忽略，保持旧行为）；否则
+            // 插件自管 —— 写工程基准与 tempo map 的 0 点。
+            let host_map_owned = session.document().is_some_and(|document| {
+                document.tempo_authority() == hifishifter_kernel::state::TempoAuthority::HostMap
+            });
+            if !host_map_owned {
+                let beats = input["beatsPerBar"]
+                    .as_u64()
+                    .map(|value| value.clamp(1, 32) as u32);
+                let denominator = input["timeSignatureDenominator"].as_u64().map(|value| {
+                    if matches!(value, 1 | 2 | 4 | 8 | 16 | 32) {
+                        value as u32
+                    } else {
+                        4
+                    }
+                });
+                if beats.is_some() || denominator.is_some() {
+                    set_plugin_owned_time_signature(session, beats, denominator)?;
+                }
             }
             after_write(session, json!({"ok":true}))?;
             payload(session, true)
@@ -3193,6 +3816,9 @@ pub(super) fn dispatch(
         // （`workspace_timeline_locked` 只保留已分配 region 的 clip）：造出来的片段
         // 在下一次宿主同步时就会消失。那不是"没实现"，是在这里做不到 —— 前端因此
         // 只对"导入到音高曲线"开闸。
+        // 插件自有本地 MIDI 片段（Capture）。宿主 MIDI item 那条路是 GUI 线程的
+        // `import_midi_as_host_take`；这里是它缺失时（没有宿主 MIDI 概念）的落点。
+        "import_midi_as_take" => import_midi_as_take_local(session, &input),
         "import_midi_to_pitch" => {
             let request: hifishifter_kernel::editor::midi_import::ImportMidiToPitchRequest =
                 args(input)?;
@@ -3377,6 +4003,63 @@ pub(super) fn dispatch(
                 Err(error) => Ok(serde_json::json!({"ok": false, "error": error})),
             }
         }
+        // 【本地 MIDI 片段的编辑】Capture 自有片段没有宿主 take：与独立 App 同一份
+        // `midi_edit`（apply_patch + CAS）。宿主 take 的编辑在 GUI 层（client.rs）
+        // 走宿主读写与 undo 块 —— 这里只接 `capture-midi-*` 这一族。
+        "edit_midi_take" => {
+            let clip_id = input["clipId"].as_str().ok_or("clipId missing")?.to_owned();
+            let take_id = input["takeId"].as_str().map(str::to_owned);
+            let patch: hifishifter_kernel::midi_edit::MidiEditPatch =
+                serde_json::from_value(input["patch"].clone())
+                    .map_err(|error| format!("invalid_patch: {error}"))?;
+            let history_op = {
+                use hifishifter_kernel::midi_edit::MidiEditStep;
+                match patch.step {
+                    Some(MidiEditStep::Velocity) => HistoryOp::EditMidiVelocity,
+                    Some(MidiEditStep::Expression) => HistoryOp::EditMidiExpression,
+                    Some(MidiEditStep::Transform) => HistoryOp::EditMidiTransform,
+                    Some(MidiEditStep::Quantize) => HistoryOp::EditMidiQuantize,
+                    Some(MidiEditStep::PitchSource) => HistoryOp::EditMidiPitchSource,
+                    Some(MidiEditStep::Notes) | None => HistoryOp::EditMidiNotes,
+                }
+            };
+            let mut timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            let bare = clip_id.strip_prefix(&session.namespace).unwrap_or(&clip_id);
+            if !bare.starts_with(crate::editor::capture_edits::CAPTURE_MIDI_CLIP_PREFIX) {
+                return Err("host MIDI take edits are handled on the host thread".into());
+            }
+            let before = timeline.clone();
+            let data = match timeline.edit_midi_take(&clip_id, take_id.as_deref(), patch) {
+                Ok(data) => data,
+                Err(error) => {
+                    // 失败也要给快照：前端据此决定能否重基（与独立 App 同形）。
+                    let snapshot = timeline
+                        .midi_take_snapshot(&clip_id, take_id.as_deref())
+                        .ok();
+                    return Ok(serde_json::json!({
+                        "ok": false,
+                        "error": error,
+                        "snapshot": snapshot,
+                    }));
+                }
+            };
+            session.checkpoint_timeline(&before, history_op);
+            timeline.sync_clip_takes_from_flat();
+            session.mark_dirty();
+            session.publish_timeline(timeline.clone());
+            let content_hash = data.content_hash.clone();
+            drop(timeline);
+            session.emit_history_state();
+            session.notify_timeline();
+            Ok(serde_json::json!({
+                "ok": true,
+                "data": data,
+                "contentHash": content_hash,
+                "expressionRoundTrip": "full",
+            }))
+        }
         "set_midi_pitch_source" | "set_midi_preview" => {
             let clip_id = input["clipId"].as_str().ok_or("clipId missing")?.to_owned();
             let take_id = input["takeId"].as_str().map(str::to_owned);
@@ -3417,9 +4100,24 @@ pub(super) fn dispatch(
             let Some(take_key) = take_key else {
                 return Err("MIDI take not found".into());
             };
+            let local_capture_clip =
+                canonical.starts_with(crate::editor::capture_edits::CAPTURE_MIDI_CLIP_PREFIX);
             let mut tl = session
                 .timeline
                 .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            if local_capture_clip {
+                // 本地 MIDI 片段没有宿主 take：参数式修改（来源开关 / 试听）在这里
+                // 就是一次用户编辑，需要自己的撤销步（宿主 undo 块覆盖不到它）。
+                let before = tl.clone();
+                session.checkpoint_timeline(
+                    &before,
+                    if command == "set_midi_pitch_source" {
+                        HistoryOp::EditMidiPitchSource
+                    } else {
+                        HistoryOp::EditMidiNotes
+                    },
+                );
+            }
             let mutable_id = clip_id.clone();
             if let Some(request) = pitch_request {
                 let update = request.into_update();

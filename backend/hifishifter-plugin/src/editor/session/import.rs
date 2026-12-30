@@ -574,6 +574,35 @@ impl EditorSession {
         // 界面会画到末尾之外。存档只在工程打开时到达，此时 `kept` 为空，因此让 `kept`
         // 覆盖存档是安全的：真同时存在时，用户当前的编辑更权威。
         let mut restored = self.pending_capture_edits.lock_or_recover().take();
+        // 【重建前先收一份 live 的本地 MIDI 片段 / 插件自管 tempo map】捕获存储每次
+        // 整份重建时间线；这两样没有别的几何来源（`CaptureEdits` 的注释），不先收就会在
+        // "录了新 take"或任何一次重载之后凭空消失。只在 live 确实带着它们时覆盖恢复载荷
+        // （`setState` 恢复的载荷在会话已初始化时仍可能是唯一一份）。
+        let live_edits = {
+            let initialized = self.loaded.lock_or_recover().initialized;
+            if initialized {
+                let timeline = self
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+                Some(crate::editor::capture_edits::capture(
+                    &timeline,
+                    &self.namespace,
+                ))
+            } else {
+                None
+            }
+        };
+        if let Some(live) = live_edits {
+            if !live.midi_clips.is_empty() || live.tempo_map.is_some() {
+                let target = restored.get_or_insert_with(Default::default);
+                if !live.midi_clips.is_empty() {
+                    target.midi_clips = live.midi_clips;
+                }
+                if live.tempo_map.is_some() {
+                    target.tempo_map = live.tempo_map;
+                }
+            }
+        }
         // 【为什么在这里绑定命名空间】载荷里的键是稳定的（不带 `hfs-ui-...-`），而
         // 下面 `rewrite_ids` 会把投影时间线改写成**当前会话**的命名空间。不绑定，
         // `kept.get(root)` 永远 miss —— 那正是"重开工程参数全丢"的直接原因。
@@ -628,6 +657,12 @@ impl EditorSession {
                     &self.namespace,
                 );
             });
+        }
+        // 【插件自有的本地 MIDI 片段】不在捕获存储里（Capture 没有宿主 MIDI item），
+        // 只能从 CaptureEdits 叠回来；放在 roots 计算之前，让它的轨道同样拿到
+        // `ensure_params_for_root` 的规整。
+        if let Some(edits) = restored.as_ref() {
+            crate::editor::capture_edits::apply_capture_midi_clips(&mut timeline, edits);
         }
         // 【内容身份跟着 PCM 走】Capture 的分析缓存键优先读 content_id；这里再写
         // 内容哈希指纹，保证“同 take 号、不同内容”必定 miss，“同内容、不同 take”
@@ -684,8 +719,26 @@ impl EditorSession {
         // 撤销"放弃等待"保留：素材换了时要再给分析一次机会；素材没换时清一个空集，
         // 无副作用。
         self.analysis_abandoned.lock_or_recover().clear();
-        // 宿主音乐读数是**只读**的宿主权威：Capture 没有文档，读 owner 自己的时钟。
-        if let Some(clock) = owner.clock.get() {
+        // 【速度权威】Capture 没有文档，宿主时钟只是**种子**：有插件自管 tempo map
+        // （用户改过 BPM / 拍号，或导入过速度映射）时以它的 0 位置点为准；没有才用
+        // clock 的单点读数 —— 且它不再每轮覆盖用户改过的值。
+        let projected_tempo = timeline
+            .tempo_map
+            .as_ref()
+            .and_then(|map| map.first())
+            .map(|first| (first.bpm, first.numerator, first.denominator));
+        if let Some((bpm, numerator, denominator)) = projected_tempo {
+            if bpm.is_finite() && bpm > 0.0 {
+                timeline.bpm = bpm.clamp(10.0, 960.0);
+            }
+            let mut project = self.project.lock_or_recover();
+            if let Some(numerator) = numerator {
+                project.beats_per_bar = numerator.clamp(1, 32);
+            }
+            if let Some(denominator) = denominator {
+                project.time_signature_denominator = denominator;
+            }
+        } else if let Some(clock) = owner.clock.get() {
             if let Some(tempo) = clock.tempo() {
                 if tempo.is_finite() && tempo > 0.0 {
                     timeline.bpm = tempo;

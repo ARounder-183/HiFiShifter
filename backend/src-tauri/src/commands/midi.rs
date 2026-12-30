@@ -252,6 +252,137 @@ pub(super) fn split_midi_clip_tracks(
 /// 从 MIDI 文件提取的音符事件。clip 的长度由 MIDI 中最后一个音符的结束时间决定。
 ///
 /// 返回完整的 timeline state payload，以便前端更新 Redux store。
+/// 一次 MIDI tempo map 导入的**计划**（还没写任何状态）。
+struct MidiTempoMapImportPlan {
+    points: Option<Vec<crate::state::TempoPointData>>,
+    /// 这次导入会不会真的改工程 —— 调用方据此决定要不要打撤销快照。
+    will_change: bool,
+}
+
+/// 计算一次 MIDI tempo map 导入会得到什么（只读 `tl` 的现状，不写）。
+///
+/// 【为什么与写入分开】`checkpoint_timeline` 必须拿到**改动前**的时间线快照，而
+/// 「这次导入会不会改工程」要算完才知道 —— 先算、一次快照、再写，才能保证
+/// 「一次导入 = 一个撤销步」。
+fn plan_midi_tempo_map_import(
+    parse_result: &midi_import::MidiParseResult,
+    import_midi_tempo: Option<bool>,
+    import_midi_time_signature: Option<bool>,
+    import_midi_key_signature: Option<bool>,
+    tl: &crate::state::TimelineState,
+    project_beats_per_bar: u32,
+    project_time_signature_denominator: u32,
+) -> MidiTempoMapImportPlan {
+    let points = midi_import::build_tempo_map_points_from_midi(
+        parse_result,
+        import_midi_tempo.unwrap_or(true),
+        import_midi_time_signature.unwrap_or(true),
+        import_midi_key_signature.unwrap_or(false),
+        tl.bpm,
+        project_beats_per_bar,
+        // 工程拍号分母透传：MIDI 无拍号事件时回退到工程基准
+        // （否则 6/8 等工程会被静默重置为 6/4）。
+        project_time_signature_denominator,
+    );
+    let will_change = match &points {
+        Some(pts) => {
+            let has_change = pts.iter().any(|p| p.position_sec > 1e-9) || pts.len() > 1;
+            if has_change {
+                true
+            } else {
+                // 无 0 之后的变化：工程基准值（BPM/拍号）是否与现状不同。
+                pts.first()
+                    .map(|first| {
+                        (tl.bpm - first.bpm.clamp(10.0, 960.0)).abs() > 1e-9
+                            || project_beats_per_bar != first.numerator.unwrap_or(4).clamp(1, 32)
+                            || project_time_signature_denominator != first.denominator.unwrap_or(4)
+                    })
+                    .unwrap_or(false)
+            }
+        }
+        None => tl.tempo_map.is_some(),
+    };
+    MidiTempoMapImportPlan {
+        points,
+        will_change,
+    }
+}
+
+/// 把一份已经算好的 MIDI tempo map 导入计划写进时间线与工程（**不再打撤销点**）。
+///
+/// 与 `plan_midi_tempo_map_import` 成对：调用方先算计划、`checkpoint_timeline` 一次，
+/// 再调本函数写入。`import_midi_as_clip`（旧路径）与 `import_midi_as_take`（统一
+/// 导入路径）共用这一段 —— 速度映射的语义只能有一个实现。
+fn apply_midi_tempo_map_import(
+    state: &AppState,
+    tl: &mut crate::state::TimelineState,
+    plan: MidiTempoMapImportPlan,
+) {
+    // 无变化分支把 0 位置点的音阶（调号）应用到工程时可能改变工程音阶；
+    // render_scale_signature 会覆盖该情况，无需单独跟踪 project_scale_changed。
+    match plan.points {
+        Some(points) => {
+            let has_change = points.iter().any(|p| p.position_sec > 1e-9) || points.len() > 1;
+            if has_change {
+                tl.tempo_map = Some(points);
+                tl.normalize_tempo_map();
+                // 初始点即工程基准记录：音阶为空时物化为工程音阶。
+                {
+                    let p = state.project.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(first_points) = tl.tempo_map.as_mut() {
+                        if let Some(first) = first_points.first_mut() {
+                            if first.scale.is_none() {
+                                first.scale = Some(crate::state::tempo_scale_data_from_project(&p));
+                            }
+                        }
+                    }
+                }
+                // 同步工程基准 BPM / 拍号 / 音阶（含导入的调号，与
+                // set_timeline_tempo_map 的双向同步约定一致）。
+                {
+                    let mut p = state.project.lock().unwrap_or_else(|e| e.into_inner());
+                    state.sync_project_record_from_tempo_map(tl, &mut p);
+                }
+                midi_log(format!(
+                    "midi tempo map imported with {} points",
+                    tl.tempo_map.as_ref().map(|p| p.len()).unwrap_or(0)
+                ));
+            } else {
+                // 无 0 之后的变化：仅把 0 位置点的参数应用到工程基准（速度/拍号/音阶）。
+                if let Some(first) = points.first() {
+                    tl.bpm = first.bpm.clamp(10.0, 960.0);
+                    if let Ok(mut p) = state.project.lock() {
+                        p.beats_per_bar = first.numerator.unwrap_or(4).clamp(1, 32);
+                        p.time_signature_denominator = first.denominator.unwrap_or(4);
+                        if let Some(scale) = first.scale.as_ref() {
+                            if let Some(key) = scale.key.as_deref() {
+                                let key = key.to_string();
+                                tl.project_scale_notes = crate::state::scale_notes_for_key(&key)
+                                    .unwrap_or_else(|| vec![0, 2, 4, 5, 7, 9, 11]);
+                                p.base_scale = key;
+                                p.use_custom_scale = false;
+                                p.custom_scale = None;
+                                p.dirty = true;
+                            }
+                        }
+                        p.dirty = true;
+                    }
+                    // 本分支不走 checkpoint_timeline（无撤销步），但 BPM/拍号/音阶
+                    // 已写进时间线与工程：保存流程靠 timeline_version 判断「快照
+                    // 之后内容有没有变」，这里不递增会让该窗口内的保存误清 dirty。
+                    state.bump_timeline_version();
+                }
+                tl.tempo_map = None;
+                midi_log("no tempo map change (initial values applied to project)");
+            }
+        }
+        None => {
+            tl.tempo_map = None;
+            midi_log("no tempo map events found; cleared");
+        }
+    }
+}
+
 pub(super) fn import_midi_as_clip(
     state: &AppState,
     midi_path: String,
@@ -340,114 +471,29 @@ pub(super) fn import_midi_as_clip(
     }
 
     // ── 导入为 Tempo Map（替换工程现有 Tempo Map） ──
-    if import_midi_as_tempo_map.unwrap_or(false) {
-        let points = midi_import::build_tempo_map_points_from_midi(
+    // 【一次导入 = 一个撤销步】tempo map 与建片段共用同一次快照：先算「会不会变」，
+    // 在**第一次写**之前 checkpoint 一次；片段建好之后不再重复打点。
+    let tempo_map_plan = import_midi_as_tempo_map.unwrap_or(false).then(|| {
+        plan_midi_tempo_map_import(
             &parse_result,
-            import_midi_tempo.unwrap_or(true),
-            import_midi_time_signature.unwrap_or(true),
-            import_midi_key_signature.unwrap_or(false),
-            tl.bpm,
+            import_midi_tempo,
+            import_midi_time_signature,
+            import_midi_key_signature,
+            &tl,
             project_beats_per_bar,
-            // 工程拍号分母透传：MIDI 无拍号事件时回退到工程基准
-            // （否则 6/8 等工程会被静默重置为 6/4）。
             project_time_signature_denominator,
-        );
-        let render_scale_signature_before = tl.render_scale_signature();
-
-        // 先判断是否真的会产生变化，再决定是否打撤销快照（与
-        // set_timeline_tempo_map 的幂等约定一致：无变化不产生撤销步）。
-        let will_change = match &points {
-            Some(pts) => {
-                let has_change = pts.iter().any(|p| p.position_sec > 1e-9) || pts.len() > 1;
-                if has_change {
-                    true
-                } else {
-                    // 无 0 之后的变化：工程基准值（BPM/拍号）是否与现状不同。
-                    pts.first()
-                        .map(|first| {
-                            (tl.bpm - first.bpm.clamp(10.0, 960.0)).abs() > 1e-9
-                                || project_beats_per_bar
-                                    != first.numerator.unwrap_or(4).clamp(1, 32)
-                                || project_time_signature_denominator
-                                    != first.denominator.unwrap_or(4)
-                        })
-                        .unwrap_or(false)
-                }
-            }
-            None => tl.tempo_map.is_some(),
-        };
-        if will_change {
+        )
+    });
+    let mut tempo_checkpointed = false;
+    if let Some(plan) = tempo_map_plan.as_ref() {
+        if plan.will_change {
             state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportMidi);
+            tempo_checkpointed = true;
         }
-
-        // 无变化分支把 0 位置点的音阶（调号）应用到工程时可能改变工程音阶；
-        // render_scale_signature 会覆盖该情况，无需单独跟踪 project_scale_changed。
-        match points {
-            Some(points) => {
-                let has_change = points.iter().any(|p| p.position_sec > 1e-9) || points.len() > 1;
-                if has_change {
-                    tl.tempo_map = Some(points);
-                    tl.normalize_tempo_map();
-                    // 初始点即工程基准记录：音阶为空时物化为工程音阶。
-                    {
-                        let p = state.project.lock().unwrap_or_else(|e| e.into_inner());
-                        if let Some(first_points) = tl.tempo_map.as_mut() {
-                            if let Some(first) = first_points.first_mut() {
-                                if first.scale.is_none() {
-                                    first.scale =
-                                        Some(crate::state::tempo_scale_data_from_project(&p));
-                                }
-                            }
-                        }
-                    }
-                    // 同步工程基准 BPM / 拍号 / 音阶（含导入的调号，与
-                    // set_timeline_tempo_map 的双向同步约定一致）。
-                    {
-                        let mut p = state.project.lock().unwrap_or_else(|e| e.into_inner());
-                        state.sync_project_record_from_tempo_map(&mut tl, &mut p);
-                    }
-                    midi_log(format!(
-                        "import_midi_as_clip: tempo_map imported with {} points",
-                        tl.tempo_map.as_ref().map(|p| p.len()).unwrap_or(0)
-                    ));
-                } else {
-                    // 无 0 之后的变化：仅把 0 位置点的参数应用到工程基准（速度/拍号/音阶）。
-                    if let Some(first) = points.first() {
-                        tl.bpm = first.bpm.clamp(10.0, 960.0);
-                        if let Ok(mut p) = state.project.lock() {
-                            p.beats_per_bar = first.numerator.unwrap_or(4).clamp(1, 32);
-                            p.time_signature_denominator = first.denominator.unwrap_or(4);
-                            if let Some(scale) = first.scale.as_ref() {
-                                if let Some(key) = scale.key.as_deref() {
-                                    let key = key.to_string();
-                                    if p.base_scale != key || p.use_custom_scale {
-                                        // 工程基准音阶变化已由 render_scale_signature 捕获。
-                                    }
-                                    tl.project_scale_notes =
-                                        crate::state::scale_notes_for_key(&key)
-                                            .unwrap_or_else(|| vec![0, 2, 4, 5, 7, 9, 11]);
-                                    p.base_scale = key;
-                                    p.use_custom_scale = false;
-                                    p.custom_scale = None;
-                                    p.dirty = true;
-                                }
-                            }
-                            p.dirty = true;
-                        }
-                        // 本分支不走 checkpoint_timeline（无撤销步），但 BPM/拍号/音阶
-                        // 已写进时间线与工程：保存流程靠 timeline_version 判断"快照
-                        // 之后内容有没有变"，这里不递增会让该窗口内的保存误清 dirty。
-                        state.bump_timeline_version();
-                    }
-                    tl.tempo_map = None;
-                    midi_log("import_midi_as_clip: no tempo map change (initial values applied to project)");
-                }
-            }
-            None => {
-                tl.tempo_map = None;
-                midi_log("import_midi_as_clip: no tempo map events found; cleared");
-            }
-        }
+    }
+    if let Some(plan) = tempo_map_plan {
+        let render_scale_signature_before = tl.render_scale_signature();
+        apply_midi_tempo_map_import(state, &mut tl, plan);
         let render_scale_signature_after = tl.render_scale_signature();
         if render_scale_signature_before != render_scale_signature_after {
             for clip in &tl.clips {
@@ -530,7 +576,9 @@ pub(super) fn import_midi_as_clip(
             })
         };
 
-        state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportMidi);
+        if !tempo_checkpointed {
+            state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportMidi);
+        }
 
         let clip_id = tl.add_clip(
             track_id,
@@ -594,7 +642,9 @@ pub(super) fn import_midi_as_clip(
             return error_payload("no_notes_in_track");
         }
 
-        state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportMidi);
+        if !tempo_checkpointed {
+            state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportMidi);
+        }
 
         let mut created_clip_ids: Vec<String> = vec![];
         let mut created_track_ids: Vec<String> = vec![];
@@ -776,10 +826,15 @@ pub(super) fn import_midi_as_take(
     clipboard_guid: Option<String>,
     close_leading_gap: Option<bool>,
     midi_pitch_source: Option<bool>,
+    import_midi_as_tempo_map: Option<bool>,
+    import_midi_tempo: Option<bool>,
+    import_midi_time_signature: Option<bool>,
+    import_midi_key_signature: Option<bool>,
 ) -> crate::models::TimelineStatePayload {
-    let project_bpm = {
+    let (project_bpm, project_beats_per_bar, project_time_signature_denominator) = {
         let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
-        tl.bpm
+        let p = state.project.lock().unwrap_or_else(|e| e.into_inner());
+        (tl.bpm, p.beats_per_bar, p.time_signature_denominator)
     };
     let (mut parse_result, source_stem) = match resolve_midi_source(
         state,
@@ -823,11 +878,12 @@ pub(super) fn import_midi_as_take(
     }
 
     /*
-     * 【为什么默认是"作为音高来源"】REAPER / 外部 .mid 最常见的用途是给人声当参考线。
-     * 想只要内容，用户在片段右键里取消来源即可 —— 而且取消不会丢音符。
+     * 【为什么默认**不是**音高来源】来源是一个派生规则，不是导入的副作用 ——
+     * 与 `MIDI_DIRECT_IMPORT.midiPitchSource` 一致。此前缺省是 true，调用方只要
+     * 漏传就回到「导入即成为音高来源」的旧行为。想要来源，用户在片段右键里打开。
      */
     let pitch_source = midi_pitch_source
-        .unwrap_or(true)
+        .unwrap_or(false)
         .then(crate::midi_take::PitchSourceOptions::default);
     let close_gap = close_leading_gap.unwrap_or(pitch_source.is_some());
     let merge = multi_track_merge.unwrap_or(true);
@@ -844,7 +900,32 @@ pub(super) fn import_midi_as_take(
         return error_payload("no_notes_in_track");
     }
     let file_stem = source_stem.unwrap_or_else(|| "MIDI".to_string());
+    // 【一次导入 = 一个撤销步】tempo map 与建片段共用同一次快照：先算计划，
+    // 在第一次写之前 checkpoint 一次，随后写 tempo map、再建片段。
+    let tempo_map_plan = import_midi_as_tempo_map.unwrap_or(false).then(|| {
+        plan_midi_tempo_map_import(
+            &parse_result,
+            import_midi_tempo,
+            import_midi_time_signature,
+            import_midi_key_signature,
+            &tl,
+            project_beats_per_bar,
+            project_time_signature_denominator,
+        )
+    });
     state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportMidi);
+    if let Some(plan) = tempo_map_plan {
+        let render_scale_signature_before = tl.render_scale_signature();
+        apply_midi_tempo_map_import(state, &mut tl, plan);
+        if render_scale_signature_before != tl.render_scale_signature() {
+            for clip in &tl.clips {
+                crate::synth_clip_cache::invalidate_clip_all_caches(&clip.id);
+            }
+            if let Some(handle) = state.app_handle.get() {
+                crate::commands::playback::request_background_render(handle);
+            }
+        }
+    }
 
     let mut created_clip_ids = Vec::new();
     let mut created_track_ids = Vec::new();
@@ -1731,4 +1812,156 @@ pub(super) fn replace_midi_clip_data(
     }
 
     payload
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::AppState;
+
+    /// 造一个带速度/拍号变化的 MIDI 文件（用内核的 SMF 编码器，与真实导入同一份格式）。
+    fn midi_file_with_tempo_map(name: &str) -> std::path::PathBuf {
+        let mut data = hifishifter_kernel::midi_take::MidiTakeData::default();
+        data.notes
+            .push(hifishifter_kernel::midi_import::MidiNoteEvent {
+                start_sec: 0.0,
+                end_sec: 0.5,
+                note: 60.0,
+                velocity: 100,
+                channel: 0,
+                muted: false,
+                release_velocity: 0,
+            });
+        data.length_sec = 4.0;
+        data.source_bpm = 120.0;
+        data.ticks_per_beat = 480;
+        data.tempo_map = vec![
+            hifishifter_kernel::midi_take::MidiTempoEvent {
+                time_sec: 0.0,
+                bpm: 120.0,
+            },
+            hifishifter_kernel::midi_take::MidiTempoEvent {
+                time_sec: 2.0,
+                bpm: 90.0,
+            },
+        ];
+        data.time_signatures = vec![
+            hifishifter_kernel::midi_take::MidiTimeSignatureEvent {
+                time_sec: 0.0,
+                numerator: 4,
+                denominator: 4,
+            },
+            hifishifter_kernel::midi_take::MidiTimeSignatureEvent {
+                time_sec: 2.0,
+                numerator: 3,
+                denominator: 4,
+            },
+        ];
+        let bytes = hifishifter_kernel::midi_export::build_midi_take_bytes(&data, 120.0).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("hfs-midi-tempo-{}-{name}.mid", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// **一次导入 = 一个撤销步**：速度映射与 MIDI 片段一起落，片段是普通 midi_take。
+    #[test]
+    fn import_midi_as_take_applies_the_tempo_map_in_one_undo_step() {
+        let state = AppState::default();
+        let path = midi_file_with_tempo_map("take");
+        let payload = import_midi_as_take(
+            &state,
+            path.to_string_lossy().into_owned(),
+            Vec::new(),
+            None,
+            0.0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(true),  // import_midi_as_tempo_map
+            Some(true),  // import_midi_tempo
+            Some(true),  // import_midi_time_signature
+            Some(false), // import_midi_key_signature
+        );
+        std::fs::remove_file(&path).ok();
+        assert!(payload.ok, "missing_files={:?}", payload.missing_files);
+        let created = payload.created_clip_ids.clone().expect("created clip ids");
+        assert_eq!(created.len(), 1);
+        let clip = payload
+            .clips
+            .iter()
+            .find(|clip| clip.id == created[0])
+            .expect("imported clip");
+        assert_eq!(clip.midi_content_kind.as_deref(), Some("midi_take"));
+        assert!(
+            clip.midi_pitch_source
+                .as_ref()
+                .is_none_or(|source| !source.enabled),
+            "导入不得自动启用音高来源：{:?}",
+            clip.midi_pitch_source
+        );
+
+        // tempo map 生效：0 点 120 / 4/4，2 秒处 90 / 3/4。
+        let tempo_map = payload.tempo_map.as_ref().expect("tempo map imported");
+        assert_eq!(tempo_map.len(), 2, "{tempo_map:?}");
+        assert_eq!(tempo_map[0].bpm, 120.0);
+        assert_eq!(tempo_map[0].numerator, Some(4));
+        assert_eq!(tempo_map[0].denominator, Some(4));
+        assert!(
+            (tempo_map[1].bpm - 90.0).abs() < 0.01,
+            "bpm={}",
+            tempo_map[1].bpm
+        );
+        assert!(
+            (tempo_map[1].position_sec - 2.0).abs() < 0.01,
+            "pos={}",
+            tempo_map[1].position_sec
+        );
+        assert_eq!(tempo_map[1].numerator, Some(3));
+        assert_eq!(tempo_map[1].denominator, Some(4));
+        assert_eq!(payload.bpm, 120.0);
+
+        // 撤销一次就把片段与速度映射一起退回（不是两步）。
+        let (undo, _) = state.history_depths();
+        assert_eq!(undo, 1, "一次导入只能产生一个撤销步");
+        let undone = state.undo_timeline();
+        assert!(undone.ok);
+        let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(tl.clips.iter().all(|clip| !created.contains(&clip.id)));
+        assert!(tl.tempo_map.is_none(), "速度映射必须与片段一起撤回");
+    }
+
+    /// 不传速度映射开关：不写 tempo map（同一导入的差异只有这三个开关）。
+    #[test]
+    fn import_midi_as_take_without_the_tempo_flag_leaves_the_map_alone() {
+        let state = AppState::default();
+        let path = midi_file_with_tempo_map("no-tempo");
+        let payload = import_midi_as_take(
+            &state,
+            path.to_string_lossy().into_owned(),
+            Vec::new(),
+            None,
+            0.0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        std::fs::remove_file(&path).ok();
+        assert!(payload.ok, "missing_files={:?}", payload.missing_files);
+        assert!(payload.tempo_map.is_none());
+        let (undo, _) = state.history_depths();
+        assert_eq!(undo, 1);
+    }
 }

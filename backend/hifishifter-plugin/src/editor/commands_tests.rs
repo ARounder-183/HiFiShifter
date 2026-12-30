@@ -464,16 +464,27 @@ fn the_project_scale_can_be_set_and_survives_a_restart() {
     document.close();
 }
 
-/// 插件里的 Tempo Map **只保存音阶轴**：BPM / 拍号是宿主权威，不落盘。
+/// **宿主有 tempo map** 时，插件的 Tempo Map **只保存音阶轴**：BPM / 拍号是宿主权威，不落盘。
 ///
 /// 【为什么这条值得单测】Tempo Map 就是"随时间变化的音阶"的存储，而插件此前对它整组
 /// 回 `Command unavailable` —— 于是"音阶功能完整保留"这句话有一半是假的。反过来，
 /// 若连 BPM 一起收下，又会造出第二个 BPM 真相（宿主才是那个真相）。
+/// 插件自管（宿主没有 map）时整条可写见下面的
+/// `a_plugin_owned_tempo_map_accepts_bpm_and_time_signature`。
 #[test]
 fn the_tempo_map_keeps_only_the_scale_axis() {
     crate::settings_store::test_support::reset();
     let (model, owner, _id) = crate::editor::session::tests::fixture();
     let document = model.session();
+    // 宿主提供完整 tempo map ⇒ 速度权威是 HostMap（BPM / 拍号只读）。
+    document.set_host_tempo_map(Some(hifishifter_kernel::state::HostTempoMap {
+        tempo: vec![(0.0, 120.0)],
+        meter: vec![(0.0, 4, 4)],
+    }));
+    assert_eq!(
+        document.tempo_authority(),
+        hifishifter_kernel::state::TempoAuthority::HostMap
+    );
     let editor = owner.editor_session().unwrap();
     let (reply, rx) = mpsc::channel();
     let (events, _) = mpsc::sync_channel(32);
@@ -549,13 +560,127 @@ fn the_tempo_map_keeps_only_the_scale_axis() {
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].key.as_deref(), Some("D"));
 
-    // 清空 = 取消 Tempo Map，回到"无时变音阶"。
+    // 清空 = 取消音阶点；**宿主**的速度映射仍在（清音阶不能把宿主 map 一起清掉）。
     let payload = call(3, "set_timeline_tempo_map", json!({"tempoMap": null}));
     assert!(crate::settings_store::settings()
         .plugin_musical_context
         .scale_points
         .is_empty());
+    let points = payload["tempo_map"]
+        .as_array()
+        .expect("宿主 tempo map 仍应存在");
+    assert_eq!(points.len(), 1);
+    assert_eq!(points[0]["bpm"], 120.0);
+
+    // 宿主权威下 set_transport 的 BPM 写入被结构化拒绝（不是静默丢弃）。
+    let error = dispatch(&editor, "set_transport", json!({"bpm": 150.0})).unwrap_err();
+    assert_eq!(error, "tempo is controlled by the host tempo map");
+
+    document.close();
+}
+
+/// **插件自管（宿主没有 tempo map）**：BPM / 拍号 / 音阶整条可写，存在文档级
+/// `EditState.tempo_map`，与 ARA 存档一起走；写全局设置里的音阶点。
+#[test]
+fn a_plugin_owned_tempo_map_accepts_bpm_and_time_signature() {
+    crate::settings_store::test_support::reset();
+    let (model, owner, _id) = crate::editor::session::tests::fixture();
+    let document = model.session();
+    assert_eq!(
+        document.tempo_authority(),
+        hifishifter_kernel::state::TempoAuthority::PluginOwned,
+        "夹具没有宿主 tempo map ⇒ 插件自管"
+    );
+    let editor = owner.editor_session().unwrap();
+    let (reply, rx) = mpsc::channel();
+    let (events, _) = mpsc::sync_channel(32);
+    let sink = crate::editor::session::UiSink {
+        view_id: "tempo-owned-diagnostic".into(),
+        reply,
+        events,
+        closed: Arc::new(AtomicBool::new(false)),
+    };
+    let call = |id, command: &str, args| {
+        editor
+            .enqueue(crate::editor::session::UiRequest {
+                id,
+                command: command.into(),
+                args,
+                sink: sink.clone(),
+                link: None,
+            })
+            .unwrap();
+        let response: Value = rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        assert_eq!(response["ok"], true, "{response}");
+        response["value"].clone()
+    };
+
+    let payload = call(
+        1,
+        "set_timeline_tempo_map",
+        json!({"tempoMap": [
+            {"id": "p0", "positionSec": 0.0, "bpm": 132.0, "numerator": 3, "denominator": 4,
+             "scale": {"key": "C", "name": null, "notes": null}},
+            {"id": "p4", "positionSec": 4.0, "bpm": 90.0, "numerator": 6, "denominator": 8,
+             "scale": {"key": "D", "name": null, "notes": null}},
+        ]}),
+    );
+    assert_eq!(payload["tempo_map"].as_array().map(Vec::len), Some(2));
+    assert_eq!(payload["bpm"], 132.0);
+    assert_eq!(payload["project"]["beats_per_bar"], 3);
+    assert_eq!(payload["project"]["time_signature_denominator"], 4);
+    let stored = document
+        .edits
+        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+        .tempo_map
+        .clone()
+        .expect("插件自管 map 必须写进文档级 EditState");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[1].bpm, 90.0);
+    assert_eq!(stored[1].position_sec, 4.0);
+    // 插件自管不写全局设置里的音阶点（那是 HostMap 的存储）。
+    assert!(crate::settings_store::settings()
+        .plugin_musical_context
+        .scale_points
+        .is_empty());
+
+    // set_transport 的 BPM 在 PluginOwned 下可写，并同步到 map 的 0 点。
+    let payload = call(2, "set_transport", json!({"bpm": 140.0}));
+    assert_eq!(payload["bpm"], 140.0);
+    let stored = document
+        .edits
+        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+        .tempo_map
+        .clone()
+        .unwrap();
+    assert_eq!(stored[0].bpm, 140.0);
+    assert_eq!(stored[1].bpm, 90.0, "只有 0 点跟着工程 BPM 走");
+
+    // set_project_timeline_settings 的拍号在 PluginOwned 下写 0 点与工程基准。
+    let payload = call(
+        3,
+        "set_project_timeline_settings",
+        json!({"beatsPerBar": 5, "timeSignatureDenominator": 8}),
+    );
+    assert_eq!(payload["project"]["beats_per_bar"], 5);
+    assert_eq!(payload["project"]["time_signature_denominator"], 8);
+    let stored = document
+        .edits
+        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+        .tempo_map
+        .clone()
+        .unwrap();
+    assert_eq!(stored[0].numerator, Some(5));
+    assert_eq!(stored[0].denominator, Some(8));
+
+    // 清空 ⇒ 回到无 tempo map（payload 也如实为 null）。
+    let payload = call(4, "set_timeline_tempo_map", json!({"tempoMap": null}));
     assert!(payload["tempo_map"].is_null());
+    assert!(document
+        .edits
+        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+        .tempo_map
+        .is_none());
 
     document.close();
 }
@@ -1100,4 +1225,280 @@ fn an_unsatisfiable_mipmap_stops_at_the_coarsest_level() {
     // 请求级别本身越界时也要被钳住。
     let (clamped, _) = mipmap_level_within_budget(9, |_| vec![0_u8; 8]);
     assert_eq!(clamped, MAX_MIPMAP_LEVEL);
+}
+
+/// **Capture 的本地 MIDI 导入**：片段是插件自有的 `capture-midi-*` 片段（默认不是
+/// 音高来源），tempo map 落在时间线上，且重载（捕获存储整份重建）之后仍在。
+#[test]
+fn capture_import_midi_as_take_creates_a_local_clip_that_survives_reload() {
+    crate::settings_store::test_support::reset();
+    let owner = Arc::new(crate::render::extension::ExtensionOwner::default());
+    owner.set_setup_sample_rate(48_000.0);
+    owner.note_binding_window_closed_without_ara();
+    let session = owner.editor_session().expect("capture session");
+    assert!(session.is_capture());
+    session.ensure_loaded(true).unwrap();
+
+    // 生成一份带速度变化的最小 SMF。
+    let mut data = hifishifter_kernel::midi_take::MidiTakeData::default();
+    data.notes
+        .push(hifishifter_kernel::midi_import::MidiNoteEvent {
+            start_sec: 0.0,
+            end_sec: 0.5,
+            note: 60.0,
+            velocity: 100,
+            channel: 0,
+            muted: false,
+            release_velocity: 0,
+        });
+    data.length_sec = 4.0;
+    data.source_bpm = 120.0;
+    data.ticks_per_beat = 480;
+    data.tempo_map = vec![
+        hifishifter_kernel::midi_take::MidiTempoEvent {
+            time_sec: 0.0,
+            bpm: 120.0,
+        },
+        hifishifter_kernel::midi_take::MidiTempoEvent {
+            time_sec: 2.0,
+            bpm: 90.0,
+        },
+    ];
+    data.time_signatures = vec![
+        hifishifter_kernel::midi_take::MidiTimeSignatureEvent {
+            time_sec: 0.0,
+            numerator: 4,
+            denominator: 4,
+        },
+        hifishifter_kernel::midi_take::MidiTimeSignatureEvent {
+            time_sec: 2.0,
+            numerator: 3,
+            denominator: 4,
+        },
+    ];
+    let bytes = hifishifter_kernel::midi_export::build_midi_take_bytes(&data, 120.0).unwrap();
+    let path = std::env::temp_dir().join(format!("hfs-capture-midi-{}.mid", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+
+    let payload = dispatch(
+        &session,
+        "import_midi_as_take",
+        json!({
+            "midiPath": path.to_string_lossy(),
+            "trackId": null,
+            "startSec": 0.0,
+            "multiTrackMerge": true,
+            "noteBpmMode": "midi",
+            "closeLeadingGap": false,
+            "midiPitchSource": false,
+            "importMidiAsTempoMap": true,
+            "importMidiTempo": true,
+            "importMidiTimeSignature": true,
+            "importMidiKeySignature": false,
+        }),
+    )
+    .unwrap_or_else(|error| panic!("import_midi_as_take failed: {error}"));
+    std::fs::remove_file(&path).ok();
+    assert_eq!(payload["ok"], true, "{payload}");
+    let created = payload["created_clip_ids"]
+        .as_array()
+        .expect("created clip ids");
+    assert_eq!(created.len(), 1);
+    let created_id = created[0].as_str().unwrap().to_owned();
+    assert!(
+        created_id.contains("capture-midi-"),
+        "本地 MIDI 片段的 id 必须是 capture-midi-*：{created_id}"
+    );
+    {
+        let timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        assert_eq!(timeline.clips.len(), 1);
+        let clip = &timeline.clips[0];
+        assert_eq!(clip.id, created_id);
+        assert!(clip.is_midi_take(), "必须写进真正的 midi_take");
+        assert!(clip.id.contains("capture-midi-"));
+        let take = clip.midi_take.as_ref().expect("midi take data");
+        assert!(!take.pitch_source.enabled, "导入默认不得启用音高来源");
+        assert_eq!(take.notes.len(), 1);
+        let track = timeline
+            .tracks
+            .iter()
+            .find(|track| track.id == clip.track_id)
+            .expect("new local MIDI track");
+        assert!(
+            track.id.contains("capture-midi-track-"),
+            "track id={}",
+            track.id
+        );
+        let map = timeline.tempo_map.as_ref().expect("tempo map written");
+        assert_eq!(map.len(), 2, "{map:?}");
+        assert!((map[1].bpm - 90.0).abs() < 0.01, "bpm={}", map[1].bpm);
+        assert!(
+            (map[1].position_sec - 2.0).abs() < 0.01,
+            "pos={}",
+            map[1].position_sec
+        );
+        // 持久化载荷：MIDI 片段与 tempo map 都要在。
+        let edits = crate::editor::capture_edits::capture(&timeline, &session.namespace);
+        assert_eq!(
+            edits.midi_clips.len(),
+            1,
+            "midi clip must be captured for persistence"
+        );
+        assert!(edits.tempo_map.is_some());
+    }
+
+    // 重载：捕获存储整份重建时间线；本地 MIDI 片段与 tempo map 必须仍在。
+    session.ensure_loaded(true).unwrap();
+    let reloaded_id = {
+        let timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        assert_eq!(
+            timeline.clips.len(),
+            1,
+            "reload must keep the local MIDI clip"
+        );
+        assert!(timeline.clips[0].is_midi_take());
+        assert!(
+            timeline.clips[0].id.ends_with(&created_id),
+            "reloaded id must keep the stable capture-midi id: {}",
+            timeline.clips[0].id
+        );
+        assert!(
+            timeline.tempo_map.is_some(),
+            "reload must keep the tempo map"
+        );
+        timeline.clips[0].id.clone()
+    };
+
+    // 【本地 MIDI 编辑走内核 midi_edit】与独立 App 同一份 apply_patch（含 CAS）。
+    let snapshot = dispatch(&session, "get_midi_take", json!({"clipId": reloaded_id})).unwrap();
+    let hash = snapshot["snapshot"]["contentHash"]
+        .as_str()
+        .expect("content hash")
+        .to_owned();
+    let edited = dispatch(
+        &session,
+        "edit_midi_take",
+        json!({
+            "clipId": reloaded_id,
+            "patch": {
+                "expectedHash": hash,
+                "ops": [{
+                    "type": "insert_notes",
+                    "notes": [{
+                        "start_sec": 1.0, "end_sec": 1.5, "note": 64.0,
+                        "velocity": 90, "channel": 0,
+                    }],
+                }],
+            },
+        }),
+    )
+    .unwrap();
+    assert_eq!(edited["ok"], true, "{edited}");
+    assert_eq!(edited["data"]["notes"].as_array().map(Vec::len), Some(2));
+    assert!(edited["contentHash"].is_string());
+    {
+        let timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        let clip = timeline
+            .clips
+            .iter()
+            .find(|clip| clip.id == reloaded_id)
+            .unwrap();
+        assert_eq!(
+            clip.midi_take.as_ref().unwrap().notes.len(),
+            2,
+            "local edit must land in the timeline's midi_take"
+        );
+    }
+    // 陈旧的 expectedHash ⇒ 冲突（返回快照，不写）。
+    let stale = dispatch(
+        &session,
+        "edit_midi_take",
+        json!({
+            "clipId": reloaded_id,
+            "patch": {
+                "expectedHash": "stale-hash",
+                "ops": [{"type": "remove_notes", "indices": [0]}],
+            },
+        }),
+    )
+    .unwrap();
+    assert_eq!(stale["ok"], false, "{stale}");
+    assert_eq!(stale["error"], "midi_take_conflict");
+    assert!(stale["snapshot"].is_object());
+
+    // 音高来源是派生规则：本地片段也可在导入后打开，且不改音符。
+    let toggled = dispatch(
+        &session,
+        "set_midi_pitch_source",
+        json!({
+            "clipId": reloaded_id,
+            "update": {"enabled": true},
+        }),
+    )
+    .unwrap();
+    assert_eq!(toggled["ok"], true, "{toggled}");
+    {
+        let timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        let clip = timeline
+            .clips
+            .iter()
+            .find(|clip| clip.id == reloaded_id)
+            .unwrap();
+        let take = clip.midi_take.as_ref().unwrap();
+        assert!(take.pitch_source.enabled);
+        assert_eq!(
+            take.notes.len(),
+            2,
+            "toggling the source must not touch notes"
+        );
+    }
+    session.close();
+}
+
+/// **tempoAuthority 是运行时读数**：宿主有 tempo map 就翻成 `host_map`，删掉就翻回
+/// `plugin`；bootstrap 必须如实带出（前端据此决定 BPM / 拍号是否只读）。
+#[test]
+fn tempo_authority_flips_with_the_host_tempo_map_and_reaches_the_bootstrap() {
+    let (model, owner, _identity) = crate::editor::session::tests::fixture();
+    let document = model.session();
+    let bootstrap =
+        crate::editor::gui::client::bootstrap_capabilities(Some(&owner), "tempo-authority-test");
+    assert_eq!(bootstrap["tempoAuthority"], "plugin");
+    assert_eq!(bootstrap["hostCapabilities"]["tempoMapWrite"], false);
+
+    // 权威翻转必须让视图定时器补发 bootstrap（否则前端还停在旧的只读/可编辑态）。
+    let _ = owner.take_bootstrap_changed();
+    document.set_host_tempo_map(Some(hifishifter_kernel::state::HostTempoMap {
+        tempo: vec![(0.0, 100.0)],
+        meter: vec![(0.0, 4, 4)],
+    }));
+    assert_eq!(
+        document.tempo_authority(),
+        hifishifter_kernel::state::TempoAuthority::HostMap
+    );
+    assert!(
+        owner.take_bootstrap_changed(),
+        "authority flip must schedule plugin_bootstrap_changed"
+    );
+    let bootstrap =
+        crate::editor::gui::client::bootstrap_capabilities(Some(&owner), "tempo-authority-test");
+    assert_eq!(bootstrap["tempoAuthority"], "host_map");
+
+    document.set_host_tempo_map(None);
+    assert_eq!(
+        document.tempo_authority(),
+        hifishifter_kernel::state::TempoAuthority::PluginOwned
+    );
+    let bootstrap =
+        crate::editor::gui::client::bootstrap_capabilities(Some(&owner), "tempo-authority-test");
+    assert_eq!(bootstrap["tempoAuthority"], "plugin");
+    document.close();
 }

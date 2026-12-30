@@ -61,3 +61,52 @@ test("missing native File bridge rejects without falling back to base64 or leaki
     expect(sent).toBe(0);
     host.dispose();
 });
+
+test("the MIDI file command shares the additional-objects channel with the same one-file budget", async () => {
+    const received = new Set<(event: { data: unknown }) => void>();
+    let message: unknown;
+    let objects: File[] = [];
+    const port: WebViewMessagePort = {
+        postMessage: () => {
+            throw new Error("wrong JSON transport");
+        },
+        postMessageWithAdditionalObjects: (m, files) => {
+            message = m;
+            objects = files;
+        },
+        addEventListener: (_name, fn) => {
+            received.add(fn);
+        },
+        removeEventListener: (_name, fn) => {
+            received.delete(fn);
+        },
+    };
+    const host = createPluginHost(port, { version: 1, viewId: "midi-file-view" });
+    const file = new File([new Uint8Array(64)], "melody.mid");
+    const pending = host.invoke("import_native_midi_file", { trackId: null, startSec: 0 }, [file]);
+    expect(objects).toEqual([file]);
+    expect(message).toEqual({
+        version: 1,
+        viewId: "midi-file-view",
+        id: 1,
+        command: "import_native_midi_file",
+        args: { trackId: null, startSec: 0 },
+    });
+    // 多于一个文件仍然被拒：通道一次只传一个 File。
+    await expect(host.invoke("import_native_midi_file", {}, [file, file])).rejects.toThrow(
+        "Native File import unavailable",
+    );
+    received.forEach((fn) =>
+        fn({
+            data: {
+                version: 1,
+                viewId: "midi-file-view",
+                id: 1,
+                ok: true,
+                value: { ok: true },
+            },
+        }),
+    );
+    await expect(pending).resolves.toEqual({ ok: true });
+    host.dispose();
+});

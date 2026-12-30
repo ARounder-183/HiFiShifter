@@ -233,6 +233,23 @@ impl EditorSession {
         let fades = document.ui_fade_projection().ok();
         let reverse_paths = self.loaded.lock_or_recover().reverse_paths.clone();
         // 这一轮淡变发布的读数（在时间线作用域里算，出了作用域再写日志）。
+        // 【先重算音乐投影：必须在持时间线锁之前】`project_plugin_musical_context_locked`
+        // 要锁 `document.edits`，而 actor 的写入路径按 `edits → timeline` 取锁 ——
+        // 持编辑器时间线锁再取 edits 是反向嵌套（ABBA 死锁）。所以先在临时时间线上算
+        // 出投影（不持任何时间线锁），再只持时间线锁拷两个字段。
+        // 【为什么每轮都做】`set_host_tempo_map` 只写文档的槽；时间线的 `tempo_map` 由
+        // 这里按缓存键重算 —— 否则宿主改速度后网格要等到下一次完整重载才动。
+        let musical_projection = {
+            let plugin_tempo_map = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .tempo_map
+                .clone();
+            let mut scratch = hifishifter_kernel::state::TimelineState::default();
+            document
+                .project_plugin_musical_context_locked(&mut scratch, plugin_tempo_map.as_deref());
+            scratch
+        };
         let mut fade_readout: Option<FadeReadout> = None;
         {
             let mut timeline = self
@@ -244,6 +261,8 @@ impl EditorSession {
             // 与 `ensure_loaded` 同一条不变量：清单之后必须补一次事实投影，
             // 否则增量刷新会把已经复原的正向窗口重新打回镜像。
             document.project_host_take_facts_locked(&mut timeline);
+            timeline.project_scale_notes = musical_projection.project_scale_notes;
+            timeline.tempo_map = musical_projection.tempo_map;
             Self::restore_materialized_source_paths(&mut timeline, &reverse_paths);
             self.retain_display_waveforms(&mut timeline, true);
             // 【补丁，不是替换】见 `FadeProjection`：只有这一轮宿主几何真的说得出来的

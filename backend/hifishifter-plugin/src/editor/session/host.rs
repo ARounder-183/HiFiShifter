@@ -229,6 +229,7 @@ impl EditorSession {
             || !timeline.project_scale_notes.is_empty()
             || timeline.tempo_map.is_some()
             || !timeline.disabled_group_ids.is_empty()
+            || timeline.clips.iter().any(|clip| clip.is_midi_take())
             || timeline.clips.iter().any(|clip| {
                 clip.takes
                     .iter()
@@ -440,11 +441,40 @@ impl EditorSession {
                 }
             }
         }
-        // 宿主音乐上下文：BPM 与拍号都来自 VST3 进程上下文，同为**只读**的宿主权威
-        // 读数。两者各自取锁（不嵌套），最后合成一次变更通知 —— 一次回调触发两次
-        // 刷新会让 GUI 做两遍工作。
-        let tempo_changed = match document.clock.tempo() {
-            Some(tempo) => {
+        // 宿主音乐上下文：**完整 tempo map 优先，单点读数只是种子**（§3.6.1）。
+        // 时间线上已有 tempo_map（宿主 map 或插件自管 map 的投影）时，0 位置点就是
+        // BPM / 拍号的权威；没有 map 才读 VST3 进程上下文的单点值。两者各自取锁
+        // （不嵌套），最后合成一次变更通知 —— 一次回调触发两次刷新会让 GUI 做两遍工作。
+        let projected_head = {
+            let timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            timeline
+                .tempo_map
+                .as_ref()
+                .and_then(|map| map.first())
+                .map(|first| (Some(first.bpm), first.numerator.zip(first.denominator)))
+        };
+        let (tempo_seed, meter_seed) = match projected_head {
+            Some((bpm, meter)) => (
+                bpm,
+                meter.or_else(|| {
+                    document
+                        .clock
+                        .time_signature()
+                        .map(|(numerator, denominator)| (numerator as u32, denominator as u32))
+                }),
+            ),
+            None => (
+                document.clock.tempo(),
+                document
+                    .clock
+                    .time_signature()
+                    .map(|(numerator, denominator)| (numerator as u32, denominator as u32)),
+            ),
+        };
+        let tempo_changed = match tempo_seed {
+            Some(tempo) if tempo.is_finite() && tempo > 0.0 => {
                 let mut timeline = self
                     .timeline
                     .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
@@ -452,18 +482,18 @@ impl EditorSession {
                 timeline.bpm = tempo;
                 changed
             }
-            None => false,
+            _ => false,
         };
         // 【为什么拍号也写进来】此前只有 BPM 被下发，拍号虽然早在 `audio_abi` 的
         // 进程上下文里解析好了，却从来没人读 —— 于是插件里的拍号永远是工程默认值，
         // 而用户改不了它（那是宿主的东西）。读出来至少让界面说的是实话。
-        let meter_changed = match document.clock.time_signature() {
+        let meter_changed = match meter_seed {
             Some((numerator, denominator)) => {
                 let mut project = self.project.lock_or_recover();
                 // 与 `normalize_tempo_map` 同口径地夹取，不让宿主读数的越界值
                 // 进入工程状态。
-                let numerator = (numerator as u32).clamp(1, 32);
-                let denominator = (denominator as u32).clamp(1, 32);
+                let numerator = numerator.clamp(1, 32);
+                let denominator = denominator.clamp(1, 32);
                 let changed = project.beats_per_bar != numerator
                     || project.time_signature_denominator != denominator;
                 project.beats_per_bar = numerator;

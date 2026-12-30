@@ -17,7 +17,7 @@ impl ExtensionOwner {
             ));
         }
         let keys = self.assigned_regions().map_err(|e| e.to_string())?;
-        let mut timeline = self.assigned_timeline(document)?;
+        let mut timeline = self.assigned_timeline(document, edits.tempo_map.as_deref())?;
         // 所有授权轨道保留原kernel的全局solo/父链判定，clip仍只有本renderer分配区域。
         //
         // 【为什么不再直接调 `workspace_timeline_locked`】本函数只要它的 `.tracks`，
@@ -195,6 +195,7 @@ impl ExtensionOwner {
     pub(super) fn assigned_timeline(
         &self,
         document: &super::document::DocumentSession,
+        plugin_tempo_map: Option<&[hifishifter_kernel::state::TempoPointData]>,
     ) -> Result<hifishifter_kernel::state::TimelineState, String> {
         let keys = self.assigned_regions().map_err(|e| e.to_string())?;
         // 身份缺席时按 region key 派生（见 `clip_id_for`）：region 分配早于
@@ -238,7 +239,7 @@ impl ExtensionOwner {
         // 的 clip 分支：它克隆原始 ARA 时间线后只借用后者的 `tracks`。所以只在
         // `workspace_timeline_locked` 里播种，渲染拿到的仍是默认 C 大调 ——
         // 正是"界面显示 Gb、内核按 C 渲染"那条缺陷。
-        document.project_plugin_musical_context_locked(&mut timeline);
+        document.project_plugin_musical_context_locked(&mut timeline, plugin_tempo_map);
         timeline.clips.retain(|clip| ids.contains(&clip.id));
         // 被分配了 sequence、当前却没有 clip 的轨道仍然留下：空 folder 轨、只有静音
         // item 或 PCM 尚未授权的子轨都属此类，而它们本该是**参数根** —— 与

@@ -173,6 +173,10 @@ pub fn import_midi_as_take(
     clipboard_guid: Option<String>,
     close_leading_gap: Option<bool>,
     midi_pitch_source: Option<bool>,
+    import_midi_as_tempo_map: Option<bool>,
+    import_midi_tempo: Option<bool>,
+    import_midi_time_signature: Option<bool>,
+    import_midi_key_signature: Option<bool>,
 ) -> crate::models::TimelineStatePayload {
     {
         // 【panic 守卫】同步命令在 WebView IPC 线程内联执行：panic 越过
@@ -194,6 +198,10 @@ pub fn import_midi_as_take(
                     clipboard_guid,
                     close_leading_gap,
                     midi_pitch_source,
+                    import_midi_as_tempo_map,
+                    import_midi_tempo,
+                    import_midi_time_signature,
+                    import_midi_key_signature,
                 )
             },
         )

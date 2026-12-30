@@ -27,6 +27,7 @@ import {
     type TransportSample,
 } from "./features/session/sessionSlice/extraReducers/transport";
 import { getPluginHost } from "./services/pluginHost";
+import { detectExternalPathAction } from "./components/layout/timeline/dnd";
 import {
     completePendingImport,
     importAudioAtPosition,
@@ -99,8 +100,7 @@ import {
     persistUiSettings,
     recordCommandPaletteRecent,
     toggleAutoScroll,
-    importMidiDirectRemote,
-    importMidiAsClip,
+    runMidiDirectImport,
 } from "./features/session/sessionSlice";
 import { resolveTransportShortcutCommand } from "./features/session/transportShortcuts";
 import { commandIdForActionId } from "./features/commandPalette/actionCommands";
@@ -675,7 +675,7 @@ function AppInner() {
      */
     const importMidiDirectly = useCallback(
         async (midiPath: string, trackId: string | null, startSec: number) => {
-            await dispatch(importMidiDirectRemote({ midiPath, trackId, startSec })).unwrap();
+            await dispatch(runMidiDirectImport({ midiPath, trackId, startSec })).unwrap();
         },
         [dispatch],
     );
@@ -3074,12 +3074,27 @@ function AppInner() {
             // （见 `importAudioAtPosition` 的三态说明）；拖放落点没有指定轨道时必须留空，
             // 否则插件里每拖一个文件就多一条宿主轨。
             const trackId = session.selectedTrackId ?? undefined;
-            if (paths.length === 1) {
-                void dispatch(importAudioAtPosition({ audioPath: paths[0], trackId, startSec }));
-            } else {
+            // 【按类型分流】此前 paths 一律按音频导入 —— .mid 于是在宿主 source 层被拒
+            // （`source must be nonempty time-based audio, not MIDI`）。MIDI 走统一入口。
+            const midiPaths = paths.filter((p) => detectExternalPathAction(p) === "importMidi");
+            const audioPaths = paths.filter((p) => detectExternalPathAction(p) === "importAudio");
+            for (const midiPath of midiPaths) {
+                void dispatch(
+                    runMidiDirectImport({
+                        midiPath,
+                        trackId: session.selectedTrackId ?? null,
+                        startSec,
+                    }),
+                );
+            }
+            if (audioPaths.length === 1) {
+                void dispatch(
+                    importAudioAtPosition({ audioPath: audioPaths[0], trackId, startSec }),
+                );
+            } else if (audioPaths.length > 1) {
                 void dispatch(
                     importMultipleAudioAtPosition({
-                        audioPaths: paths,
+                        audioPaths,
                         mode: "across-tracks",
                         trackId,
                         startSec,
@@ -3542,16 +3557,20 @@ function AppInner() {
                 onConfirm={(selection) => {
                     const path = tempoMapImportPath;
                     if (!path) return;
+                    // 【同一条管线】「从 MIDI 导入速度映射」= 「导入 MIDI」+ 写 tempo map：
+                    // 走统一入口，片段形状与「导入 MIDI」逐字段相同（midi_take、不启用
+                    // 音高参考）；不再走旧的 import_midi_as_clip（插件里根本没有那条命令）。
+                    const session = store.getState().session;
                     void dispatch(
-                        importMidiAsClip({
+                        runMidiDirectImport({
                             midiPath: path,
-                            trackIndices: [],
-                            // 导入速度映射时音符时间沿用文件自身速度（不做全局缩放）。
-                            noteBpmMode: "midi",
-                            importAsTempoMap: true,
-                            importTempo: selection.tempo,
-                            importTimeSignature: selection.timeSignature,
-                            importKeySignature: selection.keySignature,
+                            trackId: session.selectedTrackId ?? null,
+                            startSec: session.playheadSec ?? 0,
+                            tempoMap: {
+                                tempo: selection.tempo,
+                                timeSignature: selection.timeSignature,
+                                keySignature: selection.keySignature,
+                            },
                         }),
                     );
                 }}

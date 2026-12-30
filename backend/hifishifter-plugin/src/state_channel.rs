@@ -127,6 +127,13 @@ pub struct EditState {
     /// 插件自有、宿主表达不到的逐片段属性（颜色 / 共振峰变形）。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clip_local: BTreeMap<String, ClipLocalState>,
+    /// 插件自管的 Tempo Map（文档级）。
+    ///
+    /// 【什么时候有值】TempoAuthority 是 PluginOwned（宿主没有完整 tempo map）时，
+    /// 用户在插件里编辑的 BPM / 拍号 / 音阶变化点存在这里。宿主有 map 时这里是
+    /// `None` —— 宿主权威，插件不存第二份真相。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo_map: Option<Vec<hifishifter_kernel::state::TempoPointData>>,
     /// 插件自有、宿主表达不到的音节分析缓存。
     ///
     /// 键必须同时含 Clip 与 Take 身份：ARA 的 clip 会在每次 `ensure_loaded` 中

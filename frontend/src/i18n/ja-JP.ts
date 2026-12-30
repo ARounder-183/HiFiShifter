@@ -2461,6 +2461,8 @@ export const jaJP = {
     plugin_daw_controlled_reason:
         "ホストが制御します。ファイル、クリップのジオメトリ、テンポ、拍子、再生はホスト側で操作してください",
     cap_reason_host_owns: "この操作はホストが担当します（プラグインは引き受けません）",
+    cap_reason_host_tempo_map:
+        "ホストプロジェクトのテンポマップで決まります。ホスト側で変更してください",
     cap_reason_unsupported_by_host: "現在のホストはこのインターフェースを提供していません",
     cap_reason_app_only: "スタンドアロン版でのみ使用できます",
     cap_reason_plugin_only: "プラグインでのみ使用できます",

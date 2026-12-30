@@ -1817,40 +1817,12 @@ impl MusicalContexts for ModelHandle {
 /// VST3 `ProcessContext` 的**单点** tempo —— 带 tempo map 的工程里，小节/拍网格与
 /// musical-time 投影只有 playhead 处是对的。而 `Tempo` / `BarSignatures` 是 ARA 2.0 的
 /// 一等内容类型（`ARAContentTempoEntry` / `ARAContentBarSignature`），拿得到就该用。
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct HostTempoMap {
-    /// `(位置秒, BPM)`，按位置升序。
-    pub tempo: Vec<(f64, f64)>,
-    /// `(位置秒, 分子, 分母)`，按位置升序。
-    pub meter: Vec<(f64, u32, u32)>,
-}
-
-impl HostTempoMap {
-    /// 指定时刻的 BPM（取不晚于该时刻的最后一个点；早于第一个点则取第一个）。
-    pub(crate) fn bpm_at(&self, position_sec: f64) -> Option<f64> {
-        self.tempo
-            .iter()
-            .rev()
-            .find(|(at, _)| *at <= position_sec + 1e-9)
-            .or_else(|| self.tempo.first())
-            .map(|(_, bpm)| *bpm)
-    }
-
-    /// 指定时刻的拍号（同上口径）。
-    pub(crate) fn meter_at(&self, position_sec: f64) -> Option<(u32, u32)> {
-        self.meter
-            .iter()
-            .rev()
-            .find(|(at, _, _)| *at <= position_sec + 1e-9)
-            .or_else(|| self.meter.first())
-            .map(|(_, numerator, denominator)| (*numerator, *denominator))
-    }
-
-    /// 是否含任何可用读数。
-    pub(crate) fn is_empty(&self) -> bool {
-        self.tempo.is_empty() && self.meter.is_empty()
-    }
-}
+/// 宿主经 ARA 音乐上下文给出的**真实** tempo map 与拍号。
+///
+/// 【为什么是 re-export】它与 REAPER 原生 markers 读取共用同一份结构（内核的
+/// `HostTempoMap`）—— 两份同形类型必然漂移，而 `compose_plugin_tempo_map` 是
+/// 内核里的纯函数，要能独立单测。
+pub(crate) use hifishifter_kernel::state::HostTempoMap;
 
 /// 把"四分音符位置"换算成秒。
 ///

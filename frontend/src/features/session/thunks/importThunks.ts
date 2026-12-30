@@ -25,9 +25,18 @@ import {
 import { computeClipNormalizationGain } from "../clipNormalization";
 import { trackNameForMedia } from "../mediaTrackName";
 import { waveformMipmapStore } from "../../../utils/waveformMipmapStore";
-import { hostMode, isPluginMode } from "../../../services/hostCapabilities";
+import {
+    canCreateHostMidi,
+    canCreateLocalMidi,
+    hostMode,
+    isPluginMode,
+} from "../../../services/hostCapabilities";
 import { paramsApi } from "../../../services/api/params";
-import { MIDI_DIRECT_IMPORT, planMidiDirectImport } from "../../timeline/midiImport";
+import {
+    MIDI_DIRECT_IMPORT,
+    planMidiDirectImport,
+    type MidiDirectImportOptions,
+} from "../../timeline/midiImport";
 import { getPluginHost } from "../../../services/pluginHost";
 import { reportFrontendError } from "../../../services/frontendErrorLog";
 import type { TimelineResult } from "../../../types/api";
@@ -1471,7 +1480,7 @@ export const importMidiAsClip = createAsyncThunk(
                 (getState() as { session: SessionState }).session.clips.map((c) => c.id),
             );
             let targetTrackId: string | undefined;
-            if (payload.trackId === null || payload.trackId === undefined) {
+            if (!isPluginMode() && (payload.trackId === null || payload.trackId === undefined)) {
                 const state = getState() as { session: SessionState };
                 const beforeIds = new Set(state.session.tracks.map((t) => t.id));
                 const added = await dispatch(
@@ -1483,7 +1492,9 @@ export const importMidiAsClip = createAsyncThunk(
                     added.tracks[added.tracks.length - 1]?.id ??
                     undefined;
             } else {
-                targetTrackId = payload.trackId;
+                // 插件（Capture 本地片段）：没有 `add_track` 命令；trackId 为空时由
+                // 后端自建一条 `capture-midi-track-*`（见 import_midi_as_take 的本地实现）。
+                targetTrackId = payload.trackId ?? undefined;
             }
             // 建轨在途期间被撤销：不要继续往即将消失的轨道上灌 clip。
             if (isImportCancelled(importGen)) {
@@ -1503,6 +1514,10 @@ export const importMidiAsClip = createAsyncThunk(
                       payload.clipboardGuid,
                       payload.closeLeadingGap,
                       payload.midiPitchSource ?? false,
+                      payload.importAsTempoMap,
+                      payload.importTempo,
+                      payload.importTimeSignature,
+                      payload.importKeySignature,
                   )
                 : await webApi.importMidiAsClip(
                       payload.midiPath,
@@ -1525,9 +1540,13 @@ export const importMidiAsClip = createAsyncThunk(
                 return { ok: true, canceled: true, imported: null, newClipIds: [] as string[] };
             }
             if (!(imported as { ok?: boolean }).ok) {
+                // 【不要把所有失败都说成同一个码】后端把原因放在 `error` 字段
+                // （`missing_files` 只是旧协议的名字）。此前只读 `missing_files`，
+                // 于是「宿主 tempo map 只读」这类结构化拒绝全被折叠成
+                // `import_midi_clip_failed` —— 用户看不到下一步。
+                const failure = imported as { error?: string; missing_files?: string[] };
                 const errMsg =
-                    (imported as { missing_files?: string[] }).missing_files?.[0] ??
-                    "import_midi_clip_failed";
+                    failure.missing_files?.[0] ?? failure.error ?? "import_midi_clip_failed";
                 return rejectWithValue(errMsg);
             }
             const result = imported as { clips?: Array<{ id?: string }> };
@@ -1560,10 +1579,7 @@ export const importMidiAsClip = createAsyncThunk(
  */
 export const importMidiDirectRemote = createAsyncThunk(
     "session/importMidiDirectRemote",
-    async (
-        payload: { midiPath: string; trackId: string | null; startSec: number },
-        { dispatch },
-    ) => {
+    async (payload: MidiDirectImportOptions, { dispatch }) => {
         const listed = await paramsApi.getMidiTracks(payload.midiPath);
         const plan = listed.ok
             ? planMidiDirectImport({
@@ -1578,32 +1594,84 @@ export const importMidiDirectRemote = createAsyncThunk(
             return { ok: false as const, clipId: null, trackCount: 0, notesCount: 0 };
         }
 
+        // 速度映射只是「同一个导入 + 写 map」：三个开关直接透传（未给 = 不写）。
+        const tempo = payload.tempoMap;
+        const importAsTempoMap = tempo != null;
+        const importTempo = tempo?.tempo;
+        const importTimeSignature = tempo?.timeSignature;
+        const importKeySignature = tempo?.keySignature;
+
         if (hostMode() === "plugin") {
-            const created = await webApi.importMidiAsHostTake(
-                plan.midiPath,
-                plan.trackIndices,
-                plan.trackId ?? undefined,
-                plan.startSec,
-                MIDI_DIRECT_IMPORT.multiTrackMerge,
-                MIDI_DIRECT_IMPORT.noteBpmMode,
-                undefined,
-                false,
-                undefined,
-                MIDI_DIRECT_IMPORT.closeLeadingGap,
-                MIDI_DIRECT_IMPORT.midiPitchSource,
-            );
-            /*
-             * 【只带回身份，不碰工作台】宿主已经在自己的工程里造出了 item，并会
-             * 把新清单推给我们（这条命令在宿主侧会追加一次 `get_timeline_state`）。
-             * 这里只把「新建的是哪一条」如实交出去 —— 打开编辑器是用户的动作
-             * （双击片段），不是导入的副作用（产品决定：导入不自动打开编辑器）。
-             */
-            const createdClipId = (created as { imported_clip_id?: string }).imported_clip_id;
+            if (canCreateHostMidi()) {
+                const created = await webApi.importMidiAsHostTake(
+                    plan.midiPath,
+                    plan.trackIndices,
+                    plan.trackId ?? undefined,
+                    plan.startSec,
+                    MIDI_DIRECT_IMPORT.multiTrackMerge,
+                    MIDI_DIRECT_IMPORT.noteBpmMode,
+                    undefined,
+                    false,
+                    undefined,
+                    MIDI_DIRECT_IMPORT.closeLeadingGap,
+                    MIDI_DIRECT_IMPORT.midiPitchSource,
+                    importAsTempoMap,
+                    importTempo,
+                    importTimeSignature,
+                    importKeySignature,
+                );
+                /*
+                 * 【只带回身份，不碰工作台】宿主已经在自己的工程里造出了 item，并会
+                 * 把新清单推给我们（这条命令在宿主侧会追加一次 `get_timeline_state`）。
+                 * 这里只把「新建的是哪一条」如实交出去 —— 打开编辑器是用户的动作
+                 * （双击片段），不是导入的副作用（产品决定：导入不自动打开编辑器）。
+                 */
+                const createdClipId = (created as { imported_clip_id?: string }).imported_clip_id;
+                return {
+                    ok: true as const,
+                    clipId: createdClipId ?? null,
+                    trackCount: plan.trackIndices.length,
+                    notesCount: plan.notesCount,
+                };
+            }
+            if (canCreateLocalMidi()) {
+                // Capture：宿主没有 MIDI item 概念，落到插件自有的本地 MIDI 片段
+                // （`CaptureEdits.midi_clips`）—— 与独立 App 走同一个 thunk。
+                const result = await dispatch(
+                    importMidiAsClip({
+                        midiPath: plan.midiPath,
+                        trackIndices: plan.trackIndices,
+                        trackId: plan.trackId,
+                        startSec: plan.startSec,
+                        fillGaps: MIDI_DIRECT_IMPORT.fillGaps,
+                        multiTrackMerge: MIDI_DIRECT_IMPORT.multiTrackMerge,
+                        noteBpmMode: MIDI_DIRECT_IMPORT.noteBpmMode,
+                        closeLeadingGap: MIDI_DIRECT_IMPORT.closeLeadingGap,
+                        asMidiTake: MIDI_DIRECT_IMPORT.asMidiTake,
+                        midiPitchSource: MIDI_DIRECT_IMPORT.midiPitchSource,
+                        importAsTempoMap,
+                        importTempo,
+                        importTimeSignature,
+                        importKeySignature,
+                    }),
+                ).unwrap();
+                const clipId =
+                    (result as { newClipIds?: string[] } | null)?.newClipIds?.[0] ?? null;
+                return {
+                    ok: true as const,
+                    clipId,
+                    trackCount: plan.trackIndices.length,
+                    notesCount: plan.notesCount,
+                };
+            }
+            // 两种落点都没有（旧宿主 / 无 MIDI 能力的 ARA-only）：显式失败，不再
+            // 静默走一条必失败的命令。
             return {
-                ok: true as const,
-                clipId: createdClipId ?? null,
-                trackCount: plan.trackIndices.length,
-                notesCount: plan.notesCount,
+                ok: false as const,
+                clipId: null,
+                trackCount: 0,
+                notesCount: 0,
+                error: "midi_import_unavailable" as const,
             };
         }
 
@@ -1619,6 +1687,10 @@ export const importMidiDirectRemote = createAsyncThunk(
                 closeLeadingGap: MIDI_DIRECT_IMPORT.closeLeadingGap,
                 asMidiTake: MIDI_DIRECT_IMPORT.asMidiTake,
                 midiPitchSource: MIDI_DIRECT_IMPORT.midiPitchSource,
+                importAsTempoMap,
+                importTempo,
+                importTimeSignature,
+                importKeySignature,
             }),
         ).unwrap();
         const clipId = (result as { newClipIds?: string[] } | null)?.newClipIds?.[0] ?? null;
@@ -1628,5 +1700,60 @@ export const importMidiDirectRemote = createAsyncThunk(
             trackCount: plan.trackIndices.length,
             notesCount: plan.notesCount,
         };
+    },
+);
+
+/**
+ * **统一 MIDI 直接导入入口**：`文件 → 导入 MIDI` 与 `文件 → 从 MIDI 导入速度映射`
+ * 共用这一条（唯一差别是后者多带 `tempoMap` 三个开关）。
+ *
+ * 【为什么两个菜单必须同一条】此前「速度映射」走旧的 `import_midi_as_clip`，与
+ * 「导入 MIDI」的 `import_midi_as_take` 是两条实现 —— 前者建的是旧式音高参考块，
+ * 插件里更是根本没有那条命令（`import_midi_clip_failed`）。
+ */
+export const runMidiDirectImport = createAsyncThunk(
+    "session/runMidiDirectImport",
+    async (payload: MidiDirectImportOptions, { dispatch }) => {
+        return await dispatch(importMidiDirectRemote(payload)).unwrap();
+    },
+);
+
+/**
+ * 插件 DOM 拖放的 MIDI `File` 对象（WebView2 的 File 没有磁盘 path）。
+ *
+ * 平台桥（`editor/gui/windows.rs`）从 WebView2 的 `AdditionalObjects` 取真实路径，
+ * 再按能力路由到宿主 MIDI item 或 Capture 本地片段。
+ */
+export const importMidiFileObject = createAsyncThunk(
+    "session/importMidiFileObject",
+    async (
+        payload: { file: File; trackId: string | null; startSec: number },
+        { dispatch, rejectWithValue },
+    ) => {
+        const host = getPluginHost();
+        if (!host) return rejectWithValue("midi_file_import_unavailable");
+        try {
+            const result = await host.invoke<TimelineResult & { ok?: boolean; error?: string }>(
+                "import_native_midi_file",
+                {
+                    trackId: payload.trackId,
+                    startSec: payload.startSec,
+                    multiTrackMerge: MIDI_DIRECT_IMPORT.multiTrackMerge,
+                    noteBpmMode: MIDI_DIRECT_IMPORT.noteBpmMode,
+                    closeLeadingGap: MIDI_DIRECT_IMPORT.closeLeadingGap,
+                    midiPitchSource: MIDI_DIRECT_IMPORT.midiPitchSource,
+                },
+                [payload.file],
+            );
+            if ((result as { ok?: boolean }).ok === false) {
+                return rejectWithValue(
+                    String((result as { error?: string }).error ?? "midi_import_failed"),
+                );
+            }
+            dispatch(applyTimelinePayload(result));
+            return result;
+        } catch (err) {
+            return rejectWithValue(err instanceof Error ? err.message : "midi_import_failed");
+        }
     },
 );

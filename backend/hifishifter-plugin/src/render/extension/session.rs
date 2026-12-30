@@ -972,7 +972,12 @@ impl ExtensionOwner {
             self.note_restore_waiting("host-timeline-not-ready");
             return Ok(());
         }
-        let host = self.assigned_timeline(document)?;
+        let plugin_tempo_map = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .tempo_map
+            .clone();
+        let host = self.assigned_timeline(document, plugin_tempo_map.as_deref())?;
         if host.tracks.is_empty() {
             // 空轨组件仍能恢复私有参数分组；不借零音频scope恢复其它轨的源曲线。
             if saved.params.is_empty() && saved.tracks.is_empty() && saved.authority.is_pristine() {
@@ -1159,7 +1164,12 @@ impl ExtensionOwner {
                     ),
                 );
             } else {
-                match self.assigned_timeline(&document) {
+                let plugin_tempo_map = document
+                    .edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                    .tempo_map
+                    .clone();
+                match self.assigned_timeline(&document, plugin_tempo_map.as_deref()) {
                     Ok(host) => {
                         let allowed: BTreeSet<_> =
                             host.tracks.iter().map(|t| t.id.clone()).collect();

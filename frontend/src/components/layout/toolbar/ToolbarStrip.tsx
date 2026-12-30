@@ -15,7 +15,11 @@
  * 可竖向滚动的面板，每个可点控件抬到 `--qt-hit-min`（触摸 44px）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { isPluginMode, canControlHostTransport } from "../../../services/hostCapabilities";
+import {
+    isPluginMode,
+    canControlHostTransport,
+    canEditTempoMapTempo,
+} from "../../../services/hostCapabilities";
 import { Flex, Select, TextField, Box } from "@radix-ui/themes";
 import { CheckIcon, PauseIcon, Pencil1Icon, PlayIcon, StopIcon } from "@radix-ui/react-icons";
 import { useAppDispatch, useAppSelector } from "../../../app/hooks";
@@ -958,10 +962,11 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
                         </AppAnchoredMenu>
                     </Box>
                 )}
-                {/* BPM 与拍号是**宿主权威读数**，插件里改不了。
-                    此前是两个禁用输入框 —— 宿主窗口本来就窄，一个按不动的输入框
-                    既占位又暗示"本来能改"；REAPER 自己的工具栏上就显示着这两个值。 */}
-                {!isPluginMode() && (
+                {/* BPM 与拍号：宿主有完整 tempo map 时是**宿主权威读数**（插件里改不了，
+                    此前是两个禁用输入框 —— 宿主窗口本来就窄，一个按不动的输入框既占位又
+                    暗示"本来能改"）；宿主没有 map 时插件自管，可以改（见
+                    `canEditTempoMapTempo`）。 */}
+                {(!isPluginMode() || canEditTempoMapTempo()) && (
                     <>
                         <span className="hs-type-muted">{t("common_bpm")}:</span>
                         <TextField.Root
@@ -1009,8 +1014,8 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
                         />
                     </>
                 )}
-                {/* 拍号同上：宿主权威读数，插件里改不了，REAPER 自己会显示。 */}
-                {!isPluginMode() && (
+                {/* 拍号同上：宿主 tempo map 权威时只读，否则插件自管可编辑。 */}
+                {(!isPluginMode() || canEditTempoMapTempo()) && (
                     <>
                         <span className="hs-type-muted">{t("time_signature")}:</span>
                         <Flex align="center" gap="1">

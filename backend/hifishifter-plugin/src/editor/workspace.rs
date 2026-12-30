@@ -2910,48 +2910,50 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
     /// 【为什么用缓存】本函数在每次 `workspace_timeline_locked` 里跑（渲染与 GUI
     /// 两条路径都经过它），而 `settings()` 会克隆整份 `UiSettings`。命中缓存时
     /// 只付一次原子读 + 一次互斥。
-    pub(crate) fn project_plugin_musical_context_locked(&self, timeline: &mut TimelineState) {
+    pub(crate) fn project_plugin_musical_context_locked(
+        &self,
+        timeline: &mut TimelineState,
+        plugin_tempo_map: Option<&[hifishifter_kernel::state::TempoPointData]>,
+    ) {
         let host_tempo_map = self.host_tempo_map.lock_or_recover().clone();
+        // 【为什么由调用方传入 EditState 的 tempo map】宿主没有 tempo map 时（TempoAuthority::
+        // PluginOwned）用户编辑的 BPM / 拍号存在文档级 EditState 里；它是投影的输入。
+        // 【为什么不在本函数里取 edits 锁】文档锁序是 `transaction → edits → timeline`，
+        // 而 `workspace_view` / `workspace_snapshot` / `workspace_projection_locked` 都
+        // 已经持有 `edits` 再调进来 —— 这里再取一次同一把非重入锁就是自死锁。
+        let plugin_tempo_map =
+            plugin_tempo_map.map(<[hifishifter_kernel::state::TempoPointData]>::to_vec);
         let key = crate::render::document::MusicalProjectionKey::new(
             crate::settings_store::revision(),
             *self.host_meter.lock_or_recover(),
             host_tempo_map.clone(),
+            plugin_tempo_map.clone(),
         );
         let mut cache = self.musical_projection.lock_or_recover();
         if cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
             let musical = crate::settings_store::settings().plugin_musical_context;
             let meter = *self.host_meter.lock_or_recover();
-            let (project_scale_notes, tempo_map) =
-                hifishifter_kernel::state::plugin_musical_projection(
-                    &musical,
-                    meter.bpm,
-                    meter.numerator,
-                    meter.denominator,
-                );
-            // 【为什么要在这里覆盖】内核按**单点**宿主 bpm 给每个音阶点填速度。宿主经
-            // ARA 给出多点 tempo map 时，那个单点值只在 playhead 处对 —— 每个点应当取
-            // **该点位置处**的宿主速度。这里在插件侧按位置逐点改写，因此不需要改内核的
-            // 投影签名（它仍然负责音阶点的生成与排序）。
-            let tempo_map = match (tempo_map, host_tempo_map.as_ref()) {
-                (Some(mut points), Some(host_map)) => {
-                    for point in &mut points {
-                        if let Some(bpm) = host_map.bpm_at(point.position_sec) {
-                            if bpm.is_finite() && bpm > 0.0 {
-                                point.bpm = bpm;
-                            }
-                        }
-                        // 拍号同理：取该点位置处的宿主拍号，而不是全曲一个。
-                        if let Some((numerator, denominator)) =
-                            host_map.meter_at(point.position_sec)
-                        {
-                            point.numerator = Some(numerator);
-                            point.denominator = Some(denominator);
-                        }
-                    }
-                    Some(points)
-                }
-                (points, _) => points,
+            let (project_scale_notes, _) = hifishifter_kernel::state::plugin_musical_projection(
+                &musical,
+                meter.bpm,
+                meter.numerator,
+                meter.denominator,
+            );
+            let base_scale = hifishifter_kernel::state::TempoScaleData {
+                key: hifishifter_kernel::state::key_for_scale_notes(&project_scale_notes),
+                name: None,
+                notes: Some(project_scale_notes.clone()),
             };
+            // 一条纯函数：宿主 map（有则用）→ 插件 map → 音阶点 → 确定性 Tempo Map。
+            let tempo_map = hifishifter_kernel::state::compose_plugin_tempo_map(
+                host_tempo_map.as_ref(),
+                plugin_tempo_map.as_deref(),
+                &musical.scale_points,
+                &base_scale,
+                meter.bpm,
+                meter.numerator,
+                meter.denominator,
+            );
             *cache = Some((
                 key,
                 crate::render::document::PluginMusicalProjection {
@@ -3078,6 +3080,25 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
         self.workspace_timeline_locked()
     }
     pub(crate) fn workspace_timeline_locked(&self) -> Result<TimelineState, String> {
+        // 调用方未持 `edits`：自己读一次插件自管 tempo map 再进合成。
+        let plugin_tempo_map = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .tempo_map
+            .clone();
+        self.workspace_timeline_locked_with(plugin_tempo_map.as_deref())
+    }
+
+    /// 工作区时间线（调用方**已经持有 `edits`** 时用）：由调用方传入
+    /// `edits.tempo_map`。
+    ///
+    /// 【为什么必须由调用方传】文档锁序是 `transaction → edits → timeline`；
+    /// `workspace_view` / `workspace_snapshot` / `workspace_projection_locked` 在
+    /// 持有 `edits` 的状态下调进来，本函数若再取一次 `edits`（非重入锁）就是自死锁。
+    pub(crate) fn workspace_timeline_locked_with(
+        &self,
+        plugin_tempo_map: Option<&[hifishifter_kernel::state::TempoPointData]>,
+    ) -> Result<TimelineState, String> {
         let scope = self.workspace_scope_locked()?;
         let mut invalid_keys = 0_usize;
         let clips = scope
@@ -3171,7 +3192,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
         }
         self.project_host_mutes_locked(&mut timeline);
         self.project_host_take_facts_locked(&mut timeline);
-        self.project_plugin_musical_context_locked(&mut timeline);
+        self.project_plugin_musical_context_locked(&mut timeline, plugin_tempo_map);
         let mut tracks = timeline
             .clips
             .iter()
@@ -3848,7 +3869,8 @@ mod tests {
     #[test]
     fn the_midi_content_kind_decides_not_the_note_count() {
         let document = DocumentSession::new(40_006);
-        let mut with_midi = payload_from_clips(serde_json::json!([midi_take_clip("ara-item-{midi}")]));
+        let mut with_midi =
+            payload_from_clips(serde_json::json!([midi_take_clip("ara-item-{midi}")]));
         assert_eq!(
             with_midi["clips"][0]["midi_take_note_count"], 0,
             "零音符的 MIDI take 仍然是 MIDI take"

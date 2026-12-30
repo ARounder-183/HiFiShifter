@@ -300,19 +300,36 @@ export function canSelectHostFadeShape(): boolean {
 /**
  * 速度映射的 **BPM / 拍号轴**能否编辑。
  *
- * 【为什么插件里不成立】两者都是**宿主权威**：BPM 与拍号经 VST3 进程上下文读入
- * （`render::transport` 的 `tempo()` / `time_signature()`），插件只读不写。
- * 界面必须把这两个字段显示成只读并说明原因，而不是让用户改完才发现被覆盖。
+ * 【判据是运行时的 tempoAuthority，不是宿主名】只有**完整的宿主 tempo map** 才是
+ * 宿主权威（只读）；单个 BPM 标量只是种子。宿主没有 map 时（Capture / 无 musical
+ * context 的 ARA）BPM 与拍号归插件自管，可编辑。
  *
  * 【为什么音阶轴不需要对应的函数】Tempo Map 不是"一组宿主参数的编辑器"，它是
  * **随时间变化的音阶**的存储：`TempoPointData.scale` 就是音阶覆盖，
  * `TimelineState::scale_segments()` 由它产出逐段的生效音阶，渲染缓存键
  * （`scale-signature`）与子轨级数渲染都锚定它。音阶是 HiFiShifter 自有的
  * （REAPER 没有工程调号概念），因此在插件里**永远**可编辑 —— 一个恒真的闸门只是噪声，
- * 所以速度映射的菜单组与按钮在插件里照常渲染，只有 BPM/拍号字段是只读的。
+ * 所以速度映射的菜单组与按钮在插件里照常渲染。
  */
 export function canEditTempoMapTempo(): boolean {
-    return !isPluginMode();
+    if (!isPluginMode()) return true;
+    // 只有**完整的宿主 tempo map** 才是权威（只读）。单个 BPM 标量只是种子 ——
+    // 宿主没有 map 时（Capture / 无 musical context 的 ARA）BPM 与拍号归插件自管。
+    return pluginBootstrap()?.tempoAuthority !== "host_map";
+}
+
+/**
+ * 能不能用 MIDI 的速度映射覆盖工程的速度映射（文件 → 从 MIDI 导入速度映射）。
+ *
+ * 独立 App 恒可；插件里按**落点**分档：
+ * - 插件自管（宿主没有 tempo map）：写 `EditState.tempo_map` / CaptureEdits —— 可；
+ * - 宿主有 tempo map：只有宿主给了写口（REAPER 的 `SetTempoTimeSigMarker`）才可，
+ *   ARA-only 宿主只读 → 禁用并给 `cap_reason_host_tempo_map`。
+ */
+export function canImportMidiTempoMap(): boolean {
+    if (!isPluginMode()) return true;
+    if (pluginBootstrap()?.tempoAuthority !== "host_map") return true;
+    return caps()?.tempoMapWrite === true;
 }
 /** 文件菜单只开放明确具备宿主媒体创建能力的音频导入，不放开项目文件/设备命令。 */
 export function canImportHostAudio(): boolean {
@@ -422,17 +439,30 @@ export function canImportMidiToPitch(): boolean {
 }
 
 /**
- * 插件里能不能**把 MIDI 建成片段**（新建 MIDI clip / 替换已有 MIDI clip 的数据）。
+ * 能不能**把 MIDI 建成片段**（新建 MIDI clip / 替换已有 MIDI clip 的数据）。
  *
- * 【为什么不能】`import_midi_as_clip` / `replace_midi_clip_data` 建的是**本地片段**，
- * 而插件的时间线是宿主清单的投影（`workspace_timeline_locked` 只保留已分配 region
- * 的 clip）：造出来的片段在下一次宿主同步时就会消失。那不是"没实现"，是在这里做不到。
- *
- * 【替代路径是完整的】"导入到音高曲线"在插件里可用 —— 用户要的"把这段 MIDI 的音符
- * 变成我的编辑内容"由此满足；只有"在时间线上多出一个 MIDI 片段"这一步没有。
+ * 独立 App 恒可；插件里按落点：宿主 MIDI item（REAPER 原生，`midiCreate`）或
+ * 插件自有的本地 MIDI 片段（Capture，`midiCreateLocal`）。两者都没有（ARA-only）
+ * 才不可用 —— 此时"导入到音高曲线"仍然成立。
  */
 export function canImportMidiAsClip(): boolean {
-    return !isPluginMode() || caps()?.midiCreate === true;
+    return !isPluginMode() || caps()?.midiCreate === true || caps()?.midiCreateLocal === true;
+}
+
+/** 插件能否把 MIDI 建成**宿主** MIDI item（REAPER 原生扩展）。 */
+export function canCreateHostMidi(): boolean {
+    return isPluginMode() && caps()?.midiCreate === true;
+}
+
+/**
+ * 插件能否把 MIDI 建成**插件自有**的本地片段（Capture）。
+ *
+ * 【为什么与 `midiCreate` 分开】Capture 没有宿主 MIDI item 概念，`midiCreate`
+ * 诚实地是 false；但插件自己的时间线是它自己的（`CaptureEdits.midi_clips`），
+ * 因此这条通路成立。
+ */
+export function canCreateLocalMidi(): boolean {
+    return isPluginMode() && caps()?.midiCreateLocal === true;
 }
 
 /** 宿主 MIDI take 是否可读（REAPER 原生；ARA-only 恒 false）。 */
@@ -500,6 +530,7 @@ export type CapabilityId =
     | "fade.curvature"
     | "fade.s"
     | "tempo.bpm"
+    | "tempo.importMap"
     | "media.import"
     | "midi.importPitch"
     | "midi.importClip"
@@ -526,7 +557,9 @@ export interface CapabilityDecision {
  * 【为什么把「永远不成立」也写进表】它们此前是散在 pluginAllowsAction 里的裸 false。
  * 裸 false 没有地方挂理由，于是界面上只能退化成通用文案。
  */
-const CAPABILITIES: Record<CapabilityId, { allowed: () => boolean; reason: MessageKey }> = {
+type CapabilityReason = MessageKey | (() => MessageKey);
+
+const CAPABILITIES: Record<CapabilityId, { allowed: () => boolean; reason: CapabilityReason }> = {
     "transport.control": {
         allowed: canControlHostTransport,
         reason: "cap_reason_unsupported_by_host",
@@ -557,7 +590,22 @@ const CAPABILITIES: Record<CapabilityId, { allowed: () => boolean; reason: Messa
     "fade.shape": { allowed: canEditFadeShape, reason: "cap_reason_unsupported_by_host" },
     "fade.curvature": { allowed: canEditFadeCurvature, reason: "cap_reason_unsupported_by_host" },
     "fade.s": { allowed: canEditFadeS, reason: "cap_reason_unsupported_by_host" },
-    "tempo.bpm": { allowed: canEditTempoMapTempo, reason: "cap_reason_host_owns" },
+    "tempo.bpm": {
+        allowed: canEditTempoMapTempo,
+        // host map 是宿主权威；plugin-owned 时被禁只可能是别的宿主限制（通用理由）。
+        reason: () =>
+            pluginBootstrap()?.tempoAuthority === "host_map"
+                ? "cap_reason_host_tempo_map"
+                : "cap_reason_host_owns",
+    },
+    "tempo.importMap": {
+        allowed: canImportMidiTempoMap,
+        // host map 是宿主权威；只有宿主有写口才可写，否则理由说清是宿主速度映射。
+        reason: () =>
+            pluginBootstrap()?.tempoAuthority === "host_map"
+                ? "cap_reason_host_tempo_map"
+                : "cap_reason_host_owns",
+    },
     "media.import": { allowed: canImportHostAudio, reason: "cap_reason_unsupported_by_host" },
     "midi.importPitch": { allowed: canImportMidiToPitch, reason: "cap_reason_unsupported_by_host" },
     "midi.importClip": { allowed: canImportMidiAsClip, reason: "cap_reason_unsupported_by_host" },
@@ -582,7 +630,8 @@ const CAPABILITIES: Record<CapabilityId, { allowed: () => boolean; reason: Messa
 export function capability(id: CapabilityId): CapabilityDecision {
     const entry = CAPABILITIES[id];
     const allowed = entry.allowed();
-    return { allowed, reason: allowed ? null : entry.reason };
+    const reason = typeof entry.reason === "function" ? entry.reason() : entry.reason;
+    return { allowed, reason: allowed ? null : reason };
 }
 
 /**

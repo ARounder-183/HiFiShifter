@@ -102,10 +102,22 @@ export type PluginBootstrap = {
         vsClipboard?: "full" | "params-only" | "none";
         midiRead?: boolean;
         midiCreate?: boolean;
+        /** 插件能否存**自有**的本地 MIDI 片段（Capture；不写回宿主）。 */
+        midiCreateLocal?: boolean;
         midiWrite?: boolean;
         midiBake?: boolean;
         midiSplitTracks?: boolean;
+        /** 宿主能否写工程 tempo map（REAPER 的 SetTempoTimeSigMarker 一族）。 */
+        tempoMapWrite?: boolean;
     };
+    /**
+     * 速度权威（运行时读数）：`"host_map"` = 宿主有完整 tempo map（BPM/拍号只读）；
+     * `"plugin"` = 宿主没有 tempo map（插件自管、可编辑）。
+     *
+     * 【为什么不放进 hostCapabilities】它是每个文档的运行时读数（宿主改 map 会翻转），
+     * 能力位是静态快照。缺省按 `"plugin"`（旧后端没有这个字段时——独立 App 恒可编辑）。
+     */
+    tempoAuthority?: "host_map" | "plugin";
     /**
      * Capture 通路的**观察位**（`hostKind === "capture"` 时才有值，否则 `null`）。
      *
@@ -391,7 +403,8 @@ export function createPluginHost(
             if (
                 files &&
                 (!port.postMessageWithAdditionalObjects ||
-                    command !== "import_native_audio_file" ||
+                    (command !== "import_native_audio_file" &&
+                        command !== "import_native_midi_file") ||
                     files.length !== 1)
             ) {
                 return Promise.reject(

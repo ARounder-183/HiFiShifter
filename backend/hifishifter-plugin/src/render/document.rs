@@ -1561,6 +1561,8 @@ pub(crate) struct MusicalProjectionKey {
     numerator: u32,
     denominator: u32,
     tempo_map: Option<crate::ara::model::HostTempoMap>,
+    /// 插件自管的 tempo map（EditState）—— 它变了也要重建投影。
+    plugin_tempo_map: Option<Vec<hifishifter_kernel::state::TempoPointData>>,
 }
 
 impl MusicalProjectionKey {
@@ -1568,6 +1570,7 @@ impl MusicalProjectionKey {
         settings: u64,
         meter: HostMeter,
         tempo_map: Option<crate::ara::model::HostTempoMap>,
+        plugin_tempo_map: Option<Vec<hifishifter_kernel::state::TempoPointData>>,
     ) -> Self {
         Self {
             settings,
@@ -1575,6 +1578,7 @@ impl MusicalProjectionKey {
             numerator: meter.numerator,
             denominator: meter.denominator,
             tempo_map,
+            plugin_tempo_map,
         }
     }
 }
@@ -3535,10 +3539,45 @@ impl DocumentSession {
         if *slot == map {
             return;
         }
+        let seed = map.clone();
         *slot = map;
         drop(slot);
         // tempo map 变了 ⇒ 音乐投影必须重建（缓存键含它，这里只是立刻让读数可见）。
         log::info!("[ara] host tempo map updated");
+        // 宿主 map 的 0 位置点同步进单点读数（`host_meter`）：它仍是 fallback 种子，
+        // 但与权威保持一致 —— 删掉 map 之后不会突然退回旧读数。
+        if let Some(map) = seed.as_ref() {
+            let mut meter = self.host_meter.lock_or_recover();
+            if let Some(bpm) = map.bpm_at(0.0) {
+                if bpm.is_finite() && bpm > 0.0 {
+                    meter.bpm = bpm.clamp(10.0, 960.0);
+                }
+            }
+            if let Some((numerator, denominator)) = map.meter_at(0.0) {
+                meter.numerator = numerator.clamp(1, 32);
+                meter.denominator = if matches!(denominator, 1 | 2 | 4 | 8 | 16 | 32) {
+                    denominator
+                } else {
+                    4
+                };
+            }
+        }
+        // 【tempoAuthority 是运行时读数】它由 host_tempo_map 的有无决定，宿主改了 map
+        // 就翻转 —— 必须让视图定时器补发一次 bootstrap，否则前端还停在旧的只读/可编辑态。
+        for owner in self.renderer_owners() {
+            owner.note_bootstrap_changed();
+        }
+        // 让下一轮呈现收口（`refresh_ui_geometry`）重投影时间线的 tempo_map。
+        self.note_presentation_changed();
+    }
+
+    /// 当前文档的速度权威：宿主有完整 tempo map → HostMap；否则 PluginOwned。
+    pub(crate) fn tempo_authority(&self) -> hifishifter_kernel::state::TempoAuthority {
+        if self.host_tempo_map.lock_or_recover().is_some() {
+            hifishifter_kernel::state::TempoAuthority::HostMap
+        } else {
+            hifishifter_kernel::state::TempoAuthority::PluginOwned
+        }
     }
 
     /// 编码 ARA 存档载荷（文档级）。
@@ -3799,7 +3838,7 @@ impl DocumentSession {
         &self,
         edits: &crate::state_channel::EditState,
     ) -> Result<String, String> {
-        let mut timeline = self.workspace_timeline_locked()?;
+        let mut timeline = self.workspace_timeline_locked_with(edits.tempo_map.as_deref())?;
         edits.apply(&mut timeline);
         // 指纹必须反映权威合成后的显示；否则用户一笔写入后投影不变，
         // `workspace_view`/`accept_workspace_edits` 会拿旧水位判冲突。
@@ -4130,7 +4169,7 @@ impl DocumentSession {
         let mut edits = self
             .edits
             .lock_or_recover_ranked(crate::sync::LockRank::Edits);
-        let mut timeline = self.workspace_timeline_locked()?;
+        let mut timeline = self.workspace_timeline_locked_with(edits.tempo_map.as_deref())?;
         // 【锁序】`edits → timeline → baseline → host facts`（文档声明的顺序）。
         edits.apply(&mut timeline);
         let geometry = self.ui_geometry_revision.load(Ordering::Acquire);
@@ -4472,7 +4511,7 @@ impl DocumentSession {
         let mut edits = self
             .edits
             .lock_or_recover_ranked(crate::sync::LockRank::Edits);
-        let mut timeline = self.workspace_timeline_locked()?;
+        let mut timeline = self.workspace_timeline_locked_with(edits.tempo_map.as_deref())?;
         edits.reconcile(&self.track_bindings.lock_or_recover())?;
         // 【为什么这里**不**重投影视图】`workspace_snapshot` 是**读**路径：它随时可能被
         // 编辑器 actor 的后台刷新调用，而一次读不能改变"待提交编辑"所依赖的指纹

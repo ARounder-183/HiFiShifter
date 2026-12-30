@@ -2447,6 +2447,7 @@ export const enUS = {
     plugin_daw_controlled_reason:
         "Controlled by the host; manage files, clip geometry, tempo, meter and playback in the host",
     cap_reason_host_owns: "The host owns this step; the plug-in does not take it over",
+    cap_reason_host_tempo_map: "Determined by the host project's tempo map; change it in the host",
     cap_reason_unsupported_by_host: "The current host does not expose this interface",
     cap_reason_app_only: "Only available in the standalone app",
     cap_reason_plugin_only: "Only available in the plug-in",

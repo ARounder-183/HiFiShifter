@@ -1614,6 +1614,14 @@ unsafe extern "system" fn window_proc(
     .unwrap_or(LRESULT(0))
 }
 
+/// 按扩展名判 MIDI（与前端 `isMidiFilePath` 同一组：mid / midi / smf）。
+fn is_midi_path(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "mid" | "midi" | "smf"))
+}
+
 /// 把一条 `import_native_audio_file` 改写成普通的 `import_audio_item`。
 ///
 /// 【为什么必须在平台侧做】真实磁盘路径只在 WebView2 的 `AdditionalObjects` 上，
@@ -1626,11 +1634,17 @@ fn native_file_request(
     view_id: &str,
     text: &str,
 ) -> Option<Result<String, serde_json::Value>> {
-    if !text.contains("import_native_audio_file") {
+    // 两个入口共用同一次 COM 取路径：音频与 MIDI 都必须从 AdditionalObjects 拿真实
+    // 磁盘路径（WebView2 的 File 对象没有 path）。此前只认音频，MIDI 被无条件改写成
+    // import_audio_item —— 用户拖 .mid 得到 `source must be nonempty time-based audio`。
+    let is_audio = text.contains("import_native_audio_file");
+    let is_midi = text.contains("import_native_midi_file");
+    if !is_audio && !is_midi {
         return None;
     }
     let mut request = serde_json::from_str::<serde_json::Value>(text).ok()?;
-    if request["command"] != "import_native_audio_file" {
+    let command = request["command"].as_str().unwrap_or_default().to_owned();
+    if command != "import_native_audio_file" && command != "import_native_midi_file" {
         return None;
     }
     let path = (|| -> Result<String, String> {
@@ -1662,6 +1676,22 @@ fn native_file_request(
     })();
     match path {
         Ok(path) => {
+            if command == "import_native_midi_file" {
+                // 平台桥只负责拿到路径；按能力分流（宿主 MIDI item / Capture 本地片段）
+                // 在 Policy 里做（那里才看得到 HostCapabilities）。
+                request["command"] = serde_json::json!("import_midi_file");
+                request["args"]["midiPath"] = serde_json::json!(path);
+                return Some(Ok(request.to_string()));
+            }
+            if is_midi_path(&path) {
+                // 【兜底拒绝】音频入口绝不接 MIDI：结构化错误，不再落到宿主的
+                // `source must be nonempty time-based audio, not MIDI`。
+                let id = request["id"].as_u64().unwrap_or_default();
+                return Some(Err(serde_json::json!({
+                    "version":1,"viewId":view_id,"id":id,"ok":false,
+                    "errorKind":"transient","error":"midi_file_not_audio"
+                })));
+            }
             request["command"] = serde_json::json!("import_audio_item");
             request["args"]["audioPath"] = serde_json::json!(path);
             Some(Ok(request.to_string()))

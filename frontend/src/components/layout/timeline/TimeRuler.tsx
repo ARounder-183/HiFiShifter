@@ -15,7 +15,7 @@ import type { ScaleLike } from "../../../utils/musicalScales.ts";
 import { SCALE_LABELS } from "../../../utils/musicalScales.ts";
 import type { CustomScalePreset } from "../../../utils/customScales.ts";
 import type { TempoMap } from "../../../utils/tempoMap.ts";
-import { isPluginMode } from "../../../services/hostCapabilities";
+import { canEditTempoMapTempo, isPluginMode } from "../../../services/hostCapabilities";
 import {
     computeTempoFloatingLabelState,
     effectiveScaleAtSec,
@@ -385,7 +385,9 @@ function TimeRulerContextMenu({
     // 在插件里全部成立 —— 只有 BPM/拍号字段是宿主权威、在对话框里只读
     // （见 `canEditTempoMapTempo`）。此前整组隐藏的理由（"写入命令不被支持 + 宿主不提供
     // 速度内容"）已经随插件实现 `set_timeline_tempo_map` 而消失。
-    const scaleOnly = isPluginMode();
+    // 宿主有完整 tempo map 时 BPM / 拍号只读（只留音阶轴）；宿主没有 map 时
+    // 插件自管，整条速度映射都可编辑（见 `canEditTempoMapTempo`）。
+    const scaleOnly = isPluginMode() && !canEditTempoMapTempo();
     // 时间显示那一组（主/副单位、读数位置、复制、显示设置）与**播放光标时间读数
     // 的右键菜单**共用同一份构建器 —— 两个入口给出的必须是同一组设置。
     const timeItems = useTimeContextMenuItems({

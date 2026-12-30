@@ -39,7 +39,7 @@ fn a_sequence_without_clips_still_yields_a_parameter_root() {
         .lock_or_recover()
         .insert(owner.role.load(Ordering::Acquire), vec![sequence_key]);
 
-    let timeline = owner.assigned_timeline(&document).unwrap();
+    let timeline = owner.assigned_timeline(&document, None).unwrap();
     assert!(
         timeline.tracks.iter().any(|track| track.id == "empty"),
         "被分配 sequence 的空轨道必须留下：{:?}",
@@ -53,7 +53,7 @@ fn a_sequence_without_clips_still_yields_a_parameter_root() {
         .sequence_track_index
         .lock_or_recover()
         .remove(&sequence_key);
-    let timeline = owner.assigned_timeline(&document).unwrap();
+    let timeline = owner.assigned_timeline(&document, None).unwrap();
     assert!(
         !timeline.tracks.iter().any(|track| track.id == "empty"),
         "未分配的空轨道不得留下"

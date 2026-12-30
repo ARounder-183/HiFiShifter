@@ -2368,6 +2368,7 @@ export const zhCN = {
     plugin_render_background_hint: "后台正在生成新版本；当前听到的仍是上一版。",
     plugin_daw_controlled_reason: "由宿主控制；在宿主中操作文件、片段几何、速度、拍号与播放",
     cap_reason_host_owns: "这一步由宿主完成，插件不接管",
+    cap_reason_host_tempo_map: "由宿主工程的速度映射决定，请在宿主中修改",
     cap_reason_unsupported_by_host: "当前宿主没有提供这个接口",
     cap_reason_app_only: "只在独立 App 中可用",
     cap_reason_plugin_only: "只在插件中可用",

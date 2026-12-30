@@ -438,6 +438,11 @@ impl ExtensionOwner {
         self.bootstrap_changed.swap(false, Ordering::AcqRel)
     }
 
+    /// 让视图定时器补发一次 bootstrap（宿主 tempo map 变化会翻转 tempoAuthority）。
+    pub(crate) fn note_bootstrap_changed(&self) {
+        self.bootstrap_changed.store(true, Ordering::Release);
+    }
+
     /// 记录"绑定窗口已关闭且没有绑定" —— 本实例是 Capture 形态。
     ///
     /// 【为什么由调用方判定"窗口已关闭"而不是这里自己看时钟】判据是
@@ -2067,6 +2072,11 @@ impl ExtensionOwner {
             );
             return;
         }
+        // 【宿主 tempo map 重读】只有走到这里（令牌变了 / 兜底采样到期）才读 ——
+        // 与清单同一拍，不每轮重算。`CountTempoTimeSigMarkers == 0` ⇒ None
+        // （TempoAuthority 回 plugin，BPM / 拍号可编辑）。
+        let tempo_map = host.read_reaper_tempo_map(&allowed);
+        stamp.document.set_host_tempo_map(tempo_map);
         // 令牌本身是否变了。强制重采（令牌没变、只是采样过期）时若事实也没变，
         // 就不发布、不 bump `ui_geometry_revision`、不失效渲染 —— 兜底采样必须**无副作用**，
         // 否则空闲工程会被 1Hz 的假变更搅得前端反复重绘。

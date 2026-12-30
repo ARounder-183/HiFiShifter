@@ -18,6 +18,8 @@ pub(crate) use write::{note_undo_get_state, undo_block_is_closing};
 mod media;
 mod midi;
 mod midi_time;
+/// REAPER 原生 tempo map 读写（`CountTempoTimeSigMarkers` 一族）。
+mod tempo_map;
 pub(crate) use media::HostTrackTarget;
 pub(crate) use midi::{MidiReadPath, MidiTakeSnapshot};
 mod ui_inventory;
@@ -204,6 +206,8 @@ pub(crate) struct NativeHost {
     extended_media: Option<media::ExtendedMedia>,
     /// REAPER 原生 MIDI 读写束。缺省时 MIDI 入口整体不可用（ARA-only 语义）。
     midi: Option<midi::MidiApi>,
+    /// REAPER 原生 tempo map 读写束（`CountTempoTimeSigMarkers` 一族）。
+    tempo_map: Option<tempo_map::TempoMapApi>,
     validate: Option<Validate>,
     fade_axes_v2: Option<bool>,
     /// 宿主原始版本串（`GetAppVersion`，如 `"7.81/x64"`）；读不出来时为 `None`。
@@ -464,6 +468,9 @@ impl NativeHost {
             midi_bake: self.can_create_midi() && self.can_write_midi() && !take_fx,
             // split 还要 source_path 非空；那一条是**内容事实**，命令层在运行时判。
             midi_split_tracks: self.can_create_midi() && self.can_write_midi() && !take_fx,
+            // 本地 MIDI 片段只在 Capture（插件自有时间线）成立；REAPER 走宿主 MIDI item。
+            midi_create_local: false,
+            tempo_map_write: self.can_write_tempo_map(),
             // 【为什么恒为 false】REAPER 走的是原生扩展 + ARA，素材由 ARA 逐个 region
             // 授权。Capture 是"宿主不给片段几何时"的替代通路，两者不会同时成立；
             // 声明 true 会让前端在 REAPER 上也露出录制入口，而它录进来的东西
@@ -756,6 +763,24 @@ impl NativeHost {
                 sort: lookup!(c"MIDI_Sort", midi::MidiSort),
                 create_item: lookup!(c"CreateNewMIDIItemInProj", midi::CreateMidiItem),
                 track_fx_instrument: lookup!(c"TrackFX_GetInstrument", midi::TrackFxInstrument),
+            }),
+            _ => None,
+        };
+        let tempo_map = match (
+            lookup!(
+                c"CountTempoTimeSigMarkers",
+                tempo_map::CountTempoTimeSigMarkers
+            ),
+            lookup!(c"GetTempoTimeSigMarker", tempo_map::GetTempoTimeSigMarker),
+        ) {
+            (Some(count), Some(get)) => Some(tempo_map::TempoMapApi {
+                count,
+                get,
+                set: lookup!(c"SetTempoTimeSigMarker", tempo_map::SetTempoTimeSigMarker),
+                delete: lookup!(
+                    c"DeleteTempoTimeSigMarker",
+                    tempo_map::DeleteTempoTimeSigMarker
+                ),
             }),
             _ => None,
         };
@@ -1058,6 +1083,7 @@ impl NativeHost {
             media,
             extended_media,
             midi,
+            tempo_map,
             validate,
             fade_axes_v2,
             app_version,
