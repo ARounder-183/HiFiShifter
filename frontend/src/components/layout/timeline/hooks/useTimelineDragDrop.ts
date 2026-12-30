@@ -33,11 +33,7 @@ import {
     type DropRect,
     type DropTarget,
 } from "../../../../features/timeline/dropRegion";
-import {
-    MIDI_DROP_PREVIEW_FALLBACK_SEC,
-    readDropPreviewDuration,
-    type DropPreviewDurationKind,
-} from "../../../../features/timeline/dropPreviewDuration";
+import { type DropPreviewDurationKind } from "../../../../features/timeline/dropPreviewDuration";
 import { SNAP_HIGHLIGHT_GROUP, clearSnapHighlights } from "../../../../utils/snapHighlight";
 import type { SnapTimelineFn } from "./useTimelineState";
 import type { TimelineViewportAccess } from "./timelineViewportAccess";
@@ -98,6 +94,7 @@ export interface UseTimelineDragDropArgs {
     /** 探测伪影宽度（音频走媒体探针，MIDI 走摘要命令）。 */
     ensureDropPreviewDuration: (path: string, kind?: DropPreviewDurationKind) => void;
     getDropPreviewWidthPx: (durationSec: number) => number;
+    initialDropPreviewDurationSec: (path: string, kind: DropPreviewDurationKind) => number;
     setImportModeMenu: React.Dispatch<
         React.SetStateAction<{
             x: number;
@@ -152,6 +149,7 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
         dropPreview,
         ensureDropPreviewDuration,
         getDropPreviewWidthPx,
+        initialDropPreviewDurationSec,
         setImportModeMenu,
         setProjectActionMenu,
         // `pxPerSec` 在 args 里保留供调用方传参；本 hook 的缩放一律读
@@ -470,12 +468,16 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                             return;
                         }
 
+                        const prevKnown =
+                            prev && prev.path === path && prev.durationSec > 0
+                                ? prev.durationSec
+                                : initialDropPreviewDurationSec(path, action);
                         previewPositionRef.current = { path, trackId, startSec: beat };
                         applyPreviewPosition();
-                        if (prev && dropPreviewRef.current) {
+                        if (dropPreviewRef.current && (prev || prevKnown > 0)) {
                             dropPreviewRef.current.style.left = `${Math.max(0, beat * pxPerSecRef.current)}px`;
                             dropPreviewRef.current.style.top = `${rowTopFor(trackId) + 8}px`;
-                            dropPreviewRef.current.style.width = `${getDropPreviewWidthPx(prev.durationSec)}px`;
+                            dropPreviewRef.current.style.width = `${getDropPreviewWidthPx(prevKnown)}px`;
                         }
 
                         if (!prev || prev.trackId !== trackId || prev.path !== path) {
@@ -491,11 +493,7 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                                  * （`read_midi_file_summary`），探到之前先用占位宽度：
                                  * 写死 2 秒会让 8 秒的素材在松手时"突然变长"。
                                  */
-                                durationSec:
-                                    action === "importMidi"
-                                        ? (readDropPreviewDuration(path) ??
-                                          MIDI_DROP_PREVIEW_FALLBACK_SEC)
-                                        : (prev?.durationSec ?? 0),
+                                durationSec: prevKnown,
                             });
                         }
                         return;
@@ -800,29 +798,27 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                     previewPositionRef.current = { path, trackId, startSec: beat };
                     applyPreviewPosition();
                     const prev = dropPreviewStateRef.current;
-                    if (prev && dropPreviewRef.current) {
+                    const moveKind =
+                        moveAction === "importMidi"
+                            ? ("importMidi" as const)
+                            : ("importAudio" as const);
+                    const prevKnown =
+                        prev && prev.path === path && prev.durationSec > 0
+                            ? prev.durationSec
+                            : initialDropPreviewDurationSec(path, moveKind);
+                    if (dropPreviewRef.current && (prev || prevKnown > 0)) {
                         dropPreviewRef.current.style.left = `${Math.max(0, beat * pxPerSecRef.current)}px`;
                         dropPreviewRef.current.style.top = `${rowTopFor(trackId) + 8}px`;
-                        dropPreviewRef.current.style.width = `${getDropPreviewWidthPx(prev.durationSec)}px`;
+                        dropPreviewRef.current.style.width = `${getDropPreviewWidthPx(prevKnown)}px`;
                     }
                     if (!prev || prev.trackId !== trackId || prev.path !== path) {
-                        const moveKind =
-                            moveAction === "importMidi"
-                                ? ("importMidi" as const)
-                                : ("importAudio" as const);
                         ensureDropPreviewDuration(path, moveKind);
                         writeDropPreview({
                             path,
                             fileName,
                             trackId,
                             startSec: beat,
-                            durationSec:
-                                prev?.path === path
-                                    ? prev.durationSec
-                                    : moveKind === "importMidi"
-                                      ? (readDropPreviewDuration(path) ??
-                                        MIDI_DROP_PREVIEW_FALLBACK_SEC)
-                                      : 0,
+                            durationSec: prevKnown,
                         });
                     }
                 } else {

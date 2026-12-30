@@ -684,50 +684,30 @@ pub(crate) fn stat_paths(paths: Vec<String>) -> Vec<PathStat> {
         .collect()
 }
 
-/// 获取音频文件元信息（时长、采样率、声道数、总帧数）
+/// 获取音频/视频媒体的元信息（时长、采样率、声道数、总帧数）。
+///
+/// 【为什么不能只走 WAV 快路径】拖入伪影的宽度由这条命令决定，而导入落盘时
+/// 用 `try_read_wav_info` → `probe_media` 取真实时长。旧实现先试
+/// `try_read_wav_info(path, 0)`，失败就直接返回 Err；于是 FLAC / MP3 / M4A /
+/// OGG / 视频容器等所有非 WAV 媒体探不到时长，前端伪影退回 1 秒占位宽度，
+/// 松手却落下真实长度的 clip —— 对用户是直接的误导。
+/// 现在与导入链路同源：`try_read_audio_header_only` 已包含 WAV 的 hound
+/// 容错快路径与 Symphonia 全格式兜底，且 `probe.channels` 直接来自音轨参数，
+/// 不需要再为声道数重复探测整个文件。
 pub(crate) fn get_audio_file_info(file_path: String) -> Result<AudioFileInfo, String> {
     let path = Path::new(&file_path);
     if !path.is_file() {
         return Err(format!("Not a file: {}", file_path));
     }
 
-    // 使用 decode_audio_f32_interleaved 获取精确的元信息
-    // 这里只需要采样率和声道数，但为了简单起见复用现有函数
-    // 先尝试 try_read_wav_info 获取快速元信息
-    if let Some(info) = crate::audio_utils::try_read_wav_info(path, 0) {
-        // try_read_wav_info 不返回声道数，需要通过 decode 获取
-        // 对于快速路径，使用 hound 直接读取 header
-        let channels = read_channel_count(path).unwrap_or(2);
-        return Ok(AudioFileInfo {
-            sample_rate: info.sample_rate,
-            channels,
-            duration_sec: info.duration_sec,
-            total_frames: info.total_frames,
-        });
-    }
-
-    Err(format!("Failed to read audio info: {}", file_path))
-}
-
-/// 快速读取音频文件的声道数
-fn read_channel_count(path: &Path) -> Option<u16> {
-    // WAV: 直接用 hound 读 header
-    let is_wav = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case("wav"))
-        .unwrap_or(false);
-
-    if is_wav {
-        if let Ok(reader) = hound::WavReader::open(path) {
-            return Some(reader.spec().channels);
-        }
-    }
-
-    // 非 WAV（音频与视频容器）统一通过 Symphonia 读取音轨参数。
-    crate::media::probe_media(path, 0, None)
-        .map(|info| info.channels)
-        .or(Some(2))
+    let info = crate::audio_utils::try_read_audio_header_only(path)
+        .ok_or_else(|| format!("Failed to read audio info: {}", file_path))?;
+    Ok(AudioFileInfo {
+        sample_rate: info.sample_rate,
+        channels: info.channels.max(1),
+        duration_sec: info.duration_sec,
+        total_frames: info.total_frames,
+    })
 }
 
 /// 读取音频预览 PCM 数据（f32 LE interleaved → base64）
@@ -1363,6 +1343,63 @@ mod tests {
         assert!(stats[0].exists && stats[0].is_dir, "目录");
         assert!(stats[1].exists && !stats[1].is_dir, "文件");
         assert!(!stats[2].exists, "不存在的路径");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 拖入伪影的长度必须等于媒体真实时长（而不是退回占位宽度）。
+    ///
+    /// 【为什么必须有这条】旧实现只试 `try_read_wav_info(path, 0)`，FLAC / MP3 /
+    /// OGG / 视频容器一律返回 Err，前端伪影宽度因此与落下的 clip 长度不符。
+    /// 这里用 Symphonia 支持的无损 FLAC 与有损 MP3 各验一次真实时长。
+    fn write_sine_media(
+        dir: &std::path::Path,
+        name: &str,
+        codec: &str,
+        duration_sec: f64,
+    ) -> String {
+        let path = dir.join(name);
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-y", "-v", "error"])
+            .args(["-f", "lavfi", "-i"])
+            .arg(format!("sine=frequency=440:duration={duration_sec}"))
+            .args(["-c:a", codec, path.to_str().expect("utf8 path")])
+            .status();
+        assert!(
+            matches!(status, Ok(status) if status.success()),
+            "ffmpeg is required to generate {name}"
+        );
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn audio_file_info_probes_non_wav_media_duration() {
+        let dir = std::env::temp_dir().join(format!(
+            "hifishifter_audio_info_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        for (name, codec, duration) in [
+            ("sine.flac", "flac", 3.25),
+            ("sine.mp3", "libmp3lame", 2.75),
+        ] {
+            let path = write_sine_media(&dir, name, codec, duration);
+            let info = get_audio_file_info(path.clone())
+                .unwrap_or_else(|e| panic!("get_audio_file_info({path}) failed: {e}"));
+            assert_eq!(info.sample_rate, 44_100, "{path}");
+            assert_eq!(info.channels, 1, "{path}");
+            assert!(
+                (info.duration_sec - duration).abs() < 0.15,
+                "{path}: expected ~{duration}s, got {}s",
+                info.duration_sec
+            );
+            assert!(info.total_frames > 0, "{path}");
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

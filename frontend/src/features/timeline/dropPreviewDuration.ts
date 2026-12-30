@@ -33,7 +33,6 @@ export type DropPreviewDurationKind = "importAudio" | "importMidi";
 
 const cache = new Map<string, number>();
 const pending = new Map<string, Promise<number>>();
-
 /** 清空缓存（测试与"文件被覆盖"的场景用）。 */
 export function resetDropPreviewDurationCache(): void {
     cache.clear();
@@ -76,7 +75,15 @@ export async function probeDropPreviewDuration(
     pending.set(path, task);
     try {
         const duration = await task;
-        cache.set(path, duration);
+        /*
+         * 不缓存 0（"还不知道"）。
+         *
+         * 【为什么必须这样】第一次拖拽如果探测恰好失败 / 文件还没写完 / 后端忙而
+         * 返回失败，把 0 永久按路径缓存住之后，同一个文件第二次拖拽会直接命中
+         * 缓存里的 0，再也不会发第二次 IPC —— 伪影永远停在 1 秒占位宽度，
+         * 而落下的 clip 仍是真实时长。只有探到有效正数才值得缓存。
+         */
+        if (duration > 0) cache.set(path, duration);
         return duration;
     } finally {
         pending.delete(path);

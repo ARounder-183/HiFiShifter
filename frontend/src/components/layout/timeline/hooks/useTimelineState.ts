@@ -25,6 +25,7 @@ import { rulerLayerTranslatePx } from "../../renderKernel/timelineAxis.js";
 import { readDevicePixelRatio } from "../../../../utils/devicePixelLine";
 import { waveformMipmapStore } from "../../../../utils/waveformMipmapStore";
 import {
+    MIDI_DROP_PREVIEW_FALLBACK_SEC,
     probeDropPreviewDuration,
     readDropPreviewDuration,
     type DropPreviewDurationKind,
@@ -292,6 +293,7 @@ export interface TimelineStateResult {
     rowTopForTrackId: (trackId: string | null) => number;
     ensureDropPreviewDuration: (path: string) => void;
     getDropPreviewWidthPx: (durationSec: number) => number;
+    initialDropPreviewDurationSec: (path: string, kind: DropPreviewDurationKind) => number;
     /** 完整吸附引擎入口（返回完整结果，含候选信息；负责发布吸附竖线高亮）。 */
     snapTimelineDetailed: (
         sec: number,
@@ -1107,8 +1109,8 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
         kind: DropPreviewDurationKind = "importAudio",
     ) {
         if (!path) return;
-        const known = readDropPreviewDuration(path);
-        if (known !== undefined) {
+        const known = initialDropPreviewDurationSec(path, kind);
+        if (readDropPreviewDuration(path) !== undefined) {
             setDropPreview((prev) =>
                 prev && prev.path === path && prev.durationSec !== known
                     ? { ...prev, durationSec: known }
@@ -1134,6 +1136,22 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
 
     function getDropPreviewWidthPx(durationSec: number) {
         return durationSec > 0 ? Math.max(1, pxPerSecRef.current * durationSec) : 80;
+    }
+
+    /**
+     * 拖放预览创建时的初始时长：已经探到就用真实值，否则给"还不知道"的 0。
+     *
+     * 【为什么要统一】三条拖放通道此前各写了一份 `readDropPreviewDuration(path) ?? …`，
+     * 而原生通道在创建预览时甚至完全不读缓存（只继承 `prev.durationSec`）。
+     * 预览对象一旦以 0 落进 state，而同路径的探针又因缓存命中不再发结果，
+     * 用户看到的就是 1s / 80px 占位。初始时长与异步回填都从这一处取，
+     * 才能对"第一次"和"之后每一次"给出同一个答案。
+     */
+    function initialDropPreviewDurationSec(path: string, kind: DropPreviewDurationKind) {
+        return (
+            readDropPreviewDuration(path) ??
+            (kind === "importMidi" ? MIDI_DROP_PREVIEW_FALLBACK_SEC : 0)
+        );
     }
 
     // ── snapTimeline ─────────────────────────────────────────
@@ -1356,6 +1374,7 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
         rowTopForTrackId,
         ensureDropPreviewDuration,
         getDropPreviewWidthPx,
+        initialDropPreviewDurationSec,
         snapTimelineDetailed,
         snapTimeline,
         isEditableTarget,

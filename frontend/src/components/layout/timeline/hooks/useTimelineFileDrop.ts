@@ -21,11 +21,7 @@ import {
     resolveDropTarget,
     type DropRect,
 } from "../../../../features/timeline/dropRegion";
-import {
-    MIDI_DROP_PREVIEW_FALLBACK_SEC,
-    readDropPreviewDuration,
-    type DropPreviewDurationKind,
-} from "../../../../features/timeline/dropPreviewDuration";
+import { type DropPreviewDurationKind } from "../../../../features/timeline/dropPreviewDuration";
 
 type DropPreview = {
     path: string;
@@ -61,6 +57,7 @@ type Deps = {
     dropPreview: DropPreview | null;
     setDropPreview: React.Dispatch<React.SetStateAction<DropPreview | null>>;
     ensureDropPreviewDuration: (path: string, kind?: DropPreviewDurationKind) => void;
+    initialDropPreviewDurationSec: (path: string, kind: DropPreviewDurationKind) => number;
     dispatch: AppDispatch;
     /**
      * 默认路径：**没有对话框**地导入一个 .mid。
@@ -87,6 +84,7 @@ export function useTimelineFileDrop({
     dropPreview,
     setDropPreview,
     ensureDropPreviewDuration,
+    initialDropPreviewDurationSec,
     dispatch,
     onDirectMidiImport,
 }: Deps) {
@@ -177,9 +175,12 @@ export function useTimelineFileDrop({
          * 旧实现给 MIDI 一个字面量 2 秒，于是 8 秒的素材在松手那一刻突然变长。
          */
         const nextDurationSec =
-            dragAction === "importMidi"
-                ? (readDropPreviewDuration(path) ?? MIDI_DROP_PREVIEW_FALLBACK_SEC)
-                : (readDropPreviewDuration(path) ?? 0);
+            dropPreview?.path === path
+                ? dropPreview.durationSec
+                : initialDropPreviewDurationSec(
+                      path,
+                      dragAction === "importMidi" ? "importMidi" : "importAudio",
+                  );
         if (
             dropPreview !== null &&
             dropPreview.path === path &&

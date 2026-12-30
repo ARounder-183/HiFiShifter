@@ -3,13 +3,23 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RootState } from "../../../../app/store";
-import { useTimelineDragDrop, type UseTimelineDragDropArgs } from "./useTimelineDragDrop";
+import {
+    useTimelineDragDrop,
+    type TimelineDropPreview,
+    type UseTimelineDragDropArgs,
+} from "./useTimelineDragDrop";
 import { useTimelineFileDrop } from "./useTimelineFileDrop";
+import {
+    probeDropPreviewDuration,
+    readDropPreviewDuration,
+    resetDropPreviewDurationCache,
+} from "../../../../features/timeline/dropPreviewDuration";
 
 const native = vi.hoisted(() => ({
     listener: null as null | ((event: { payload: unknown }) => Promise<void>),
     platform: "windows",
     statPaths: vi.fn(async () => []),
+    getAudioFileInfo: vi.fn(async () => ({ durationSec: 12.5 })),
 }));
 // Keep path classification real without loading the timeline component barrel and application store.
 vi.mock("../", async () => import("../dnd"));
@@ -38,7 +48,11 @@ vi.mock("../../../../services/hostWindow", () => ({
     }),
 }));
 vi.mock("../../../../services/api", () => ({
-    fileBrowserApi: { statPaths: native.statPaths },
+    fileBrowserApi: {
+        statPaths: native.statPaths,
+        getAudioFileInfo: native.getAudioFileInfo,
+    },
+    paramsApi: { readMidiFileSummary: vi.fn() },
 }));
 vi.mock("../../../../features/session/sessionSlice", () => ({
     importAudioAtPosition: (payload: unknown) => ({ type: "importAudio", payload }),
@@ -54,26 +68,34 @@ type Preview = {
     startSec: number;
     durationSec: number;
 };
+type Args = UseTimelineDragDropArgs;
 const tracks = ["track-1", "track-2", "track-3", "track-4"].map((id) => ({ id }));
 const path = "/music/drag.wav";
 let root: Root;
 let container: HTMLDivElement;
-let args: UseTimelineDragDropArgs;
+let args: Args;
 let preview: Preview | null;
 let rerender: () => void;
 let finishDuration: () => void;
 let nativeResult: ReturnType<typeof useTimelineDragDrop>;
 let domHandlers: ReturnType<typeof useTimelineFileDrop>;
+let setPreviewValue: React.Dispatch<React.SetStateAction<Preview | null>>;
 
 function Harness() {
     const [value, setValue] = useState<Preview | null>(null);
+    setPreviewValue = setValue;
     const [renderCount, setRenderCount] = useState(0);
     preview = value;
     rerender = () => setRenderCount((n) => n + 1);
     finishDuration = () => setValue((prev) => (prev ? { ...prev, durationSec: 3 } : prev));
-    nativeResult = useTimelineDragDrop({ ...args, dropPreview: value, setDropPreview: setValue });
+    nativeResult = useTimelineDragDrop({
+        ...args,
+        dropPreview: value as TimelineDropPreview | null,
+        setDropPreview: setValue,
+    });
     domHandlers = useTimelineFileDrop({
         ...nativeResult,
+        initialDropPreviewDurationSec: args.initialDropPreviewDurationSec,
         viewRect: () => new DOMRect(300, 100, 800, 500),
         headerRect: () => null,
         scrollLeftPx: () => 200,
@@ -81,11 +103,8 @@ function Harness() {
         playheadSec: () => 0,
         snapDropStartSec: (sec: number) => sec,
         resolveTrackIdAtClientY: args.trackIdFromClientY,
-        dropPreview: value,
-        setDropPreview: (next) => {
-            args.setDropPreview(next);
-            setValue(next);
-        },
+        dropPreview: value as TimelineDropPreview | null,
+        setDropPreview: setValue,
         ensureDropPreviewDuration: args.ensureDropPreviewDuration,
         dispatch: args.dispatch,
         onDirectMidiImport: vi.fn(),
@@ -115,6 +134,8 @@ function Harness() {
 beforeEach(async () => {
     native.platform = "windows";
     native.statPaths.mockReset().mockResolvedValue([]);
+    native.getAudioFileInfo.mockReset().mockResolvedValue({ durationSec: 12.5 });
+    resetDropPreviewDurationCache();
     vi.stubGlobal("devicePixelRatio", 1);
     container = document.createElement("div");
     document.body.append(container);
@@ -148,13 +169,21 @@ beforeEach(async () => {
         beatFromClientX: (x, rect, scroll) => Math.max(0, (x - rect.left + scroll) / 100),
         trackIdFromClientY: trackAt,
         rowTopForTrackId: (id) => (id === null ? 4 : tracks.findIndex((t) => t.id === id)) * 80,
-        ensureDropPreviewDuration: vi.fn(),
         getDropPreviewWidthPx: (duration) => (duration > 0 ? duration * 100 : 80),
+        initialDropPreviewDurationSec: (p, kind) =>
+            readDropPreviewDuration(p) ?? (kind === "importMidi" ? 1 : 0),
+        ensureDropPreviewDuration: (p, kind) => {
+            void probeDropPreviewDuration(p, kind ?? "importAudio").then((durationSec) => {
+                setPreviewValue((prev) =>
+                    prev && prev.path === p ? { ...prev, durationSec } : prev,
+                );
+            });
+        },
         setDropPreview: vi.fn(),
         setImportModeMenu: vi.fn(),
         pxPerSec: 100,
         rowHeight: 80,
-    } as UseTimelineDragDropArgs;
+    };
     await act(async () => {
         root.render(<Harness />);
     });
@@ -312,5 +341,95 @@ describe("native and DOM event ownership", () => {
             type: "importAudio",
             payload: { audioPath: path, trackId: "track-4", startSec: 8 },
         });
+    });
+});
+
+describe("repeated drag of the same media file", () => {
+    it("renders the cached real duration on the second drag (native channel)", async () => {
+        const first = async () => {
+            await act(async () => {
+                await native.listener!({
+                    payload: { type: "enter", paths: [path], position: { x: 900, y: 340 } },
+                });
+            });
+            expect(preview?.durationSec).toBe(12.5);
+            expect(args.dropPreviewRef.current?.style.width).toBe("1250px");
+            await act(async () => {
+                await native.listener!({
+                    payload: { type: "drop", paths: [path], position: { x: 900, y: 340 } },
+                });
+            });
+        };
+        await first();
+        await first();
+        expect(native.getAudioFileInfo).toHaveBeenCalledTimes(1);
+    });
+
+    it("renders the cached real duration on the second drag (custom channel)", async () => {
+        const first = async () => {
+            await act(async () => fileMove(400, 120));
+            expect(preview?.durationSec).toBe(12.5);
+            expect(args.dropPreviewRef.current?.style.width).toBe("1250px");
+            await act(async () => {
+                window.dispatchEvent(
+                    new CustomEvent("hifi-file-drag", {
+                        detail: { type: "drop", filePath: path, filePaths: [path] },
+                    }),
+                );
+            });
+        };
+        await first();
+        await first();
+        expect(native.getAudioFileInfo).toHaveBeenCalledTimes(1);
+    });
+
+    it("renders the cached real duration on the second drag (HTML5 channel)", async () => {
+        // DOM dragover 走的是 Tauri 运行态下的浏览器验收入口：
+        // 自定义 MIME 带路径，但没有原生 enter 抢先认领。
+        vi.stubGlobal("__TAURI__", {});
+        const dragOver = async () => {
+            await act(async () => {
+                domHandlers.handleTimelineDragOver({
+                    preventDefault: vi.fn(),
+                    clientX: 400,
+                    clientY: 120,
+                    currentTarget: container,
+                    dataTransfer: {
+                        files: [],
+                        types: ["Files"],
+                        getData: (type: string) =>
+                            type === "application/x-hifishifter-path" ? path : "",
+                    },
+                } as unknown as React.DragEvent<HTMLDivElement>);
+            });
+        };
+        await dragOver();
+        expect(preview?.durationSec).toBe(12.5);
+        await dragOver();
+        expect(preview?.durationSec).toBe(12.5);
+        expect(native.getAudioFileInfo).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not mistake the pending duration for a cached one on a failed first probe", async () => {
+        native.getAudioFileInfo.mockRejectedValueOnce(new Error("file busy"));
+        await act(async () => {
+            await native.listener!({
+                payload: { type: "enter", paths: [path], position: { x: 900, y: 340 } },
+            });
+        });
+        expect(preview?.durationSec).toBe(0);
+        await act(async () => {
+            await native.listener!({
+                payload: { type: "drop", paths: [path], position: { x: 900, y: 340 } },
+            });
+        });
+        await act(async () => {
+            await native.listener!({
+                payload: { type: "enter", paths: [path], position: { x: 900, y: 340 } },
+            });
+        });
+        expect(preview?.durationSec).toBe(12.5);
+        expect(args.dropPreviewRef.current?.style.width).toBe("1250px");
+        expect(native.getAudioFileInfo).toHaveBeenCalledTimes(2);
     });
 });

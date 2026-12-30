@@ -141,7 +141,10 @@ impl EditorSession {
             "get_audio_file_info" => {
                 let path =
                     self.browser_media_path(input["filePath"].as_str().ok_or("file missing")?)?;
-                let info = hifishifter_kernel::audio_utils::try_read_wav_info(&path, 0)
+                // 与独立 App 的 `get_audio_file_info` 同源：`try_read_audio_header_only`
+                // 包含 WAV 的 hound 容错快路径与 Symphonia 全格式兜底，非 WAV 媒体
+                // （FLAC / MP3 / M4A / OGG / 视频容器）也能拿到真实时长。
+                let info = hifishifter_kernel::audio_utils::try_read_audio_header_only(&path)
                     .ok_or("unsupported audio metadata")?;
                 Ok(
                     json!({"sampleRate":info.sample_rate,"channels":info.channels,"durationSec":info.duration_sec,"totalFrames":info.total_frames}),

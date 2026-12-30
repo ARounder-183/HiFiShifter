@@ -76,4 +76,17 @@ describe("probeDropPreviewDuration", () => {
         // 命中之后同步读得到，伪影不必等下一帧。
         expect(readDropPreviewDuration("D:/d.mid")).toBe(4);
     });
+
+    it("失败的音频探测不缓存 0：下一次拖拽还能拿到真实时长", async () => {
+        // 第一次拖拽时文件还在被写入 / 后端临时失败。
+        mocks.getAudioFileInfo.mockRejectedValueOnce(new Error("not ready"));
+        await expect(probeDropPreviewDuration("D:/same.flac", "importAudio")).resolves.toBe(0);
+        expect(readDropPreviewDuration("D:/same.flac")).toBeUndefined();
+
+        // 第二次拖拽同一路径必须重新探测，而不是命中 0 永远停在 1s 占位宽度。
+        mocks.getAudioFileInfo.mockResolvedValueOnce({ durationSec: 12.5 });
+        await expect(probeDropPreviewDuration("D:/same.flac", "importAudio")).resolves.toBe(12.5);
+        expect(mocks.getAudioFileInfo).toHaveBeenCalledTimes(2);
+        expect(readDropPreviewDuration("D:/same.flac")).toBe(12.5);
+    });
 });

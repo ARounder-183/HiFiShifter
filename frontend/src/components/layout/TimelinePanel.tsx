@@ -336,6 +336,7 @@ export const TimelinePanel: React.FC = () => {
         beatFromClientX,
         rowTopForTrackId,
         ensureDropPreviewDuration,
+        initialDropPreviewDurationSec,
         getDropPreviewWidthPx,
         snapTimeline,
         setPlayheadFromClientX,
@@ -683,6 +684,7 @@ export const TimelinePanel: React.FC = () => {
             dropPreview,
             ensureDropPreviewDuration,
             getDropPreviewWidthPx,
+            initialDropPreviewDurationSec,
             setImportModeMenu,
             setProjectActionMenu,
             pxPerSec,
@@ -1174,6 +1176,7 @@ export const TimelinePanel: React.FC = () => {
         dropPreview,
         setDropPreview,
         ensureDropPreviewDuration,
+        initialDropPreviewDurationSec,
         dispatch,
         onDirectMidiImport: handleDirectMidiImport,
     });
@@ -1456,12 +1459,8 @@ export const TimelinePanel: React.FC = () => {
                                         ? undefined
                                         : {
                                               leftPx: Math.max(0, dropPreview.startSec * pxPerSec),
-                                              widthPx: Math.max(
-                                                  1,
-                                                  pxPerSec *
-                                                      (dropPreview.durationSec > 0
-                                                          ? dropPreview.durationSec
-                                                          : 1),
+                                              widthPx: getDropPreviewWidthPx(
+                                                  dropPreview.durationSec,
                                               ),
                                               trackId: dropPreview.trackId,
                                               fileName: dropPreview.fileName,
