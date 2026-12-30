@@ -672,75 +672,23 @@ pub fn plugin_musical_projection(
     } else {
         scale_notes_for_key(&musical.base_scale).unwrap_or_else(default_project_scale_notes)
     };
-
-    let mut points: Vec<(f64, TempoScaleData)> = musical
-        .scale_points
-        .iter()
-        .filter_map(|point| {
-            let point = point.normalized()?;
-            Some((
-                point.position_sec,
-                TempoScaleData {
-                    key: point.key,
-                    name: point.name,
-                    notes: point.notes,
-                },
-            ))
-        })
-        .collect();
-    if points.is_empty() {
-        return (base_notes, None);
-    }
-    // 先排序再去重：与 `normalize_tempo_map` 同一条理由 —— 乱序输入下相邻重复点
-    // 会破坏"位置严格递增"这条下游二分查找依赖的不变量。
-    points.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    points.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
-
-    let bpm = if host_bpm.is_finite() && host_bpm > 0.0 {
-        host_bpm
-    } else {
-        120.0
+    let base_scale = TempoScaleData {
+        key: key_for_scale_notes(&base_notes),
+        name: None,
+        notes: Some(base_notes.clone()),
     };
-    let numerator = host_numerator.clamp(1, 32);
-    let denominator = if matches!(host_denominator, 1 | 2 | 4 | 8 | 16 | 32) {
-        host_denominator
-    } else {
-        4
-    };
-    let mut map: Vec<TempoPointData> = Vec::with_capacity(points.len() + 1);
-    // 【为什么 id 是确定性的】这份投影会被逐次重算并参与 `workspace_projection`
-    // 的哈希；用 `new_id`（随机 UUID）会让"内容没变"的两次投影哈希不同，于是
-    // `ensure_loaded` 的早退永远不成立 —— 每轮都整体重载并重渲染。
-    // 确定性 id 让"内容相同 ⇒ 哈希相同"成立，且对前端仍是唯一、稳定的键。
-    let point_id = |index: usize| format!("plugin-scale-{index}");
-    // 0 位置初始点即工程基准记录：**必须显式带拍号**（前端
-    // `effectiveTimeSignatures` 依赖它），并携带工程基准音阶。
-    if points[0].0 > 1e-9 {
-        map.push(TempoPointData {
-            id: point_id(0),
-            position_sec: 0.0,
-            bpm,
-            numerator: Some(numerator),
-            denominator: Some(denominator),
-            scale: Some(TempoScaleData {
-                key: key_for_scale_notes(&base_notes),
-                name: None,
-                notes: Some(base_notes.clone()),
-            }),
-        });
-    }
-    for (position_sec, scale) in points {
-        let id = point_id(map.len());
-        map.push(TempoPointData {
-            id,
-            position_sec,
-            bpm,
-            numerator: Some(numerator),
-            denominator: Some(denominator),
-            scale: Some(scale),
-        });
-    }
-    (base_notes, Some(map))
+    // 单一实现：宿主 map / 插件 map / 音阶点 → Tempo Map 的全部规则在
+    // `compose_plugin_tempo_map` 里。这里只是"没有宿主 map、没有插件 map"的特例。
+    let map = compose_plugin_tempo_map(
+        None,
+        None,
+        &musical.scale_points,
+        &base_scale,
+        host_bpm,
+        host_numerator,
+        host_denominator,
+    );
+    (base_notes, map)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -2967,6 +2915,281 @@ pub struct TempoPointData {
     pub denominator: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<TempoScaleData>,
+}
+
+/// 宿主提供的**完整** tempo map 与拍号（REAPER 原生 markers / ARA musical context）。
+///
+/// 【为什么放在内核】它要参与 `compose_plugin_tempo_map` 这个纯函数（可独立单测），
+/// 而插件的 ARA 读取与 REAPER 读取共用同一份结构 —— 两份同形类型必然漂移。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HostTempoMap {
+    /// `(位置秒, BPM)`，按位置升序。
+    pub tempo: Vec<(f64, f64)>,
+    /// `(位置秒, 分子, 分母)`，按位置升序。
+    pub meter: Vec<(f64, u32, u32)>,
+}
+
+impl HostTempoMap {
+    /// 指定时刻的 BPM（取不晚于该时刻的最后一个点；早于第一个点则取第一个）。
+    pub fn bpm_at(&self, position_sec: f64) -> Option<f64> {
+        self.tempo
+            .iter()
+            .rev()
+            .find(|(at, _)| *at <= position_sec + 1e-9)
+            .or_else(|| self.tempo.first())
+            .map(|(_, bpm)| *bpm)
+    }
+
+    /// 指定时刻的拍号（同上口径）。
+    pub fn meter_at(&self, position_sec: f64) -> Option<(u32, u32)> {
+        self.meter
+            .iter()
+            .rev()
+            .find(|(at, _, _)| *at <= position_sec + 1e-9)
+            .or_else(|| self.meter.first())
+            .map(|(_, numerator, denominator)| (*numerator, *denominator))
+    }
+
+    /// 是否含任何可用读数。
+    pub fn is_empty(&self) -> bool {
+        self.tempo.is_empty() && self.meter.is_empty()
+    }
+}
+
+/// 速度权威：谁说了算。
+///
+/// 【为什么是运行时读数而不是静态能力位】宿主改 tempo map 会翻转它（加了 tempo
+/// marker / 删了 / ARA musical context 到达），需要随 `plugin_bootstrap_changed`
+/// 重发；而能力位是启动时的一次性快照。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TempoAuthority {
+    /// 宿主有完整的 tempo map → BPM / 拍号 / tempo map 由宿主决定（只读）。
+    HostMap,
+    /// 宿主没有 tempo map → 插件自管（可编辑、可存）。
+    PluginOwned,
+}
+
+impl TempoAuthority {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TempoAuthority::HostMap => "host_map",
+            TempoAuthority::PluginOwned => "plugin",
+        }
+    }
+}
+
+/// 把宿主 tempo map / 插件自管 tempo map 与插件音阶点合成一条 Tempo Map。
+///
+/// - `host`：宿主提供的完整 tempo map（REAPER markers / ARA musical context）；
+/// - `plugin_map`：宿主没有 tempo map 时插件自管的 map（EditState / CaptureEdits）；
+/// - `scale_points`：插件自有的音阶变化点（全局设置）；
+/// - `base_scale`：0 位置初始点的工程基准音阶记录；
+/// - `fallback_*`：宿主单点读数（种子）。
+///
+/// 【为什么是纯函数】它参与 projection 哈希，必须可独立单测；确定性 id 也在这里
+/// 统一分配（随机 id 会让"内容没变"的两次投影哈希不同 → 每轮整体重载）。
+///
+/// 返回 `None` = 没有任何 map（时间线回到全局 bpm）。
+pub fn compose_plugin_tempo_map(
+    host: Option<&HostTempoMap>,
+    plugin_map: Option<&[TempoPointData]>,
+    scale_points: &[crate::config::PluginScalePoint],
+    base_scale: &TempoScaleData,
+    fallback_bpm: f64,
+    fallback_numerator: u32,
+    fallback_denominator: u32,
+) -> Option<Vec<TempoPointData>> {
+    let bpm = if fallback_bpm.is_finite() && fallback_bpm > 0.0 {
+        fallback_bpm
+    } else {
+        120.0
+    };
+    let numerator = fallback_numerator.clamp(1, 32);
+    let denominator = if matches!(fallback_denominator, 1 | 2 | 4 | 8 | 16 | 32) {
+        fallback_denominator
+    } else {
+        4
+    };
+    let clamp_den = |value: u32| -> u32 {
+        if matches!(value, 1 | 2 | 4 | 8 | 16 | 32) {
+            value
+        } else {
+            4
+        }
+    };
+
+    // ── 1. 骨架：宿主 map 优先；其次插件自管 map ──
+    let mut points: Vec<TempoPointData> = Vec::new();
+    if let Some(host) = host.filter(|map| !map.is_empty()) {
+        let mut positions: Vec<f64> = host
+            .tempo
+            .iter()
+            .map(|(sec, _)| *sec)
+            .chain(host.meter.iter().map(|(sec, _, _)| *sec))
+            .filter(|sec| sec.is_finite())
+            .map(|sec| sec.max(0.0))
+            .collect();
+        positions.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        positions.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        if positions.first().is_none_or(|sec| *sec > 1e-9) {
+            positions.insert(0, 0.0);
+        }
+        for (index, position) in positions.into_iter().enumerate() {
+            let point_bpm = host
+                .bpm_at(position)
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .unwrap_or(bpm);
+            let (point_numerator, point_denominator) =
+                host.meter_at(position).unwrap_or((numerator, denominator));
+            points.push(TempoPointData {
+                id: format!("plugin-tempo-{index}"),
+                position_sec: position,
+                bpm: point_bpm.clamp(10.0, 960.0),
+                numerator: Some(point_numerator.clamp(1, 32)),
+                denominator: Some(clamp_den(point_denominator)),
+                scale: None,
+            });
+        }
+    } else if let Some(map) = plugin_map.filter(|map| !map.is_empty()) {
+        points = map.to_vec();
+        points.sort_by(|a, b| {
+            a.position_sec
+                .partial_cmp(&b.position_sec)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        points.dedup_by(|a, b| (a.position_sec - b.position_sec).abs() < 1e-6);
+        if points.first().is_none_or(|point| point.position_sec > 1e-9) {
+            let first = points.first().cloned();
+            points.insert(
+                0,
+                TempoPointData {
+                    id: "plugin-tempo-0".to_string(),
+                    position_sec: 0.0,
+                    bpm: first.as_ref().map(|p| p.bpm).unwrap_or(bpm),
+                    numerator: Some(
+                        first
+                            .as_ref()
+                            .and_then(|p| p.numerator)
+                            .unwrap_or(numerator),
+                    ),
+                    denominator: Some(
+                        first
+                            .as_ref()
+                            .and_then(|p| p.denominator)
+                            .map(clamp_den)
+                            .unwrap_or(denominator),
+                    ),
+                    scale: None,
+                },
+            );
+        }
+        points[0].position_sec = 0.0;
+        if points[0].numerator.is_none() || points[0].denominator.is_none() {
+            points[0].numerator = Some(points[0].numerator.unwrap_or(numerator));
+            points[0].denominator = Some(points[0].denominator.unwrap_or(denominator));
+        }
+    }
+
+    // ── 2. 音阶点：同位置写 scale；不在就插一个新点（bpm / 拍号取该位置的生效值）──
+    let mut scales: Vec<(f64, TempoScaleData)> = scale_points
+        .iter()
+        .filter_map(|point| {
+            let point = point.normalized()?;
+            Some((
+                point.position_sec,
+                TempoScaleData {
+                    key: point.key,
+                    name: point.name,
+                    notes: point.notes,
+                },
+            ))
+        })
+        .collect();
+    scales.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    scales.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
+
+    if points.is_empty() && scales.is_empty() {
+        return None;
+    }
+
+    if points.is_empty() {
+        points.push(TempoPointData {
+            id: "plugin-tempo-0".to_string(),
+            position_sec: 0.0,
+            bpm,
+            numerator: Some(numerator),
+            denominator: Some(denominator),
+            scale: Some(base_scale.clone()),
+        });
+    } else if points[0].scale.is_none()
+        && scales.first().is_none_or(|(position, _)| *position > 1e-9)
+    {
+        // 0 位置初始点即工程基准记录：没有音阶覆盖时携带工程基准音阶。
+        points[0].scale = Some(base_scale.clone());
+    }
+
+    // 生效值查询（骨架是阶梯函数：取不晚于该位置的最后一个点）。
+    fn effective_bpm(points: &[TempoPointData], position: f64) -> Option<f64> {
+        points
+            .iter()
+            .rev()
+            .find(|point| point.position_sec <= position + 1e-9)
+            .or_else(|| points.first())
+            .map(|point| point.bpm)
+    }
+    fn effective_meter(points: &[TempoPointData], position: f64) -> Option<(u32, u32)> {
+        let mut carry: Option<(u32, u32)> = None;
+        for point in points {
+            if point.position_sec > position + 1e-9 {
+                break;
+            }
+            if let (Some(n), Some(d)) = (point.numerator, point.denominator) {
+                carry = Some((n, d));
+            }
+        }
+        carry.or_else(|| {
+            points
+                .iter()
+                .find_map(|point| match (point.numerator, point.denominator) {
+                    (Some(n), Some(d)) => Some((n, d)),
+                    _ => None,
+                })
+        })
+    }
+
+    for (position, scale) in scales {
+        if let Some(point) = points
+            .iter_mut()
+            .find(|point| (point.position_sec - position).abs() < 1e-6)
+        {
+            point.scale = Some(scale);
+        } else {
+            let point_bpm = effective_bpm(&points, position).unwrap_or(bpm);
+            let (point_numerator, point_denominator) =
+                effective_meter(&points, position).unwrap_or((numerator, denominator));
+            points.push(TempoPointData {
+                id: String::new(),
+                position_sec: position.max(0.0),
+                bpm: point_bpm,
+                numerator: Some(point_numerator.clamp(1, 32)),
+                denominator: Some(clamp_den(point_denominator)),
+                scale: Some(scale),
+            });
+        }
+    }
+
+    points.sort_by(|a, b| {
+        a.position_sec
+            .partial_cmp(&b.position_sec)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    points.dedup_by(|a, b| (a.position_sec - b.position_sec).abs() < 1e-6);
+    for (index, point) in points.iter_mut().enumerate() {
+        if point.id.is_empty() || point.id.starts_with("plugin-tempo-") {
+            point.id = format!("plugin-tempo-{index}");
+        }
+    }
+    Some(points)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

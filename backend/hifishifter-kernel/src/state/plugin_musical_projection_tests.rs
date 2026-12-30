@@ -142,3 +142,129 @@ fn ids_are_deterministic() {
     let (_, second) = plugin_musical_projection(&musical, 120.0, 4, 4);
     assert_eq!(first, second);
 }
+
+fn tempo_point(position_sec: f64, bpm: f64) -> TempoPointData {
+    TempoPointData {
+        id: String::new(),
+        position_sec,
+        bpm,
+        numerator: Some(4),
+        denominator: Some(4),
+        scale: None,
+    }
+}
+
+fn empty_scale() -> TempoScaleData {
+    TempoScaleData {
+        key: None,
+        name: None,
+        notes: None,
+    }
+}
+
+/// **宿主 map 优先**：宿主有完整 tempo map 时插件自管 map 不参与（不造第二个真相）。
+#[test]
+fn a_host_tempo_map_wins_over_the_plugin_owned_map() {
+    let host = HostTempoMap {
+        tempo: vec![(0.0, 100.0), (2.0, 80.0)],
+        meter: vec![(0.0, 3, 4)],
+    };
+    let plugin = vec![tempo_point(0.0, 150.0), tempo_point(1.0, 155.0)];
+    let map =
+        compose_plugin_tempo_map(Some(&host), Some(&plugin), &[], &empty_scale(), 120.0, 4, 4)
+            .unwrap();
+    assert_eq!(map.len(), 2, "host skeleton only: {map:?}");
+    assert_eq!(map[0].position_sec, 0.0);
+    assert_eq!(map[0].bpm, 100.0);
+    assert_eq!(map[0].numerator, Some(3));
+    assert_eq!(map[1].position_sec, 2.0);
+    assert_eq!(map[1].bpm, 80.0);
+    // 拍号向前继承（2 秒处没有新拍号，沿用 3/4）。
+    assert_eq!(map[1].numerator, Some(3));
+    assert_eq!(map[1].denominator, Some(4));
+}
+
+/// 宿主 map 的首点不在 0 时补一个 0 位置点（带生效 BPM / 拍号），且 id 确定。
+#[test]
+fn a_host_map_without_a_zero_point_gets_one() {
+    let host = HostTempoMap {
+        tempo: vec![(1.0, 96.0)],
+        meter: vec![(1.0, 6, 8)],
+    };
+    let map =
+        compose_plugin_tempo_map(Some(&host), None, &[], &empty_scale(), 120.0, 4, 4).unwrap();
+    assert_eq!(map.len(), 2, "{map:?}");
+    assert_eq!(map[0].position_sec, 0.0);
+    assert_eq!(
+        map[0].bpm, 96.0,
+        "0 点取最早的宿主读数（bpm_at 回落到首点）"
+    );
+    assert_eq!(map[0].numerator, Some(6));
+    assert_eq!(map[0].denominator, Some(8));
+    assert_eq!(map[0].id, "plugin-tempo-0");
+    assert_eq!(map[1].id, "plugin-tempo-1");
+}
+
+/// 音阶点落在宿主骨架之外时插入新点：BPM / 拍号取该位置的生效值。
+#[test]
+fn a_scale_point_inserts_into_the_host_skeleton_with_the_effective_tempo() {
+    let host = HostTempoMap {
+        tempo: vec![(0.0, 100.0), (4.0, 140.0)],
+        meter: vec![(0.0, 4, 4), (4.0, 3, 4)],
+    };
+    let musical = PluginMusicalContext {
+        scale_points: vec![point(2.0, "Gb")],
+        ..Default::default()
+    };
+    let map = compose_plugin_tempo_map(
+        Some(&host),
+        None,
+        &musical.scale_points,
+        &empty_scale(),
+        120.0,
+        4,
+        4,
+    )
+    .unwrap();
+    assert_eq!(map.len(), 3, "{map:?}");
+    let inserted = map
+        .iter()
+        .find(|p| (p.position_sec - 2.0).abs() < 1e-9)
+        .expect("scale point inserted");
+    assert_eq!(inserted.bpm, 100.0, "2 秒处生效的宿主 BPM");
+    assert_eq!(inserted.numerator, Some(4));
+    assert_eq!(inserted.denominator, Some(4));
+    assert_eq!(
+        inserted
+            .scale
+            .as_ref()
+            .and_then(|scale| scale.key.as_deref()),
+        Some("Gb")
+    );
+    // 所有 id 重新按位置编号（确定性）。
+    assert!(map
+        .iter()
+        .enumerate()
+        .all(|(index, p)| p.id == format!("plugin-tempo-{index}")));
+}
+
+/// 宿主没有 map 时用插件自管 map；没有 0 点也会补。
+#[test]
+fn a_plugin_owned_map_is_used_when_the_host_has_none() {
+    let plugin = vec![tempo_point(3.0, 88.0)];
+    let map =
+        compose_plugin_tempo_map(None, Some(&plugin), &[], &empty_scale(), 120.0, 4, 4).unwrap();
+    assert_eq!(map.len(), 2, "{map:?}");
+    assert_eq!(map[0].position_sec, 0.0);
+    assert_eq!(map[0].bpm, 88.0, "0 点沿用首点 BPM");
+    assert_eq!(map[0].numerator, Some(4));
+    assert_eq!(map[0].denominator, Some(4));
+    assert_eq!(map[1].position_sec, 3.0);
+    assert_eq!(map[1].bpm, 88.0);
+}
+
+/// 什么都没有 ⇒ None（时间线回到全局 BPM）。
+#[test]
+fn no_host_no_plugin_no_scales_means_no_tempo_map() {
+    assert!(compose_plugin_tempo_map(None, None, &[], &empty_scale(), 120.0, 4, 4).is_none());
+}

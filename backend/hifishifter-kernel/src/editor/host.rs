@@ -166,6 +166,20 @@ pub struct HostCapabilities {
     pub midi_bake: bool,
     /// 宿主允许按源 MIDI 文件轨道拆分（需要 create + 可重读的 source_path）。
     pub midi_split_tracks: bool,
+    /// 插件**自有**的本地 MIDI 片段（不写回宿主）。
+    ///
+    /// 【为什么与 `midi_create` 分开】Capture（VEGAS 等）没有任何宿主 MIDI item
+    /// 概念，`midi_create` 诚实地是 false；但插件自己的时间线是它自己的，可以存
+    /// 本地 MIDI 片段（`CaptureEdits.midi_clips`）。这两个能力回答的是两个不同
+    /// 的问题："能不能在宿主里造 item" 与 "能不能在插件自己的时间线里存片段"。
+    pub midi_create_local: bool,
+    /// 宿主允许**写**工程 tempo map（REAPER 的 `SetTempoTimeSigMarker` 一族）。
+    ///
+    /// 【为什么单独一位】读取（`CountTempoTimeSigMarkers`）与写入不是同一束 API：
+    /// ARA-only 宿主经 ARA 给出 tempo map 但**没有**写口（ARA 2.0 只读）；只有
+    /// REAPER 原生扩展同时具备读写。界面按这一位决定"从 MIDI 导入速度映射"能否
+    /// 真正落到宿主。
+    pub tempo_map_write: bool,
     pub capture: bool,
     /// VocalShifter 文件型剪贴板的三态能力（见 [`VsClipboardCapability`]）。
     pub vs_clipboard: VsClipboardCapability,
@@ -196,6 +210,8 @@ impl HostCapabilities {
             midi_write: false,
             midi_bake: false,
             midi_split_tracks: false,
+            midi_create_local: false,
+            tempo_map_write: false,
             capture: false,
             vs_clipboard: VsClipboardCapability::None,
         }
@@ -233,6 +249,8 @@ impl HostCapabilities {
             midi_write: false,
             midi_bake: false,
             midi_split_tracks: false,
+            midi_create_local: false,
+            tempo_map_write: false,
             capture: false,
             vs_clipboard: VsClipboardCapability::plugin_platform_default(),
         }
@@ -279,6 +297,9 @@ impl HostCapabilities {
             midi_write: false,
             midi_bake: false,
             midi_split_tracks: false,
+            // Capture 没有宿主 MIDI item，但插件自己的时间线可以存本地 MIDI 片段。
+            midi_create_local: true,
+            tempo_map_write: false,
             capture: true,
             vs_clipboard: VsClipboardCapability::plugin_platform_default(),
         }
