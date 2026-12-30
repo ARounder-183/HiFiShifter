@@ -284,9 +284,9 @@ export const koKR = {
     appearance_color_base: "기본 색상",
     appearance_color_panel: "패널 색상",
     appearance_color_surface: "표면 색상",
-    appearance_color_clip_bg: "Clip 배경",
-    appearance_color_clip_border: "Clip 테두리",
-    appearance_color_clip_selected_border: "Clip 선택 테두리",
+    appearance_color_clip_bg: "클립 배경",
+    appearance_color_clip_border: "클립 테두리",
+    appearance_color_clip_selected_border: "클립 선택 테두리",
     appearance_color_text: "텍스트 색상",
     appearance_color_text_muted: "보조 텍스트",
     appearance_color_highlight: "강조",
@@ -1583,7 +1583,7 @@ export const koKR = {
     // 템포 맵（템포/박자표/스케일 변경）
     tempo_map: "템포 맵",
     menu_view_tempo_map: "템포 맵",
-    menu_view_clip_pitch: "Clip 피치 곡선",
+    menu_view_clip_pitch: "클립 피치 곡선",
     editor_route_unavailable: "편집기가 호스트에 연결되지 않았습니다",
     editor_route_unavailable_hint: "진단 패키지를 내보내면 원인을 알 수 있습니다",
     host_key_focus_failed: "키보드를 호스트로 넘기지 못했습니다",
@@ -2355,7 +2355,7 @@ export const koKR = {
     ara_clip_host_take_switched:
         "호스트가 이 항목의 현재 테이크를 바꿨지만 플러그인이 아직 그 오디오를 받지 못했습니다. 호스트에서 실행 취소하거나 한 번 더 편집해 다시 할당되게 하세요",
     ara_clip_host_unclaimed:
-        "이 아이템에는 아직 ARA 리전이 없습니다. 호스트가 할당하기를 기다리는 중입니다",
+        "이 클립에는 아직 ARA 리전이 없습니다. 호스트가 할당하기를 기다리는 중입니다",
 
     // ── 플러그인 호스트의 자동 적용 상태（상태 표시줄 칩）─────────────
     plugin_apply_waiting_host: "호스트 오디오 대기 중",

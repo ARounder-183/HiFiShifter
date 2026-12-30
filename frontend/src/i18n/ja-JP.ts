@@ -1532,7 +1532,7 @@ export const jaJP = {
     // テンポマップ（テンポ/拍子/スケールの変化）
     tempo_map: "テンポマップ",
     menu_view_tempo_map: "テンポマップ",
-    menu_view_clip_pitch: "Clip ピッチ曲線",
+    menu_view_clip_pitch: "クリップ ピッチ曲線",
     editor_route_unavailable: "エディターがホストに接続されていません",
     editor_route_unavailable_hint: "診断パッケージを書き出すと原因がわかります",
     host_key_focus_failed: "キーボードをホストに渡せませんでした",
@@ -1841,9 +1841,9 @@ export const jaJP = {
     appearance_color_base: "ベースカラー",
     appearance_color_panel: "パネルカラー",
     appearance_color_surface: "サーフェスカラー",
-    appearance_color_clip_bg: "Clip 背景",
-    appearance_color_clip_border: "Clip ボーダー",
-    appearance_color_clip_selected_border: "Clip 選択ボーダー",
+    appearance_color_clip_bg: "クリップ 背景",
+    appearance_color_clip_border: "クリップ ボーダー",
+    appearance_color_clip_selected_border: "クリップ 選択ボーダー",
     appearance_color_text: "テキストカラー",
     appearance_color_text_muted: "サブテキスト",
     appearance_color_highlight: "ハイライト",
@@ -2384,7 +2384,7 @@ export const jaJP = {
     ara_clip_host_take_switched:
         "ホストがこのアイテムの現在のテイクを切り替えましたが、プラグインはまだその音声を受け取っていません。ホストで元に戻すか、もう一度編集して再割り当てさせてください",
     ara_clip_host_unclaimed:
-        "このアイテムにはまだ ARA リージョンがありません。ホストが割り当てるのを待っています",
+        "このクリップにはまだ ARA リージョンがありません。ホストが割り当てるのを待っています",
 
     // ── プラグインホストの自動適用状態（ステータスバーのチップ）───────
     plugin_apply_waiting_host: "ホストのオーディオを待機中",

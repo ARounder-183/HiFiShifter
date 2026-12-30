@@ -541,22 +541,27 @@ pub(crate) struct WorkspaceScope {
 }
 /// 该 clip 是否带插件私有的 MIDI 内容（MIDI Take / 音高参考）。
 ///
-/// 【为什么按 role 判而不是按"有没有音频源"】MIDI item 在宿主里**永远**没有可授权的
-/// 音频源（ARA 只为音频 region 授权 PCM），所以"缺 source_path"对它不是"在途"，
-/// 而是它的正常形状。此前它与音频占位共用同一条 pending 分支，界面上每个 MIDI item
-/// 都挂着「正在等待宿主完成音频分配」—— 而宿主根本不会给它音频。
+/// 【为什么按 `midi_content_kind` 判而不是按"有没有音频源"】MIDI item 在宿主里
+/// **永远**没有可授权的音频源（ARA 只为音频 region 授权 PCM），所以"缺 source_path"
+/// 对它不是"在途"，而是它的正常形状。此前它与音频占位共用同一条 pending 分支，
+/// 界面上每个 MIDI item 都挂着「正在等待宿主完成音频分配」—— 而宿主根本不会给它音频。
+///
+/// 【为什么是 `midi_content_kind` 不是 `midi_role`】2026-12-03 的
+/// `d4e828dc0`（a pitch source is a facet of the take, not a role）删掉了
+/// `midi_role` 模型，载荷字段改叫 `midi_content_kind`。此处没跟改，判据恒 false，
+/// 所有 MIDI clip 又掉回音频占位。判据只认 `midi_content_kind`（clip 或任一 take）。
 fn clip_has_midi_content(clip: &serde_json::Value) -> bool {
-    fn role(value: &serde_json::Value) -> bool {
+    fn kind(value: &serde_json::Value) -> bool {
         value
-            .get("midi_role")
-            .and_then(|role| role.as_str())
-            .is_some_and(|role| !role.is_empty())
+            .get("midi_content_kind")
+            .and_then(|kind| kind.as_str())
+            .is_some_and(|kind| !kind.is_empty())
     }
-    role(clip)
+    kind(clip)
         || clip
             .get("takes")
             .and_then(|takes| takes.as_array())
-            .is_some_and(|takes| takes.iter().any(role))
+            .is_some_and(|takes| takes.iter().any(kind))
 }
 
 /// 这一轮**宿主几何确实说得出来**的呈现字段。
@@ -3691,23 +3696,77 @@ mod tests {
         );
     }
 
+    /// 由真实的 `TimelineState::to_payload()` 生成载荷。
+    ///
+    /// 【为什么必须走真实投影】2026-12-03 删掉 `midi_role` 之后，这里的 fixture 还写着
+    /// 旧字段 —— 判据与夹具一起错，门禁一直绿。字段名只能有一个来源：`to_payload()`。
+    fn payload_from_clips(clips: serde_json::Value) -> serde_json::Value {
+        let mut timeline: hifishifter_kernel::state::TimelineState =
+            serde_json::from_value(serde_json::json!({
+                "tracks": [{"id": "t", "name": "t", "order": 0}],
+                "clips": clips,
+                "bpm": 120.0,
+                "project_sec": 2.0
+            }))
+            .unwrap();
+        // 反序列化只填 takes；active take 的扁平投影（midi_take_note_count 等）
+        // 要过 normalize_takes 才与真实加载后的时间线一致。
+        for clip in &mut timeline.clips {
+            clip.normalize_takes();
+        }
+        serde_json::to_value(timeline.to_payload()).unwrap()
+    }
+
+    /// 一条**真实** MIDI Take 的 clip 输入（经 `to_payload` 后带 `midi_content_kind`）。
+    fn midi_take_clip(id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "track_id": "t", "name": "MIDI",
+            "start_sec": 0.0, "length_sec": 1.0,
+            "takes": [{
+                "id": "take-1",
+                "midi_take": {"notes": [], "length_sec": 1.0}
+            }]
+        })
+    }
+
+    /// 一条普通音频 clip 的输入（有源）。
+    fn audio_clip(id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "track_id": "t", "name": "audio",
+            "start_sec": 1.0, "length_sec": 1.0,
+            "source_path": "C:/a.wav"
+        })
+    }
+
+    /// 一条没有源、也没有 MIDI 内容的 clip 输入（音频占位）。
+    fn placeholder_clip(id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "track_id": "t", "name": "placeholder",
+            "start_sec": 0.0, "length_sec": 2.0
+        })
+    }
+
     /// **MIDI 片段的媒体状态是 `midi_ready`，不是 `ready`。**
     ///
     /// 【为什么这条是回归】两条都"就绪"，但在"要不要取 PCM"上结论**相反**：
     /// `ready` 的读者会去要一份波形，而 MIDI item 在宿主里没有可授权的音频源。
     /// 现场（REAPER 7.8.5，2026-12-01 01:40:39）`media ready=8` 里 7 条是 MIDI，
     /// 日志读起来像"8 条 clip 都有音频"，而实际上只有 1 条有。
+    ///
+    /// 【为什么载荷从 `to_payload()` 来】判据读 `midi_content_kind`；手写 JSON 会把
+    /// 旧字段（`midi_role`）再抄一遍，判据和夹具一起错、测试空转。
     #[test]
     fn midi_clips_report_midi_ready_not_audio_ready() {
         let document = DocumentSession::new(40_003);
-        let mut payload = serde_json::json!({
-            "clips": [
-                {"id": "ara-region-7", "track_id": "t", "start_sec": 0.0, "length_sec": 1.0,
-                 "midi_role": "midi_take"},
-                {"id": "ara-region-8", "track_id": "t", "start_sec": 1.0, "length_sec": 1.0,
-                 "source_path": "C:/a.wav"},
-            ],
-        });
+        let mut payload = payload_from_clips(serde_json::json!([
+            midi_take_clip("ara-region-7"),
+            audio_clip("ara-region-8")
+        ]));
+        assert_eq!(payload["clips"][0]["midi_content_kind"], "midi_take");
+        assert!(
+            payload["clips"][0].get("midi_role").is_none(),
+            "midi_role 模型已在 2026-12-03 删除，载荷里不得再出现"
+        );
         document.decorate_host_media_locked(&mut payload, "");
         assert_eq!(
             payload["clips"][0]["host_media"], "midi_ready",
@@ -3763,13 +3822,8 @@ mod tests {
     #[test]
     fn a_midi_clip_is_ready_instead_of_waiting_for_host_audio() {
         let document = DocumentSession::new(40_005);
-        let mut payload = serde_json::json!({
-            "clips": [{
-                "id": "ara-item-{midi}", "track_id": "t",
-                "start_sec": 0.0, "length_sec": 2.0,
-                "midi_role": "midi_take", "midi_take_note_count": 0
-            }],
-        });
+        let mut payload =
+            payload_from_clips(serde_json::json!([midi_take_clip("ara-item-{midi}")]));
         document.decorate_host_media_locked(&mut payload, "");
         // 【为什么是 midi_ready 而不是 ready】两者都不是占位，但 `ready` 的读者会去
         // 要一份波形，而 MIDI item 在宿主里没有可授权的音频源（见
@@ -3781,7 +3835,7 @@ mod tests {
         assert!(payload["clips"][0].get("wait_seconds").is_none());
     }
 
-    /// **判据是 `midi_role`，不是音符数。**
+    /// **判据是 `midi_content_kind`，不是音符数。**
     ///
     /// 【为什么必须单独钉一条】"0 个音符 ⇒ 空 ⇒ 不是 MIDI"是最容易写出来的错误
     /// 推断：用户删光音符之后那条 take **仍然**是 MIDI take（宿主 `TakeIsMidi`
@@ -3789,29 +3843,28 @@ mod tests {
     /// `midi_take_note_count > 0` 会让"删除全部音符"重新落进音频占位分支 ——
     /// 正是 `test.3` 的症状（重开工程显示「正在等待宿主完成音频分配」）。
     ///
-    /// 两条断言合起来才有判据作用：有 role ⇒ `midi_ready`，没有 role ⇒ 仍是
+    /// 两条断言合起来才有判据作用：有 kind ⇒ `midi_ready`，没有 kind ⇒ 仍是
     /// 音频占位（哪怕同样写着 0 个音符）。
     #[test]
-    fn the_midi_role_decides_not_the_note_count() {
+    fn the_midi_content_kind_decides_not_the_note_count() {
         let document = DocumentSession::new(40_006);
-        let mut with_role = serde_json::json!({
-            "clips": [{ "id": "ara-item-{midi}", "track_id": "t",
-                "start_sec": 0.0, "length_sec": 2.0,
-                "midi_role": "midi_take", "midi_take_note_count": 0 }],
-        });
-        document.decorate_host_media_locked(&mut with_role, "");
-        assert_eq!(with_role["clips"][0]["host_media"], "midi_ready");
+        let mut with_midi = payload_from_clips(serde_json::json!([midi_take_clip("ara-item-{midi}")]));
+        assert_eq!(
+            with_midi["clips"][0]["midi_take_note_count"], 0,
+            "零音符的 MIDI take 仍然是 MIDI take"
+        );
+        document.decorate_host_media_locked(&mut with_midi, "");
+        assert_eq!(with_midi["clips"][0]["host_media"], "midi_ready");
 
         let document = DocumentSession::new(40_007);
-        let mut without_role = serde_json::json!({
-            "clips": [{ "id": "ara-item-{other}", "track_id": "t",
-                "start_sec": 0.0, "length_sec": 2.0,
-                "midi_take_note_count": 0 }],
-        });
-        document.decorate_host_media_locked(&mut without_role, "");
+        let mut without_kind =
+            payload_from_clips(serde_json::json!([placeholder_clip("ara-item-{other}")]));
+        // 没有 `midi_content_kind` 的 clip 即使同样写着 0 个音符计数，也仍是音频占位。
+        without_kind["clips"][0]["midi_take_note_count"] = serde_json::json!(0);
+        document.decorate_host_media_locked(&mut without_kind, "");
         assert_eq!(
-            without_role["clips"][0]["host_media"], "pending",
-            "没有 MIDI role 的 item 仍是音频占位 —— 音符数不是判据"
+            without_kind["clips"][0]["host_media"], "pending",
+            "没有 midi_content_kind 的 item 仍是音频占位 —— 音符数不是判据"
         );
     }
 

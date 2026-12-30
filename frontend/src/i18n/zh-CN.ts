@@ -1474,7 +1474,7 @@ export const zhCN = {
     // 速度映射（变速/变拍/变音阶）
     tempo_map: "速度映射",
     menu_view_tempo_map: "速度映射",
-    menu_view_clip_pitch: "Clip 音高曲线",
+    menu_view_clip_pitch: "音频块音高曲线",
     editor_route_unavailable: "编辑器没有连上宿主",
     editor_route_unavailable_hint: "导出诊断包可以看出原因",
     host_key_focus_failed: "没能把键盘交给宿主",
@@ -2299,7 +2299,7 @@ export const zhCN = {
         "宿主暂时收回了这段音频的访问权限，插件会自动重试；若持续出现，请在宿主里重新激活该片段。",
     ara_clip_host_take_switched:
         "宿主换了这一条的当前 Take，插件还没拿到它的音频；在宿主里撤销，或再编辑一下让它重新分配",
-    ara_clip_host_unclaimed: "这个 Item 还没有对应的 ARA 区域，插件正在等待宿主分配",
+    ara_clip_host_unclaimed: "这个音频块还没有对应的 ARA 区域，插件正在等待宿主分配",
 
     // ── 插件宿主的自动应用状态（状态栏片）───────────────────────────
     plugin_apply_waiting_host: "等待宿主音频",

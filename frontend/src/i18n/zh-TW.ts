@@ -1476,7 +1476,7 @@ export const zhTW = {
     // 速度映射（變速/變拍/變音階）
     tempo_map: "速度映射",
     menu_view_tempo_map: "速度映射",
-    menu_view_clip_pitch: "Clip 音高曲線",
+    menu_view_clip_pitch: "音訊塊音高曲線",
     editor_route_unavailable: "編輯器沒有連上宿主",
     editor_route_unavailable_hint: "匯出診斷包可以看出原因",
     host_key_focus_failed: "沒能把鍵盤交給宿主",
@@ -2303,7 +2303,7 @@ export const zhTW = {
         "宿主暫時收回了這段音訊的存取權限，外掛會自動重試；若持續出現，請在宿主裡重新啟用該片段。",
     ara_clip_host_take_switched:
         "宿主換了這一條的目前 Take，外掛還沒拿到它的音訊；在宿主裡復原，或再編輯一下讓它重新分配",
-    ara_clip_host_unclaimed: "這個 Item 還沒有對應的 ARA 區域，此外掛正在等待宿主分配",
+    ara_clip_host_unclaimed: "這個音訊塊還沒有對應的 ARA 區域，此外掛正在等待宿主分配",
 
     // ── 外掛宿主的自動套用狀態（狀態列片）───────────────────────────
     plugin_apply_waiting_host: "等待宿主音訊",
