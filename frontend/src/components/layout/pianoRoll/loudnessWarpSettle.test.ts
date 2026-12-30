@@ -1,11 +1,6 @@
 /**
- * 拖拽响度映射的收尾判据回归。
- *
- * 钉住的缺陷：提交回包在「手势结束」dispatch 之前就已让 paramsEpoch 前进并
- * 发起新的响度快照取数 —— 新几何的快照可能先于手势结束落地。旧实现此时
- * 仍会把它重定为基准键，于是手势结束后 `warpSettled` 永远为假：映射留在
- * 新快照上把基线再乘一次增益比（gainScale²），上界被压到 gainScale 倍，
- * 表现为「松手后参数编辑器波形比拖拽时小很多，保存重进才恢复」。
+ * 拖拽响度映射的收尾判据回归：手势期间键变化冻结基准，快照键一旦相对冻结基准
+ * 变化即同批撤下映射（避免「新基线 × 旧映射」的 gainScale² 闪烁帧）。
  */
 import { describe, expect, it } from "vitest";
 
@@ -34,17 +29,29 @@ describe("拖拽响度映射的基准冻结", () => {
         ).toBe(true);
     });
 
-    it("★ 提交后的新几何快照先于手势结束落地：不得重定基准，收尾判据仍能命中", () => {
-        // 按下时快照键 k1；提交回包触发的取数先于 endClipGeometryPreview 落地，
-        // 带回新几何的键 k2。若把它重定为基准，收尾判据就永远为假。
-        const rebase = shouldRebaseWarpBasis({
-            basisKey: "k1",
-            snapshotKey: "k2",
-            settling: false,
-            gestureInFlight: true,
-        });
-        expect(rebase).toBe(false);
-        // 手势结束（settling）后，k2 相对冻结的基准 k1 判为「已追上」。
+    it("★ 手势期间键因提交先落地变化：不得重定基准，收尾判据立即命中", () => {
+        expect(
+            shouldRebaseWarpBasis({
+                basisKey: "k1",
+                snapshotKey: "k2",
+                settling: false,
+                gestureInFlight: true,
+            }),
+        ).toBe(false);
+        expect(
+            isWarpSettled({
+                settling: false,
+                basisKey: "k1",
+                snapshotKey: "k2",
+                basisSnapshot: {},
+                snapshot: {},
+            }),
+        ).toBe(true);
+    });
+});
+
+describe("拖拽响度映射的收尾判据", () => {
+    it("手势结束后，键已变的新快照当批撤映射", () => {
         expect(
             isWarpSettled({
                 settling: true,
@@ -56,18 +63,45 @@ describe("拖拽响度映射的基准冻结", () => {
         ).toBe(true);
     });
 
-    it("收尾等待期间不再重定基准", () => {
+    it("★ 提交回包先于手势结束落地 k2：同批撤映射，不留 gainScale² 闪烁帧", () => {
+        let basisKey: string | null = "k1";
+        let gestureInFlight = true;
         expect(
             shouldRebaseWarpBasis({
-                basisKey: "k1",
+                basisKey,
                 snapshotKey: "k2",
-                settling: true,
-                gestureInFlight: false,
+                settling: false,
+                gestureInFlight,
+            }),
+        ).toBe(false);
+        expect(basisKey).toBe("k1");
+        // 新键快照落地时立即撤下映射，无需等结束 dispatch 的下一帧。
+        expect(
+            isWarpSettled({
+                settling: false,
+                basisKey,
+                snapshotKey: "k2",
+                basisSnapshot: {},
+                snapshot: {},
+            }),
+        ).toBe(true);
+        gestureInFlight = false;
+        expect(gestureInFlight).toBe(false);
+    });
+
+    it("同键快照不撤映射（拖拽期间后端几何仍被冻结）", () => {
+        expect(
+            isWarpSettled({
+                settling: false,
+                basisKey: "k1",
+                snapshotKey: "k1",
+                basisSnapshot: {},
+                snapshot: {},
             }),
         ).toBe(false);
     });
 
-    it("键不可用时退化为快照对象身份", () => {
+    it("键不可用时退化为快照对象身份变化", () => {
         const a = {};
         const b = {};
         expect(

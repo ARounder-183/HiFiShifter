@@ -357,6 +357,11 @@ export function makeLoudnessAmplitudeMap(
         const curveFrame =
             w === null || w.movesUserCurves === false ? frameF : w.curveFrame(frameF);
         const baseFrame = w === null ? frameF : w.baselineFrame(frameF);
+        // 波形几何层已把原始峰值乘上「当前乐观增益」（segment.amplitudeGain），
+        // 而快照里的 dyn_orig 基线含按下前静态增益 ⇒ 拖拽期间乘 newGain/oldGain
+        // 把它搬到当前增益口径；稳态（w === null）倍率为 1。
+        // baseScale 同时进入 contentFadeAt：淡出的判据是「当前可听原声」有没有内容，
+        // 与基线同口径。
         const baseScale = w === null ? 1 : w.baselineScale(frameF);
         // 该帧播放的素材在旧几何下不可见（延伸/截短新露出的部分、Slip 带入的部分）
         // —— 旧快照里没有它的电平。按"无基线"处理（动态增益恒 1、不施加内容淡出），

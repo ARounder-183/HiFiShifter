@@ -10,17 +10,25 @@
  *
  * ## 为什么基准键不能无条件跟随最新快照
  *
- * 旧实现只在 `!warpSettlingRef.current` 时把基准键更新为最新快照的 `baselineKey`。
- * 但「手势结束」的 dispatch 在提交回包之后、清试听的 await 之后才发出，而提交
- * 回包本身已经推进 `paramsEpoch` 并发起了新的快照取数 —— **新几何的快照完全
- * 可能先于手势结束落地**。那一刻旧判据会把基准键重定到新键上，于是手势结束后
+ * 手势结束的 dispatch 在提交回包、清试听的 await 之后才发出；提交回包本身已经
+ * 推进 `paramsEpoch` 并发起新的快照取数 —— **反映新几何的快照完全可能先于
+ * 手势结束落地**。旧实现此时把基准键重定到新键上，于是手势结束后
  * `warpSettled`（新键 ≠ 基准键）永远为假：映射一直留在新快照上，把已含新增益
  * 的基线**再乘一次**增益比（`gainScale²`），`levelCeilingOverWindow` 也随之被
  * 压到 `gainScale` 倍 —— 用户看到的就是「松手后波形比拖拽时小很多，保存重进
  * 才恢复」。
  *
  * 因此：**手势在飞（含提交后、手势尚未收尾的窗口）期间，键一旦变了就不许
- * 重定基准**；同键的快照（拖拽期间的重取）仍可安全接任基准。
+ * 重定基准**；同键的快照（拖拽期间后端几何被冻结时的重取）仍可安全接任基准。
+ *
+ * ## 为什么收尾必须看「快照键变了」而不是「手势结束」
+ *
+ * 增益试听在拖拽过程中就可能把后端 `dyn_orig` 重算成提交后的口径，因此新键
+ * 可能**早在松手之前**就落地了；松手后权威快照完全可以带着这同一个键抵达。
+ * 若以「手势结束」为撤下条件，那一帧就会把已含新增益的基线再乘一次 `gainScale`
+ * ⇒ 波形比拖拽时小很多（`gainScale²`），直到下一次重取才恢复 —— 正是原问题。
+ * 而一旦快照键相对冻结基准变化，这份基线已经反映新几何，必须在**同一个渲染**
+ * 里撤下映射：既不留「新基线 × 旧映射」的闪烁帧，也不等结束 dispatch 的下一帧。
  */
 
 /**
@@ -38,25 +46,22 @@ export function shouldRebaseWarpBasis(args: {
     gestureInFlight: boolean;
 }): boolean {
     if (args.settling) return false;
-    if (
-        args.gestureInFlight &&
-        args.basisKey !== null &&
-        args.snapshotKey !== null &&
-        args.snapshotKey !== args.basisKey
-    ) {
-        // 键变了 = 提交已经写回后端（新几何的基线已落地）。绝不能把它重定为
-        // 基准，否则收尾判据永远不成立，映射会把新基线再搬一次。
+    if (!args.gestureInFlight) return true;
+    if (args.basisKey !== null && args.snapshotKey !== null && args.snapshotKey !== args.basisKey) {
+        // 手势在飞期间键变了（增益试听重算 / 提交先落地）⇒ 冻结基准，绝不能重定。
         return false;
     }
     return true;
 }
 
 /**
- * 收尾是否已完成：手势结束之后才落地的一份快照带回了不同的溯源键
- * （= 它反映的是新几何）。
+ * 映射是否已可撤下：快照溯源键不同于按下时的冻结基准即撤下
+ * （键不可用时退化为快照对象身份变化）。
  *
- * 键不可用（后端从未组装过基线）时退化为「快照换了对象即算追上」—— 该路径下
- * 后端没有可比对的几何信息，且基线本身也多半为空（映射在画面上无作用）。
+ * 【为什么不需要再等 `settling`】提交回包与结束 dispatch 竞争时，新键快照
+ * 可能先于结束 dispatch 落地；若等到 settling 才撤，就会先渲染一帧
+ * 「新基线 × 旧映射」= `gainScale²` 的错误波形，再闪回正确大小。键变本身就是
+ * 「这份基线已经反映新几何」的事实判据，与快照同批撤下才能消除这一帧。
  */
 export function isWarpSettled(args: {
     settling: boolean;
@@ -65,7 +70,6 @@ export function isWarpSettled(args: {
     basisSnapshot: unknown;
     snapshot: unknown;
 }): boolean {
-    if (!args.settling) return false;
     if (args.basisKey !== null && args.snapshotKey !== null) {
         return args.snapshotKey !== args.basisKey;
     }

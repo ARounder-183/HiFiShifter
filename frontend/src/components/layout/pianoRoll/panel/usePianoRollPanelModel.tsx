@@ -1807,32 +1807,18 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
     const warpBasisKeyRef = useRef<string | null>(null);
     /** 键不可用时的退化基准（快照对象身份），见 `warpSettled`。 */
     const warpBasisSnapshotRef = useRef<LoudnessSnapshot | null>(null);
-    /** 手势是否已结束、正在等权威快照追上。 */
-    const warpSettlingRef = useRef(false);
-
     /**
-     * 手势结束边沿：`origin` 从非 null 变 null 时进入「等权威快照追上」态。
+     * 手势结束边沿：`origin` 从非 null 变 null 时清掉本地起点镜像。
      *
-     * 【为什么不在结束回调里直接撤映射】提交之后、权威快照回来之前，映射仍是
-     * 把基线搬到新位置的唯一正确来源；立即撤下会闪回旧基线。撤下交给
-     * `warpSettled`（渲染期判定，与快照落地同批）。
-     *
-     * 【初次挂载 null → null 不置 settling】否则新开的卫星窗口会误以为刚结束
-     * 一场手势，把第一份合法快照当成「已追上」。
+     * 注意**不在这里直接撤映射**：提交回包往往先于结束 dispatch 落地，权威基线
+     * 可能已经先到了；撤下由渲染期的 `warpSettled` 与快照同批完成（见下方说明）。
+     * 初次挂载 null → null 不触发，避免独立窗口误判刚结束一场手势。
      */
     const hadClipGeometryPreviewRef = useRef(false);
-    /** 手势结束边沿需要一个额外的渲染来让 warpSettled 读到 settling=true。 */
-    const [, bumpWarpSettlingRender] = useState(0);
     useEffect(() => {
         const active = clipGeometryPreview !== null;
         if (active) {
-            warpSettlingRef.current = false;
             setClipGeometryPreviewOrigin(clipGeometryPreview.origin);
-        } else if (hadClipGeometryPreviewRef.current) {
-            warpSettlingRef.current = true;
-            // ref 本身不触发渲染；强制一次，让同一帧的 loudnessGeometryWarp 看到
-            // 「手势已结束、等待权威快照」的状态。
-            bumpWarpSettlingRender((value) => value + 1);
         }
         hadClipGeometryPreviewRef.current = active;
     }, [clipGeometryPreview]);
@@ -2166,20 +2152,12 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
 
     /** Drag-time loudness warp from the frozen geometry to the current one. */
     const loudnessSnapshotKey = loudnessSnapshot?.baselineKey ?? null;
-    // 基准只在「没有几何手势在飞」或「快照仍反映按下前几何」时跟随最新快照。
-    //
-    // 【为什么不能只看 !warpSettlingRef.current】手势结束的 dispatch 在提交回包
-    // 之后、清试听的 await 之后才发出；而提交回包已经推进 paramsEpoch 并发起了
-    // 新的快照取数 —— 新几何的快照完全可能先于手势结束落地。若此刻把它重定为
-    // 基准，手势结束后 `warpSettled`（新键 ≠ 基准键）永远为假，映射会把已含新
-    // 增益的基线再乘一次增益比（gainScale²），上界随之被压到 gainScale 倍 ——
-    // 「松手后波形比拖拽时小很多，保存重进才恢复」。判据见 loudnessWarpSettle。
     const gestureInFlight = clipGeometryPreview !== null || hadClipGeometryPreviewRef.current;
     if (
         shouldRebaseWarpBasis({
             basisKey: warpBasisKeyRef.current,
             snapshotKey: loudnessSnapshotKey,
-            settling: warpSettlingRef.current,
+            settling: false,
             gestureInFlight,
         })
     ) {
@@ -2187,14 +2165,15 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         warpBasisSnapshotRef.current = loudnessSnapshot;
     }
     /**
-     * 收尾是否已完成：手势结束**之后**才落地的一份快照带回了不同的溯源键
-     * （= 它反映的是新几何）。
+     * 映射撤下与**新键快照落在同一个渲染**：键变即代表手上基线已经反映已提交几何，
+     * 必须同批撤下映射，否则会多出一帧「新基线 × 旧映射」= `gainScale²` 的错误
+     * 波形（松手瞬间先闪到错误大小，再闪回正确大小）。
      *
-     * 键不可用（后端从未组装过基线）时退化为「快照换了对象即算追上」—— 该路径下
-     * 后端没有可比对的几何信息，且基线本身也多半为空（映射在画面上无作用）。
+     * 手势在飞期间键若变了，`shouldRebaseWarpBasis` 会冻结基准（不重定），因此
+     * 这里的判据不会因拖拽期试听重算而提前撤下。
      */
     const warpSettled = isWarpSettled({
-        settling: warpSettlingRef.current,
+        settling: false,
         basisKey: warpBasisKeyRef.current,
         snapshotKey: loudnessSnapshotKey,
         basisSnapshot: warpBasisSnapshotRef.current,
@@ -2222,11 +2201,10 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         warpSettled,
     ]);
 
-    // 收尾完成 ⇒ 清掉本地收尾标记。手势快照本身由 interaction.end 统一清空，
-    // 这里不再持有第二份可写的 origin 状态（否则独立窗口会各自清各自的副本）。
+    // 收尾完成 ⇒ 清掉本地手势起点镜像。清 origin 后映射随之变 null
+    // （与 warpSettled 落在同一渲染），并推进修订号触发一次重绘。
     useEffect(() => {
         if (!warpSettled) return;
-        warpSettlingRef.current = false;
         setClipGeometryPreviewOrigin(null);
     }, [warpSettled]);
 

@@ -314,6 +314,146 @@ describe("增益变化（基线含静态 clip 增益）", () => {
         // 目标 0.8（绝对） / 新基线 1.0 = 0.8。
         expect(map.factorAt?.(at(2))).toBeCloseTo(0.8, 6);
     });
+
+    it("★ 增益拉大时：拖拽期与松手后的波形逐像素一致（同一渲染口径）", () => {
+        // 前端的波形幅度映射在拖拽与松手两条路径上只由「快照 + 几何映射」决定：
+        // 拖拽期用按下前快照 + 乐观增益映射；松手用权威快照 + 无映射。
+        // 两者必须在因子与上界上逐值一致，不存在任何「拖拽专用」的钳制/缩放分支。
+        const oldBase = new Array<number>(8).fill(0.2);
+        const newBase = new Array<number>(8).fill(0.8);
+        const target = new Array<number>(8).fill(0.4);
+        const makeSrc = (dynTarget: number[], dynBaseline: number[]) =>
+            source({
+                volume: new Array<number>(8).fill(1),
+                dynTarget,
+                dynBaseline,
+            });
+        const drag = amplitudeMap(makeSrc([...target], oldBase), () =>
+            warpOf(
+                [geo("c1", 0, 0.08, { amplitudeGain: 1 })],
+                [geo("c1", 0, 0.08, { amplitudeGain: 4 })],
+            ),
+        );
+        const release = amplitudeMap(makeSrc([...target], newBase), () => null);
+        drag.beginWindow?.(at(0), at(7));
+        release.beginWindow?.(at(0), at(7));
+        for (let frame = 0; frame < 8; frame += 1) {
+            expect(drag.factorAt?.(at(frame))).toBeCloseTo(
+                release.factorAt?.(at(frame)) ?? Number.NaN,
+                9,
+            );
+            expect(drag.levelCeilingOverWindow?.(at(frame), at(frame))).toBeCloseTo(
+                release.levelCeilingOverWindow?.(at(frame), at(frame)) ?? Number.NaN,
+                9,
+            );
+        }
+        // 未画帧（目标物化为权威基线）在拉大增益后仍不改变增益。
+        const unpainted = amplitudeMap(makeSrc([...newBase], oldBase), () =>
+            warpOf(
+                [geo("c1", 0, 0.08, { amplitudeGain: 1 })],
+                [geo("c1", 0, 0.08, { amplitudeGain: 4 })],
+            ),
+        );
+        unpainted.beginWindow?.(at(0), at(7));
+        expect(unpainted.factorAt?.(at(2))).toBeCloseTo(1, 9);
+        expect(unpainted.levelCeilingOverWindow?.(at(2), at(2))).toBeCloseTo(0.8, 9);
+    });
+
+    it("★ 增益拉大（1.0→4.0）：拖拽全程不被旧基线的上界钳住，且与松手逐值一致", () => {
+        // 按下前基线 0.2（含旧增益 1），拉大到 4.0 后权威基线 0.8。
+        // 波形几何层已把峰值乘上乐观增益 4.0，因此拖拽期的底噪增益与可达上界
+        // 都必须基于 0.2 × 4 = 0.8：否则上界停在 0.2 × 目标，整个拖拽过程
+        // 波形被「限制」住，只有松手换成新快照时才突变。
+        const oldBase = new Array<number>(8).fill(0.2);
+        const newBase = new Array<number>(8).fill(0.8);
+        const target = new Array<number>(8).fill(0.4);
+        const drag = amplitudeMap(
+            source({
+                volume: new Array<number>(8).fill(1),
+                dynTarget: [...target],
+                dynBaseline: oldBase,
+            }),
+            () =>
+                warpOf(
+                    [geo("c1", 0, 0.08, { amplitudeGain: 1 })],
+                    [geo("c1", 0, 0.08, { amplitudeGain: 4 })],
+                ),
+        );
+        const release = amplitudeMap(
+            source({
+                volume: new Array<number>(8).fill(1),
+                dynTarget: [...target],
+                dynBaseline: newBase,
+            }),
+            () => null,
+        );
+        drag.beginWindow?.(at(0), at(7));
+        release.beginWindow?.(at(0), at(7));
+        for (let frame = 0; frame < 8; frame += 1) {
+            expect(drag.factorAt?.(at(frame))).toBeCloseTo(
+                release.factorAt?.(at(frame)) ?? Number.NaN,
+                9,
+            );
+            expect(drag.levelCeilingOverWindow?.(at(frame), at(frame))).toBeCloseTo(
+                release.levelCeilingOverWindow?.(at(frame), at(frame)) ?? Number.NaN,
+                9,
+            );
+        }
+        // 未画帧（目标物化为权威基线）在拉大增益后仍不改变增益。
+        const unpainted = amplitudeMap(
+            source({
+                volume: new Array<number>(8).fill(1),
+                dynTarget: [...oldBase],
+                dynBaseline: oldBase,
+            }),
+            () =>
+                warpOf(
+                    [geo("c1", 0, 0.08, { amplitudeGain: 1 })],
+                    [geo("c1", 0, 0.08, { amplitudeGain: 4 })],
+                ),
+        );
+        unpainted.beginWindow?.(at(0), at(7));
+        expect(unpainted.factorAt?.(at(2))).toBeCloseTo(1, 6);
+        expect(unpainted.levelCeilingOverWindow?.(at(2), at(2))).toBeCloseTo(0.8, 9);
+    });
+
+    it("★ 增益拉小（1.0→0.25）：拖拽与松手的因子/上界同样逐值一致", () => {
+        const oldBase = new Array<number>(8).fill(0.5);
+        const newBase = new Array<number>(8).fill(0.125);
+        const target = new Array<number>(8).fill(0.2);
+        const drag = amplitudeMap(
+            source({
+                volume: new Array<number>(8).fill(1),
+                dynTarget: [...target],
+                dynBaseline: oldBase,
+            }),
+            () =>
+                warpOf(
+                    [geo("c1", 0, 0.08, { amplitudeGain: 1 })],
+                    [geo("c1", 0, 0.08, { amplitudeGain: 0.25 })],
+                ),
+        );
+        const release = amplitudeMap(
+            source({
+                volume: new Array<number>(8).fill(1),
+                dynTarget: [...target],
+                dynBaseline: newBase,
+            }),
+            () => null,
+        );
+        drag.beginWindow?.(at(0), at(7));
+        release.beginWindow?.(at(0), at(7));
+        for (let frame = 0; frame < 8; frame += 1) {
+            expect(drag.factorAt?.(at(frame))).toBeCloseTo(
+                release.factorAt?.(at(frame)) ?? Number.NaN,
+                9,
+            );
+            expect(drag.levelCeilingOverWindow?.(at(frame), at(frame))).toBeCloseTo(
+                release.levelCeilingOverWindow?.(at(frame), at(frame)) ?? Number.NaN,
+                9,
+            );
+        }
+    });
 });
 
 describe("手势几何 → 映射的整链", () => {
@@ -514,5 +654,52 @@ describe("收尾竞态：新几何快照先于手势结束落地", () => {
         );
         good.beginWindow?.(at(0), at(7));
         expect(good.levelCeilingOverWindow?.(at(2), at(2))).toBeCloseTo(0.125, 9);
+    });
+
+    it("★ 松手瞬间先闪到 baselineScale²、下一次取数才闪回的根因：旧映射绝不能留在已含新增益的快照上", () => {
+        // 完整时序：
+        // 1) 拖拽期：旧快照 (基线 0.5) × 映射 (baselineScale = 0.25) ⇒ 上界 0.125（正确）；
+        // 2) 提交回包让新快照 (基线 0.125) 先于 endClipGeometryPreview 落地：
+        //    冻结基准 k1 不重定，映射仍在 ⇒ 上界被压成 0.03125（错误波形的起点）；
+        // 3) 手势结束 dispatch：收尾判据必须命中，同一渲染撤下映射 ⇒ 上界 0.125（正确）。
+        const oldBase = new Array<number>(8).fill(0.5);
+        const newBase = new Array<number>(8).fill(0.125);
+        const warp = warpOf(
+            [geo("c1", 0, 0.08, { amplitudeGain: 1 })],
+            [geo("c1", 0, 0.08, { amplitudeGain: 0.25 })],
+        );
+        const oldSnapshot = source({
+            volume: new Array<number>(8).fill(1),
+            dynTarget: [...oldBase],
+            dynBaseline: oldBase,
+        });
+        const newSnapshot = source({
+            volume: new Array<number>(8).fill(1),
+            dynTarget: [...newBase],
+            dynBaseline: newBase,
+        });
+        // 快照与映射成对构成一次渲染；收尾判据命中时两者在同一批里一起换成权威值。
+        const drag = amplitudeMap(oldSnapshot, () => warp);
+        drag.beginWindow?.(at(0), at(7));
+        for (let frame = 0; frame < 8; frame += 1) {
+            expect(drag.levelCeilingOverWindow?.(at(frame), at(frame))).toBeCloseTo(0.125, 9);
+        }
+
+        // 新快照落地但手势尚未结束（映射仍在）⇒ 错误帧 0.03125；
+        // 这正是用户报告的「先闪烁到错误波形大小」。
+        const wrong = amplitudeMap(newSnapshot, () => warp);
+        wrong.beginWindow?.(at(0), at(7));
+        expect(wrong.levelCeilingOverWindow?.(at(2), at(2))).toBeCloseTo(0.03125, 9);
+
+        // 手势结束、收尾判据命中 ⇒ 同一渲染撤下映射 + 权威快照 ⇒ 正确大小 0.125，
+        // 与拖拽期逐值一致（不再有第二次闪烁）。
+        const settled = amplitudeMap(newSnapshot, () => null);
+        settled.beginWindow?.(at(0), at(7));
+        for (let frame = 0; frame < 8; frame += 1) {
+            expect(settled.levelCeilingOverWindow?.(at(frame), at(frame))).toBeCloseTo(
+                drag.levelCeilingOverWindow?.(at(frame), at(frame)) as number,
+                9,
+            );
+        }
     });
 });
