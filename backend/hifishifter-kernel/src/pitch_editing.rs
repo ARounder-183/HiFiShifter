@@ -1,4 +1,4 @@
-use crate::state::{PitchAnalysisAlgo, SynthPipelineKind, TimelineState};
+use crate::state::{Clip, PitchAnalysisAlgo, SynthPipelineKind, TimelineState};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -703,10 +703,11 @@ mod tests {
     use super::processor_bakes_common_mix_curves;
     use super::{
         active_child_formant_offset_config, build_clip_effective_formant_shift_curve,
-        child_formant_offset_curve_key, common_pan_curve_for_clip, common_volume_curve_for_clip,
-        does_clip_need_processor_render, extra_curve_for_clip, gate_hifigan_effect_curves,
-        hifigan_formant_shift_active_for_clip, maybe_apply_pitch_edit_to_clip_segment,
-        processor_should_handle_stretch, PitchEditAlgorithm, PitchEditApplication,
+        child_formant_offset_curve_key, clip_scale_dependency, common_pan_curve_for_clip,
+        common_volume_curve_for_clip, does_clip_need_processor_render, extra_curve_for_clip,
+        gate_hifigan_effect_curves, hifigan_formant_shift_active_for_clip,
+        maybe_apply_pitch_edit_to_clip_segment, processor_should_handle_stretch,
+        PitchEditAlgorithm, PitchEditApplication,
     };
     use crate::state::SynthPipelineKind;
     use crate::state::{Clip, PitchAnalysisAlgo, TimelineState, TrackParamsState};
@@ -998,6 +999,131 @@ mod tests {
         )
         .expect("effective formant curve");
         assert_eq!(effective, vec![150.0, 250.0, -50.0]);
+    }
+
+    /// 构造「root → child」子轨夹具，并在父链上挂一条度数差曲线。
+    fn timeline_with_child_degree_curve(degree: Vec<f32>, length_sec: f64) -> (TimelineState, Clip) {
+        let mut timeline = TimelineState::default();
+        let root = timeline.add_track(Some("root".to_string()), None, None);
+        let child = timeline.add_track(Some("child".to_string()), Some(root.clone()), None);
+        let mut entry = TrackParamsState {
+            frame_period_ms: 5.0,
+            ..Default::default()
+        };
+        entry.extra_curves.insert(
+            format!("child_pitch_offset_degrees@{child}"),
+            degree,
+        );
+        timeline.params_by_root_track.insert(root, entry);
+        let mut clip = make_clip();
+        clip.track_id = child;
+        clip.start_sec = 0.0;
+        clip.length_sec = length_sec;
+        (timeline, clip)
+    }
+
+    #[test]
+    fn clip_scale_dependency_is_none_for_root_clip() {
+        let mut tl = TimelineState::default();
+        let root = tl.add_track(Some("root".to_string()), None, None);
+        let mut clip = make_clip();
+        clip.track_id = root;
+        assert!(clip_scale_dependency(&tl, &clip).is_none());
+    }
+
+    #[test]
+    fn clip_scale_dependency_none_for_cents_only_child() {
+        let mut timeline = TimelineState::default();
+        let root = timeline.add_track(Some("root".to_string()), None, None);
+        let child = timeline.add_track(Some("child".to_string()), Some(root.clone()), None);
+        let mut entry = TrackParamsState {
+            frame_period_ms: 5.0,
+            ..Default::default()
+        };
+        entry
+            .extra_curves
+            .insert(format!("child_pitch_offset_cents@{child}"), vec![100.0; 400]);
+        timeline.params_by_root_track.insert(root, entry);
+        let mut clip = make_clip();
+        clip.track_id = child;
+        clip.length_sec = 2.0;
+        assert!(
+            clip_scale_dependency(&timeline, &clip).is_none(),
+            "音分差是加法，不读音阶"
+        );
+    }
+
+    #[test]
+    fn clip_scale_dependency_none_when_degree_curve_is_all_zero() {
+        let (tl, clip) = timeline_with_child_degree_curve(vec![0.0; 400], 2.0);
+        assert!(clip_scale_dependency(&tl, &clip).is_none());
+    }
+
+    #[test]
+    fn clip_scale_dependency_none_when_degree_nonzero_is_outside_clip_window() {
+        let mut degree = vec![0.0f32; 800];
+        degree[600] = 1.0; // 3.0s —— 在 clip 窗口 [0, 2.0s) 之外
+        let (tl, clip) = timeline_with_child_degree_curve(degree, 2.0);
+        assert!(clip_scale_dependency(&tl, &clip).is_none());
+    }
+
+    #[test]
+    fn clip_scale_dependency_some_when_degree_nonzero_inside_window() {
+        let mut degree = vec![0.0f32; 400]; // 2s @5ms
+        degree[300] = 1.0; // 1.5s
+        let (tl, clip) = timeline_with_child_degree_curve(degree, 2.0);
+        let dep = clip_scale_dependency(&tl, &clip).expect("degree inside window");
+        assert!(dep.start_frame <= 300 && dep.end_frame > 300);
+        assert_eq!(dep.frame_period_ms, 5.0);
+        let (start, end) = crate::frame_grid::clip_frame_cover(0.0, 2.0, 5.0);
+        assert_eq!((dep.start_frame, dep.end_frame), (start, end));
+    }
+
+    #[test]
+    fn clip_scale_dependency_walks_nested_lineage() {
+        let mut timeline = TimelineState::default();
+        let root = timeline.add_track(Some("root".to_string()), None, None);
+        let parent = timeline.add_track(Some("parent".to_string()), Some(root.clone()), None);
+        let child = timeline.add_track(Some("child".to_string()), Some(parent.clone()), None);
+        let mut entry = TrackParamsState {
+            frame_period_ms: 5.0,
+            ..Default::default()
+        };
+        let mut degree = vec![0.0f32; 400];
+        degree[100] = 2.0;
+        entry
+            .extra_curves
+            .insert(format!("child_pitch_offset_degrees@{parent}"), degree);
+        timeline.params_by_root_track.insert(root, entry);
+        let mut clip = make_clip();
+        clip.track_id = child;
+        clip.length_sec = 2.0;
+        assert!(
+            clip_scale_dependency(&timeline, &clip).is_some(),
+            "父层的度数差同样作用于孙轨 clip"
+        );
+    }
+
+    #[test]
+    fn clip_scale_dependency_threshold_matches_render_gate() {
+        // 恰好 1e-9（f32）→ 不大于阈值 → 不算依赖（与 steps.abs() > 1e-9 同判据）。
+        let mut degree = vec![0.0f32; 400];
+        degree[10] = 1e-9;
+        let (tl, clip) = timeline_with_child_degree_curve(degree, 2.0);
+        assert!(clip_scale_dependency(&tl, &clip).is_none());
+
+        // 只比阈值大一点 → 必须算依赖（不能用更粗的阈值）。
+        let mut degree = vec![0.0f32; 400];
+        degree[10] = 1e-8;
+        let (tl, clip) = timeline_with_child_degree_curve(degree, 2.0);
+        assert!(clip_scale_dependency(&tl, &clip).is_some());
+
+        // NaN / Inf 按 0 处理。
+        let mut degree = vec![0.0f32; 400];
+        degree[20] = f32::NAN;
+        degree[21] = f32::INFINITY;
+        let (tl, clip) = timeline_with_child_degree_curve(degree, 2.0);
+        assert!(clip_scale_dependency(&tl, &clip).is_none());
     }
 
     fn clip_track_root(timeline: &TimelineState, clip: &Clip) -> Option<String> {
@@ -1798,19 +1924,15 @@ pub fn transpose_midi_by_scale_steps(midi: f64, degree_steps: f64, scale_notes: 
     target_lower + (target_upper - target_lower) * ratio
 }
 
-fn active_child_pitch_offset_config<'a>(
+/// 当前子轨沿父链向上收集的「子轨层」id（根 → 父 → 子 的应用顺序）。
+///
+/// 【为什么单独抽出来】`active_child_pitch_offset_config` 的层级遍历与
+/// `clip_scale_dependency` 的「这个 clip 的父链上有没有度数差」必须是**同一条
+/// 父链**；各写一份就可能一处包含孙轨、另一处只到父轨。
+fn child_pitch_lineage_ids<'a>(
     timeline: &'a TimelineState,
-    clip_track_id: &str,
-) -> Option<ChildPitchOffsetConfig<'a>> {
-    let track = timeline
-        .tracks
-        .iter()
-        .find(|track| track.id == clip_track_id)?;
-    track.parent_id.as_ref()?;
-
-    let root_track_id = timeline.resolve_root_track_id(clip_track_id)?;
-    let entry = timeline.params_by_root_track.get(&root_track_id);
-
+    clip_track_id: &'a str,
+) -> Vec<&'a str> {
     let mut lineage_child_ids: Vec<&str> = Vec::new();
     let mut cursor = Some(clip_track_id);
     let mut safety = 0usize;
@@ -1828,12 +1950,27 @@ fn active_child_pitch_offset_config<'a>(
             break;
         }
     }
+    lineage_child_ids.reverse();
+    lineage_child_ids
+}
 
+fn active_child_pitch_offset_config<'a>(
+    timeline: &'a TimelineState,
+    clip_track_id: &str,
+) -> Option<ChildPitchOffsetConfig<'a>> {
+    let track = timeline
+        .tracks
+        .iter()
+        .find(|track| track.id == clip_track_id)?;
+    track.parent_id.as_ref()?;
+
+    let root_track_id = timeline.resolve_root_track_id(clip_track_id)?;
+    let entry = timeline.params_by_root_track.get(&root_track_id);
+
+    let lineage_child_ids = child_pitch_lineage_ids(timeline, clip_track_id);
     if lineage_child_ids.is_empty() {
         return None;
     }
-
-    lineage_child_ids.reverse();
 
     let frame_period_ms = entry.map(|state| state.frame_period_ms).unwrap_or(5.0);
     let mut has_effective = false;
@@ -1891,6 +2028,81 @@ fn active_child_pitch_offset_config<'a>(
     Some(ChildPitchOffsetConfig { layers })
 }
 
+/// 该 clip 的渲染是否读取「生效音阶」，以及它依赖的帧窗口。
+///
+/// 【唯一判据】音阶在渲染途中只经一处被读取：子轨的 `child_pitch_offset_degrees@`
+/// 曲线（`apply_child_pitch_offset_to_midi` → `transpose_midi_by_scale_steps`，
+/// 且仅 `steps.abs() > 1e-9` 时调用）。本结构体回答「这个 clip 的渲染是否可能
+/// 因此变化」，供渲染键（窗口内音阶签名）与失效差分共用。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipScaleDependency {
+    /// 覆盖窗口起点（`frame_grid::clip_frame_cover` 的覆盖语义，宁可多一帧）。
+    pub start_frame: usize,
+    /// 覆盖窗口终点（半开）。
+    pub end_frame: usize,
+    /// 根轨 entry 的 `frame_period_ms.max(0.1)`（调用方不必再查一次 entry）。
+    pub frame_period_ms: f64,
+}
+
+/// 唯一判据：clip 的父链上是否有 `child_pitch_offset_degrees@<track_id>` 曲线，
+/// 且该曲线在 clip 的覆盖帧窗口内存在 `|v| > 1e-9` 的采样。
+///
+/// - 根轨 clip 直接 `None`（只有子轨才有父链提供的度数差）；
+/// - 只查 `degrees`，`cents` 曲线只是加法、不读音阶；
+/// - 阈值与 `apply_child_pitch_offset_to_midi` 的 `steps.abs() > 1e-9` 逐字一致，
+///   且先 `is_finite()` 过滤（NaN / Inf 按 0 处理）；
+/// - 嵌套子轨沿整条父链逐层查：任一非零即 `Some`（同一窗口）。
+pub fn clip_scale_dependency(
+    timeline: &TimelineState,
+    clip: &Clip,
+) -> Option<ClipScaleDependency> {
+    let track = timeline
+        .tracks
+        .iter()
+        .find(|track| track.id == clip.track_id)?;
+    track.parent_id.as_ref()?;
+
+    let root_track_id = timeline.resolve_root_track_id(&clip.track_id)?;
+    let entry = timeline.params_by_root_track.get(&root_track_id)?;
+    let frame_period_ms = entry.frame_period_ms.max(0.1);
+
+    let lineage_child_ids = child_pitch_lineage_ids(timeline, &clip.track_id);
+    if lineage_child_ids.is_empty() {
+        return None;
+    }
+
+    let (start_frame, end_frame) = crate::frame_grid::clip_frame_cover(
+        clip.start_sec.max(0.0),
+        clip.length_sec.max(0.0),
+        frame_period_ms,
+    );
+    if end_frame <= start_frame {
+        return None;
+    }
+
+    for track_id in lineage_child_ids {
+        let Some(curve) = entry.extra_curves.get(&child_pitch_offset_curve_key(
+            ChildPitchOffsetParamMode::Degrees,
+            track_id,
+        )) else {
+            continue;
+        };
+        let lo = start_frame.min(curve.len());
+        let hi = end_frame.min(curve.len());
+        if curve[lo..hi]
+            .iter()
+            .any(|v| v.is_finite() && v.abs() > 1e-9)
+        {
+            return Some(ClipScaleDependency {
+                start_frame,
+                end_frame,
+                frame_period_ms,
+            });
+        }
+    }
+    None
+}
+
 const CHILD_FORMANT_OFFSET_CENTS_PREFIX: &str = "child_formant_offset_cents@";
 const CHILD_FORMANT_OFFSET_CENTS_DEFAULT: f32 = 0.0;
 const CHILD_FORMANT_OFFSET_CENTS_RANGE: (f32, f32) = (-2400.0, 2400.0);
@@ -1944,27 +2156,10 @@ fn active_child_formant_offset_config<'a>(
     let entry = timeline.params_by_root_track.get(&root_track_id);
 
     // 从当前子轨向上收集父轨层级（应用顺序与音分差/度数差一致：根 → 父 → 子）。
-    let mut lineage_child_ids: Vec<&str> = Vec::new();
-    let mut cursor = Some(clip_track_id);
-    let mut safety = 0usize;
-    while let Some(track_id) = cursor {
-        let Some(node) = timeline.tracks.iter().find(|track| track.id == track_id) else {
-            break;
-        };
-        if node.parent_id.is_none() {
-            break;
-        }
-        lineage_child_ids.push(track_id);
-        cursor = node.parent_id.as_deref();
-        safety += 1;
-        if safety > timeline.tracks.len() + 2 {
-            break;
-        }
-    }
+    let lineage_child_ids = child_pitch_lineage_ids(timeline, clip_track_id);
     if lineage_child_ids.is_empty() {
         return None;
     }
-    lineage_child_ids.reverse();
 
     let frame_period_ms = entry.map(|state| state.frame_period_ms).unwrap_or(5.0);
     let mut has_effective = false;
