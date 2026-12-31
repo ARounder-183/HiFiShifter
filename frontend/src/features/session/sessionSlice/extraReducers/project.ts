@@ -306,8 +306,8 @@ export function registerProject(builder: ActionReducerMapBuilder<SessionState>) 
                     ],
                 };
             }
-            // 工程音阶变化会影响子轨道“度数差”等依赖音阶的渲染，触发参数曲线/渲染缓存失效。
-            state.paramsEpoch = (Number(state.paramsEpoch) || 0) + 1;
+            // 音阶变化由后端引擎的 old/new 时间线差分失效受影响 clip（只有子轨度数差
+            // 依赖音阶）；参数曲线未变，不推进 paramsEpoch（避免整窗参数重取 + 全量收集）。
         })
 
         .addCase(setProjectCustomScaleRemote.fulfilled, (state, action) => {
@@ -358,8 +358,8 @@ export function registerProject(builder: ActionReducerMapBuilder<SessionState>) 
                     ],
                 };
             }
-            // 工程音阶变化会影响子轨道“度数差”等依赖音阶的渲染，触发参数曲线/渲染缓存失效。
-            state.paramsEpoch = (Number(state.paramsEpoch) || 0) + 1;
+            // 与 setProjectBaseScaleRemote 同理：音阶变化由后端引擎差分触发受影响
+            // clip 的失效；参数曲线未变，不推进 paramsEpoch。
         })
 
         .addCase(setProjectTimelineSettingsRemote.fulfilled, (state, action) => {
@@ -428,13 +428,12 @@ export function registerProject(builder: ActionReducerMapBuilder<SessionState>) 
             if (!tempoMapChanged && previousTempoMap) {
                 state.tempoMap = previousTempoMap;
             }
-            // 显式触发后台预渲染：Tempo Map 音阶变化会影响子轨道“度数差”等
-            // 依赖音阶的渲染。applyTimelineState 已使 paramsEpoch 递增，
-            // App 层据此调用 startBackgroundRender（与工程音阶变更路径
-            // setProjectBaseScaleRemote.fulfilled 保持一致）；此处再显式递增，
-            // 确保该触发不依赖 applyTimelineState 的内部实现细节。
+            // 保留显式 paramsEpoch 递增：Tempo Map 提交路径还会经 applyTimelineState
+            // （params_revision）推进 paramsEpoch，无法在本轮单独省掉；它顺带触发
+            // App 层的 startBackgroundRender。音阶失效本身已由后端引擎的 old/new
+            // 时间线差分裁决（只失效窗口内确有度数差的 clip）。
             //
-            // 地图未变（纯回声）时不再递增：没有任何音阶变化需要重渲染。
+            // 地图未变（纯回声）时不再递增：没有任何变化需要重渲染。
             if (tempoMapChanged) {
                 state.paramsEpoch = (Number(state.paramsEpoch) || 0) + 1;
             }
