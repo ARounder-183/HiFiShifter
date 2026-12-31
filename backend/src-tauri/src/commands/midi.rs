@@ -319,7 +319,8 @@ fn apply_midi_tempo_map_import(
     plan: MidiTempoMapImportPlan,
 ) {
     // 无变化分支把 0 位置点的音阶（调号）应用到工程时可能改变工程音阶；
-    // render_scale_signature 会覆盖该情况，无需单独跟踪 project_scale_changed。
+    // 该改动随 `audio_engine.update_timeline` 的 old/new 差分统一失效（见
+    // `handle_update_timeline` 的生效音阶分支），无需单独跟踪 project_scale_changed。
     match plan.points {
         Some(points) => {
             let has_change = points.iter().any(|p| p.position_sec > 1e-9) || points.len() > 1;
@@ -492,17 +493,7 @@ pub(super) fn import_midi_as_clip(
         }
     }
     if let Some(plan) = tempo_map_plan {
-        let render_scale_signature_before = tl.render_scale_signature();
         apply_midi_tempo_map_import(state, &mut tl, plan);
-        let render_scale_signature_after = tl.render_scale_signature();
-        if render_scale_signature_before != render_scale_signature_after {
-            for clip in &tl.clips {
-                crate::synth_clip_cache::invalidate_clip_all_caches(&clip.id);
-            }
-            if let Some(handle) = state.app_handle.get() {
-                crate::commands::playback::request_background_render(handle);
-            }
-        }
     }
 
     let fill = fill_gaps.unwrap_or(false);
@@ -915,16 +906,7 @@ pub(super) fn import_midi_as_take(
     });
     state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportMidi);
     if let Some(plan) = tempo_map_plan {
-        let render_scale_signature_before = tl.render_scale_signature();
         apply_midi_tempo_map_import(state, &mut tl, plan);
-        if render_scale_signature_before != tl.render_scale_signature() {
-            for clip in &tl.clips {
-                crate::synth_clip_cache::invalidate_clip_all_caches(&clip.id);
-            }
-            if let Some(handle) = state.app_handle.get() {
-                crate::commands::playback::request_background_render(handle);
-            }
-        }
     }
 
     let mut created_clip_ids = Vec::new();

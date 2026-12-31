@@ -2781,19 +2781,16 @@ pub(super) fn get_track_summary(
 /// - 幂等：载荷规范化后与当前 Tempo Map 完全一致时不产生撤销快照、
 ///   不更新引擎、不失效缓存、不触发后台预渲染；
 /// - 同步工程基准 BPM / 每小节拍数（与 0 位置点一致）；
-/// - 实际生效音阶发生变化时失效渲染缓存并触发后台预渲染
-///   （子轨道“度数差”等依赖音阶的渲染需要重建）；Tempo / 拍号变化
-///   或创建/清除仅含工程基准初始点的 Tempo Map 不会触发重渲染。
+/// - 生效音阶变化时的渲染失效由引擎的 old/new 时间线差分统一裁决
+///   （`handle_update_timeline` → 只失效窗口内确有度数差的 clip）；本命令不做
+///   全量失效、不自行触发后台预渲染。Tempo / 拍号变化或创建/清除仅含工程基准
+///   初始点的 Tempo Map 不会改变音阶签名，因而不会触发重渲染。
 pub(super) fn set_timeline_tempo_map(
     state: State<'_, AppState>,
     tempo_map: Option<Vec<crate::models::TempoPointPayload>>,
 ) -> crate::models::TimelineStatePayload {
     let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
     let had_map = tl.tempo_map.is_some();
-
-    // 比较“实际生效音阶”签名（仅音阶变化才需要失效渲染缓存；
-    // 创建/清除仅含工程基准初始点的 Tempo Map 不会触发重新渲染）。
-    let scale_signature_before = tl.render_scale_signature();
 
     // 先在候选副本上应用载荷与规范化，便于与当前状态做幂等比较
     // （此时不产生撤销快照、不修改真实状态）。
@@ -2848,16 +2845,7 @@ pub(super) fn set_timeline_tempo_map(
         state.sync_project_record_from_tempo_map(&mut tl, &mut p);
     }
 
-    let scale_signature_after = tl.render_scale_signature();
-
     state.audio_engine.update_timeline(tl.clone());
-
-    let scale_changed = scale_signature_before != scale_signature_after;
-    if scale_changed {
-        for clip in &tl.clips {
-            crate::synth_clip_cache::invalidate_clip_all_caches(&clip.id);
-        }
-    }
 
     let mut payload = state.timeline_payload(&tl);
     payload.project = Some(state.project_meta_payload());
@@ -2871,12 +2859,6 @@ pub(super) fn set_timeline_tempo_map(
 
     // Tempo Map 变化（BPM / 拍号）改变节拍器响点表，重建之。
     crate::commands::playback::refresh_metronome_schedule(&state);
-
-    if scale_changed {
-        if let Some(handle) = state.app_handle.get() {
-            crate::commands::playback::request_background_render(handle);
-        }
-    }
 
     payload
 }

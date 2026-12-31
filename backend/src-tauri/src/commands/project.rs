@@ -1841,14 +1841,6 @@ pub(super) fn set_project_base_scale(
             }
         }
         state.audio_engine.update_timeline(tl.clone());
-        // 工程音阶变化影响子轨道“度数差”等依赖音阶的渲染（未被子轨道 Tempo Map 音阶覆盖的区域），
-        // 失效所有渲染缓存并触发后台预渲染。
-        for clip in &tl.clips {
-            crate::synth_clip_cache::invalidate_clip_all_caches(&clip.id);
-        }
-    }
-    if let Some(handle) = state.app_handle.get() {
-        crate::commands::playback::request_background_render(handle);
     }
 
     let payload = state.project_meta_payload();
@@ -1903,14 +1895,6 @@ pub(super) fn set_project_custom_scale(
             }
         }
         state.audio_engine.update_timeline(tl.clone());
-        // 工程音阶变化影响子轨道“度数差”等依赖音阶的渲染（未被子轨道 Tempo Map 音阶覆盖的区域），
-        // 失效所有渲染缓存并触发后台预渲染。
-        for clip in &tl.clips {
-            crate::synth_clip_cache::invalidate_clip_all_caches(&clip.id);
-        }
-    }
-    if let Some(handle) = state.app_handle.get() {
-        crate::commands::playback::request_background_render(handle);
     }
 
     serde_json::json!({ "ok": true, "project": state.project_meta_payload() })

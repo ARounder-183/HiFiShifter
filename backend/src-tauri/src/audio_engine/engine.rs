@@ -2262,6 +2262,25 @@ fn handle_update_timeline(s: &mut EngineWorkerState, tl: TimelineState) {
             }
         }
 
+        // ── 生效音阶变化 ──────────────────────────────────────────────────
+        // 音阶只经子轨「度数差」进入渲染输入（clip 级窗口内签名）。只有真正依赖
+        // 它的 clip 才失效；其余 clip 的渲染键根本不含音阶。
+        if old_tl.render_scale_signature() != tl.render_scale_signature() {
+            let changed_clip_ids = crate::render_key::scale_changed_clip_ids(old_tl, &tl);
+            if !changed_clip_ids.is_empty() {
+                debug_eprintln!(
+                    "[engine] scale change invalidates {} clip(s) (of {})",
+                    changed_clip_ids.len(),
+                    tl.clips.len()
+                );
+            }
+            for clip_id in changed_clip_ids {
+                // 软失效：只解绑 pending key；旧条目留作垫音（新键不同，不会误命中）。
+                crate::synth_clip_cache::invalidate_clip_for_pitch_edit(&clip_id);
+                any_cache_invalidated = true;
+            }
+        }
+
         // ── extra_params 变更检测 ──────────────────────────────────────────
         // 当 track 级别的 extra_params（如 breath_enabled、synth_mode 等）发生变化时，
         // 使该 root track 及其子轨道上所有 clip 的合成缓存失效，并触发后台预渲染。
@@ -3488,6 +3507,146 @@ mod tests {
             Arc::as_ptr(&snapshot.load_full()) as usize,
             after_ptr,
             "without a timeline the refresh is a no-op"
+        );
+    }
+    /// 构造 root + 两个子轨的最小时间线：只有 `clip-child-degree-{tag}` 的父链上有度数差。
+    /// `tag` 让并行测试各用各的 clip id（pending key 是进程级全局）。
+    fn make_scale_dependency_timeline(tag: &str) -> TimelineState {
+        let mut timeline = make_plain_stretch_timeline();
+        let root_id = timeline.tracks[0].id.clone();
+        timeline.clips[0].id = format!("clip-root-{tag}");
+
+        let plain_child_id = format!("scale-child-plain-{tag}");
+        let mut plain_child = timeline.tracks[0].clone();
+        plain_child.id = plain_child_id.clone();
+        plain_child.parent_id = Some(root_id.clone());
+        timeline.tracks.push(plain_child);
+        let degree_child_id = format!("scale-child-degree-{tag}");
+        let mut degree_child = timeline.tracks[0].clone();
+        degree_child.id = degree_child_id.clone();
+        degree_child.parent_id = Some(root_id.clone());
+        timeline.tracks.push(degree_child);
+
+        let mut plain_clip = timeline.clips[0].clone();
+        plain_clip.id = format!("clip-child-plain-{tag}");
+        plain_clip.track_id = plain_child_id;
+        timeline.clips.push(plain_clip);
+        let mut degree_clip = timeline.clips[0].clone();
+        degree_clip.id = format!("clip-child-degree-{tag}");
+        degree_clip.track_id = degree_child_id.clone();
+        timeline.clips.push(degree_clip);
+
+        let mut entry = TrackParamsState {
+            frame_period_ms: 5.0,
+            ..Default::default()
+        };
+        let mut degree = vec![0.0f32; 400];
+        degree[100] = 1.0;
+        entry.extra_curves.insert(
+            format!("child_pitch_offset_degrees@{degree_child_id}"),
+            degree,
+        );
+        timeline.params_by_root_track.insert(root_id, entry);
+        timeline
+    }
+
+    fn scale_key(id: &str) -> crate::synth_clip_cache::RenderedClipCacheKey {
+        crate::synth_clip_cache::RenderedClipCacheKey {
+            clip_id: id.to_string(),
+            param_hash: 0x5CA1E_0000 + id.len() as u64,
+        }
+    }
+
+    /// 注册三个 pending key，跑一次 `handle_update_timeline`，返回它们是否仍在。
+    fn run_scale_update_scenario(new_tl: TimelineState, tag: &str) -> [bool; 3] {
+        update_runtime_stretch_settings(UserStretchAlgorithm::Signalsmith, false, None, None);
+        let base = make_scale_dependency_timeline(tag);
+        let ids = [
+            format!("clip-root-{tag}"),
+            format!("clip-child-plain-{tag}"),
+            format!("clip-child-degree-{tag}"),
+        ];
+        for id in &ids {
+            crate::synth_clip_cache::register_pending_rendered_key(id, scale_key(id));
+        }
+
+        let (engine_tx, _engine_rx) = mpsc::channel::<EngineCommand>();
+        let (stretch_tx, _stretch_rx) = mpsc::channel();
+        let resources = ResourceManager::new(engine_tx.clone());
+        let cache = resources.cache().clone();
+        let stretch_cache = Arc::new(Mutex::new(ByteBudgetCache::new(8, u64::MAX)));
+        let stretch_inflight = Arc::new(Mutex::new(HashSet::new()));
+        let snapshot = Arc::new(ArcSwap::from_pointee(EngineSnapshot::empty(44_100)));
+        let is_playing = Arc::new(AtomicBool::new(false));
+        let play_start_wait = Arc::new(AtomicBool::new(false));
+        let target = Arc::new(Mutex::new(None));
+        let base_frames = Arc::new(AtomicU64::new(0));
+        let position_frames = Arc::new(AtomicU64::new(0));
+        let play_start_frames = Arc::new(AtomicU64::new(0));
+        let duration_frames = Arc::new(AtomicU64::new(0));
+        let meter_state = Arc::new(Mutex::new(HashMap::new()));
+        let meter_generation = Arc::new(AtomicU64::new(0));
+        let mut last_timeline = Some(Arc::new(base.clone()));
+        let mut last_play_file = None;
+        let mut retired_snapshots = RetirementKeeper::<Arc<EngineSnapshot>>::new(3);
+        let live_gain = Arc::new(ArcSwap::from_pointee(LiveGainFrame::empty(Arc::new(
+            EngineSnapshot::empty(44_100),
+        ))));
+        let mut live_gain_targets = None;
+        let mut retired_live_gains = RetirementKeeper::<Arc<LiveGainFrame>>::new(3);
+
+        let mut worker = EngineWorkerState {
+            sr: 44_100,
+            is_playing: &is_playing,
+            play_start_wait: &play_start_wait,
+            target: &target,
+            base_frames: &base_frames,
+            position_frames: &position_frames,
+            play_start_frames: &play_start_frames,
+            duration_frames: &duration_frames,
+            snapshot: &snapshot,
+            live_gain: &live_gain,
+            live_gain_targets: &mut live_gain_targets,
+            retired_live_gains: &mut retired_live_gains,
+            cache: &cache,
+            stretch_cache: &stretch_cache,
+            stretch_inflight: &stretch_inflight,
+            stretch_tx: &stretch_tx,
+            resources: &resources,
+            tx: &engine_tx,
+            last_timeline: &mut last_timeline,
+            last_play_file: &mut last_play_file,
+            retired_snapshots: &mut retired_snapshots,
+            app_handle: None,
+            meter_state: &meter_state,
+            meter_generation: &meter_generation,
+        };
+
+        handle_update_timeline(&mut worker, new_tl);
+        [
+            crate::synth_clip_cache::lookup_pending_rendered_key(&ids[0]).is_some(),
+            crate::synth_clip_cache::lookup_pending_rendered_key(&ids[1]).is_some(),
+            crate::synth_clip_cache::lookup_pending_rendered_key(&ids[2]).is_some(),
+        ]
+    }
+
+    #[test]
+    fn handle_update_timeline_scale_change_invalidates_only_scale_dependent_clips() {
+        let mut after = make_scale_dependency_timeline("change");
+        after.project_scale_notes = crate::state::scale_notes_for_key("G").unwrap();
+        let alive = run_scale_update_scenario(after, "change");
+        assert!(alive[0], "根轨 clip 的 pending key 不得被音阶变化清掉");
+        assert!(alive[1], "无度数差子轨 clip 的 pending key 不得被清掉");
+        assert!(!alive[2], "有度数差 clip 的 pending key 必须被清掉");
+    }
+
+    #[test]
+    fn handle_update_timeline_without_scale_change_does_not_invalidate() {
+        let alive = run_scale_update_scenario(make_scale_dependency_timeline("nochange"), "nochange");
+        assert_eq!(
+            alive,
+            [true, true, true],
+            "音阶未变时任何 clip 的 pending key 都不应被清掉"
         );
     }
 }

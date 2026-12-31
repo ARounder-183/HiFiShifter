@@ -139,7 +139,7 @@ pub(crate) fn import_project(
         crate::state::TimelineState::populate_clip_file_metadata(clip);
     }
 
-    let (merge_result, scale_signature_before, tempo_map_imported, tempo_map_skipped) = {
+    let (merge_result, tempo_map_imported, tempo_map_skipped) = {
         let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
         state.checkpoint_timeline_with_source(
             &tl,
@@ -148,7 +148,6 @@ pub(crate) fn import_project(
             detail_label,
         );
 
-        let scale_signature_before = tl.render_scale_signature();
         let anchor_sec = if place_at_playhead.unwrap_or(false) {
             Some(tl.playhead_sec.max(0.0))
         } else {
@@ -214,7 +213,6 @@ pub(crate) fn import_project(
         }
 
         state.audio_engine.update_timeline(tl.clone());
-        let scale_signature_after = tl.render_scale_signature();
 
         let mut payload = state.timeline_payload(&tl);
         payload.created_clip_ids = Some(merge.created_clip_ids.clone());
@@ -255,16 +253,7 @@ pub(crate) fn import_project(
         json["tempoMapImported"] = serde_json::json!(map_imported);
         json["tempoMapSkipped"] = serde_json::json!(skipped);
 
-        if scale_signature_before != scale_signature_after {
-            for clip in &payload.clips {
-                crate::synth_clip_cache::invalidate_clip_all_caches(&clip.id);
-            }
-            if let Some(handle) = state.app_handle.get() {
-                crate::commands::playback::request_background_render(handle);
-            }
-        }
-
-        (merge, scale_signature_before, map_imported, skipped)
+        (merge, map_imported, skipped)
     };
 
     // Append imported notebook notes (if any) without replacing the current
@@ -290,6 +279,5 @@ pub(crate) fn import_project(
     if !missing_files.is_empty() {
         json["missing_files"] = serde_json::json!(missing_files);
     }
-    let _ = scale_signature_before;
     json
 }

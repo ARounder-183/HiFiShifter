@@ -1373,7 +1373,6 @@ impl AppState {
         }
         let layout_only =
             hifishifter_kernel::param_blocks::timeline_equal_except_blocks(&tl, &next_state);
-        let scale_before = tl.render_scale_signature();
         *tl = next_state;
         h.position = target;
         // 记事本：跳转恢复目标记录的快照时连带恢复它记录的记事本内容
@@ -1410,7 +1409,6 @@ impl AppState {
         if !layout_only {
             self.audio_engine.update_timeline(tl.clone());
         }
-        self.invalidate_render_caches_if_scale_changed(&tl, &scale_before);
         let mut payload = self.timeline_payload(&tl);
         payload.project = Some(self.project_meta_payload());
         payload.undo_depth = Some(undo_depth);
@@ -1424,22 +1422,6 @@ impl AppState {
                 revision: String::new(),
             },
         )
-    }
-
-    /// 实际生效音阶发生变化时失效所有渲染缓存，并在「后台预渲染」启用时
-    /// 触发后台渲染（与直接编辑 Tempo Map 的路径一致；撤销/重做恢复的快照
-    /// 同样走这里 —— 引擎的 clip 差分检测不会覆盖 Tempo Map）。
-    fn invalidate_render_caches_if_scale_changed(&self, tl: &TimelineState, scale_before: &str) {
-        let scale_after = tl.render_scale_signature();
-        if scale_before == scale_after {
-            return;
-        }
-        for clip in &tl.clips {
-            crate::synth_clip_cache::invalidate_clip_all_caches(&clip.id);
-        }
-        if let Some(handle) = self.app_handle.get() {
-            let _ = crate::commands::playback::request_background_render(handle);
-        }
     }
 
     /// 从 Tempo Map 0 位置初始点同步“工程基准记录”（BPM / 拍号 / 音阶）。
