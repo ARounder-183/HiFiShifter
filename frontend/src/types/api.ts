@@ -691,6 +691,8 @@ export interface PlaybackStateResult {
     target: string | null;
     base_sec: number;
     position_sec: number;
+    /** 最近一次起播点（引擎 worker 按命令序解析，停止 / 暂停后保留）。旧后端与插件不带此字段。 */
+    play_start_sec?: number;
     duration_sec: number;
 }
 

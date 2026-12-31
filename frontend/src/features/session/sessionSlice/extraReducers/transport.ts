@@ -19,6 +19,8 @@ export interface TransportSample {
     target?: string | null;
     base_sec?: number;
     position_sec?: number;
+    /** 引擎 worker 在 handle_play_from 里解析出的真实起播点；停止 / 暂停后保留。 */
+    play_start_sec?: number;
     duration_sec?: number;
     host_authoritative?: boolean;
     /** 这个读数是谁给的：host / block / seek / capture / offline / stale（见后端 Provenance）。 */
@@ -317,6 +319,19 @@ function applyTransportSample(
     // 时引擎保持 is_playing=true 但位置冻结，等待渲染完成后自动
     // 开始/继续播放。旧后端不带此字段 → 视为 false。
     const nextWaitingForRender = nextIsPlaying && Boolean(payload.waiting_for_render);
+    // 引擎 worker 在 handle_play_from 里解析出的真实起播点：它是「停止回到最后一次
+    // 起播位置」的唯一权威。IPC 线程的 start_sec 只是估计，不能当锚点。
+    // 必须在 nextWaitingForRender 早退**之前**采纳：等待渲染的样本也是 is_playing=true。
+    if (nextIsPlaying) {
+        const engineAnchor = payload.play_start_sec;
+        if (
+            typeof engineAnchor === "number" &&
+            Number.isFinite(engineAnchor) &&
+            engineAnchor >= 0
+        ) {
+            state.playbackAnchorSec = engineAnchor;
+        }
+    }
     // 【不再有"起播窗口"】此前这里用一条 500ms / 0.05s 的规则丢弃"看起来
     // 不像起播点"的采样，用来遮住"引擎从别处起播"的症状。起播点已收敛到
     // 引擎的绝对位置，这类采样不再存在；保留那条规则只会把真实状态挡在外面

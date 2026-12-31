@@ -1217,3 +1217,93 @@ test("features/session/sessionSlice.playheadGuard.test.ts playback advances mono
         throw new Error("the engine is playing, so the mirror must say so");
     }
 });
+
+/**
+ * 停止锚点由引擎 worker 的 play_start_sec 权威给出。
+ *
+ * 【为什么这条是回归锚点】旧实现把 play_original 的 IPC 估计值当锚点，
+ * 而那个值在停止态起播时被门控成 0 —— 于是「停止」几乎总把光标送回工程开头。
+ * 现在只要一条播放中的传输采样携带 play_start_sec，哪怕是「先回执 0」的旧式
+ * playOriginal.fulfilled，锚点也会被纠正为真实起播点。
+ */
+test("features/session/sessionSlice.playheadGuard.test.ts engine play_start_sec becomes the stop anchor", async () => {
+    function assertEqual(actual: unknown, expected: unknown, label: string): void {
+        if (actual !== expected) {
+            throw new Error(`${label}: expected ${String(expected)}, received ${String(actual)}`);
+        }
+    }
+
+    const syncPayload = (isPlaying: boolean, positionSec: number, playStartSec?: number) =>
+        ({
+            ok: true,
+            is_playing: isPlaying,
+            target: "original",
+            base_sec: 0,
+            position_sec: positionSec,
+            ...(playStartSec === undefined ? {} : { play_start_sec: playStartSec }),
+            duration_sec: 200,
+        }) as any;
+
+    const base = reducer(undefined, { type: "@@INIT" }) as any;
+    // 旧式 play_original 回执给了一个错误的 0 锚点。
+    let state = reducer(
+        { ...base, playheadSec: 12.5, _transportEpoch: 0 },
+        playOriginal.fulfilled(
+            { ok: true, clipId: null, anchorSec: 0, playing: "original" },
+            "req-play",
+            undefined,
+        ),
+    );
+    assertEqual(state.playbackAnchorSec, 0, "the IPC estimate is the initial (wrong) anchor");
+
+    // 播放中的采样带来 worker 解析出的真实起播点 → 锚点被纠正。
+    state = reducer(
+        state,
+        syncPlaybackState.fulfilled(syncPayload(true, 12.6, 12.5), "req", {
+            epoch: 1,
+            dispatchedAtMs: performance.now(),
+        }),
+    );
+    assertEqual(state.playbackAnchorSec, 12.5, "the worker-resolved play start corrects the anchor");
+
+    // 停止 → 光标回到 12.5，而不是 0。
+    state = reducer(
+        state,
+        stopAudioPlayback.fulfilled(
+            {
+                ok: true,
+                stopped_at_sec: 13.2,
+                restoreAnchor: true,
+                wasPlaying: true,
+                anchorSec: 12.5,
+            },
+            "req-stop",
+            { restoreAnchor: true },
+        ),
+    );
+    assertEqual(state.playheadSec, 12.5, "stop restores the engine-reported start point");
+    assertEqual(state.playbackAnchorSec, 12.5, "stop keeps the anchor for idempotent repeats");
+
+    // 等待渲染采样（is_playing=true, waiting_for_render=true）也要采纳锚点：
+    // 它在早退之前写入，否则起播即等待渲染的会话永远拿不到真实锚点。
+    const waiting = reducer(
+        { ...base, playheadSec: 30, playbackAnchorSec: 0 },
+        syncPlaybackState.fulfilled(
+            syncPayload(true, 30, 30) as any,
+            "req-wait",
+            { epoch: 0, dispatchedAtMs: performance.now() },
+        ),
+    );
+    assertEqual(waiting.playbackAnchorSec, 30, "waiting-for-render samples still adopt the anchor");
+
+    // 停止态采样（is_playing=false）不得把旧会话的 play_start_sec 灌回锚点。
+    const stopped = reducer(
+        { ...base, playheadSec: 40, playbackAnchorSec: 12.5 },
+        syncPlaybackState.fulfilled(
+            syncPayload(false, 40, 0),
+            "req-stopped",
+            { epoch: 0, dispatchedAtMs: performance.now() },
+        ),
+    );
+    assertEqual(stopped.playbackAnchorSec, 12.5, "stopped samples must not overwrite the anchor");
+});
