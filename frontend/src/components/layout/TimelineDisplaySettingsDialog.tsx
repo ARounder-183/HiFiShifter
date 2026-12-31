@@ -1,30 +1,24 @@
-import { Button, Checkbox, Dialog, Flex, Select, Slider, Text } from "@radix-ui/themes";
+import { Flex } from "@radix-ui/themes";
 import { useAppDispatch, useAppSelector } from "../../app/hooks";
+import { shallowEqual } from "react-redux";
 import type { RootState } from "../../app/store";
 import { useI18n } from "../../i18n/I18nProvider";
 import {
     persistUiSettings,
+    setPlayheadTimePlacement,
     setPrimaryTimeUnit,
     setRulerLabelSpacingPx,
     setSecondaryTimeUnit,
-    setShowPlayheadTimeInTrackHeader,
 } from "../../features/session/sessionSlice";
+import {
+    PLAYHEAD_TIME_PLACEMENTS,
+    playheadTimePlacementLabelKey,
+} from "../../features/session/playheadTimePlacement";
 import type { TimeUnit, TimeUnitChoice } from "../../features/session/sessionTypes";
-import { TIME_UNITS, TIME_UNIT_CHOICES } from "./timeline/timeFormat";
-import { applySelectWheelChange } from "../../utils/selectWheel";
-
-function unitLabelKey(unit: TimeUnit): string {
-    switch (unit) {
-        case "barBeats":
-            return "time_unit_bar_beats";
-        case "barDivisions":
-            return "time_unit_bar_divisions";
-        case "seconds":
-            return "time_unit_seconds";
-        case "clock":
-            return "time_unit_clock";
-    }
-}
+import { TIME_UNITS, TIME_UNIT_CHOICES, timeUnitLabelKey } from "./timeline/timeFormat";
+import { AppSelect, AppSlider, AppSliderReadout } from "../../ui";
+import { AppDialog } from "../../ui/Dialog";
+import { AppField, AppForm } from "../../ui/Field";
 
 interface Props {
     open: boolean;
@@ -33,137 +27,100 @@ interface Props {
 
 export function TimelineDisplaySettingsDialog({ open, onOpenChange }: Props) {
     const dispatch = useAppDispatch();
-    const s = useAppSelector((state: RootState) => state.session);
-    const { t } = useI18n();
-    const tAny = t as (key: string) => string;
+    // 【为什么不用整片 `state.session`】这些设置对话框是**常驻挂载**的（只靠
+    // `open` 控制显隐），而 `session` 的对象引用每次 dispatch 都会变 —— 整片订阅
+    // 让它们在播放期间跟着 33 ms 的播放轮询一起重渲染。只选真正消费的字段，并用
+    // `shallowEqual` 比较（与 `ActionBar` / `MenuBar` 同口径）。
+    const s = useAppSelector(
+        (state: RootState) => ({
+            primaryTimeUnit: state.session.primaryTimeUnit,
+            secondaryTimeUnit: state.session.secondaryTimeUnit,
+            rulerLabelSpacingPx: state.session.rulerLabelSpacingPx,
+            playheadTimePlacement: state.session.playheadTimePlacement,
+        }),
+        shallowEqual,
+    );
+    const { tf } = useI18n();
 
     return (
-        <Dialog.Root open={open} onOpenChange={onOpenChange}>
-            <Dialog.Content maxWidth="420px" onKeyDown={(e) => e.stopPropagation()}>
-                <Dialog.Title>{tAny("timeline_display_settings")}</Dialog.Title>
-                <Dialog.Description>
-                    <Text size="2" color="gray">
-                        {tAny("timeline_display_settings_desc")}
-                    </Text>
-                </Dialog.Description>
+        <AppDialog
+            open={open}
+            onOpenChange={onOpenChange}
+            title={tf("timeline_display_settings")}
+            description={tf("timeline_display_settings_desc")}
+            size="sm"
+            actions={[{ id: "close", label: tf("close"), onClick: () => onOpenChange(false) }]}
+        >
+            <AppForm>
+                <AppField label={tf("time_unit_primary")}>
+                    <AppSelect
+                        value={s.primaryTimeUnit}
+                        onValueChange={(v) => {
+                            dispatch(setPrimaryTimeUnit(v as TimeUnit));
+                            void dispatch(persistUiSettings());
+                        }}
+                        options={TIME_UNITS.map((unit) => ({
+                            value: unit,
+                            label: tf(timeUnitLabelKey(unit)),
+                        }))}
+                    />
+                </AppField>
 
-                <Flex direction="column" gap="4" mt="4">
-                    <Flex align="center" gap="2">
-                        <Text size="2" style={{ minWidth: 118 }}>
-                            {tAny("time_unit_primary")}
-                        </Text>
-                        <Select.Root
-                            value={s.primaryTimeUnit}
-                            size="2"
-                            onValueChange={(v) => {
-                                dispatch(setPrimaryTimeUnit(v as TimeUnit));
-                                void dispatch(persistUiSettings());
-                            }}
-                        >
-                            <Select.Trigger
-                                style={{ flex: 1 }}
-                                onWheel={(event) => {
-                                    applySelectWheelChange({
-                                        event,
-                                        currentValue: s.primaryTimeUnit,
-                                        options: TIME_UNITS as readonly string[],
-                                        onChange: (next) => {
-                                            dispatch(setPrimaryTimeUnit(next as TimeUnit));
-                                            void dispatch(persistUiSettings());
-                                        },
-                                    });
-                                }}
-                            />
-                            <Select.Content>
-                                {TIME_UNITS.map((unit) => (
-                                    <Select.Item key={unit} value={unit}>
-                                        {tAny(unitLabelKey(unit))}
-                                    </Select.Item>
-                                ))}
-                            </Select.Content>
-                        </Select.Root>
-                    </Flex>
+                <AppField label={tf("time_unit_secondary")}>
+                    <AppSelect
+                        value={s.secondaryTimeUnit}
+                        onValueChange={(v) => {
+                            dispatch(setSecondaryTimeUnit(v as TimeUnitChoice));
+                            void dispatch(persistUiSettings());
+                        }}
+                        options={TIME_UNIT_CHOICES.map((unit) => ({
+                            value: unit,
+                            label:
+                                unit === "none"
+                                    ? tf("time_unit_none")
+                                    : tf(timeUnitLabelKey(unit as TimeUnit)),
+                        }))}
+                    />
+                </AppField>
 
-                    <Flex align="center" gap="2">
-                        <Text size="2" style={{ minWidth: 118 }}>
-                            {tAny("time_unit_secondary")}
-                        </Text>
-                        <Select.Root
-                            value={s.secondaryTimeUnit}
-                            size="2"
-                            onValueChange={(v) => {
-                                dispatch(setSecondaryTimeUnit(v as TimeUnitChoice));
-                                void dispatch(persistUiSettings());
-                            }}
-                        >
-                            <Select.Trigger
-                                style={{ flex: 1 }}
-                                onWheel={(event) => {
-                                    applySelectWheelChange({
-                                        event,
-                                        currentValue: s.secondaryTimeUnit,
-                                        options: TIME_UNIT_CHOICES as readonly string[],
-                                        onChange: (next) => {
-                                            dispatch(setSecondaryTimeUnit(next as TimeUnitChoice));
-                                            void dispatch(persistUiSettings());
-                                        },
-                                    });
-                                }}
-                            />
-                            <Select.Content>
-                                {TIME_UNIT_CHOICES.map((unit) => (
-                                    <Select.Item key={unit} value={unit}>
-                                        {unit === "none"
-                                            ? tAny("time_unit_none")
-                                            : tAny(unitLabelKey(unit as TimeUnit))}
-                                    </Select.Item>
-                                ))}
-                            </Select.Content>
-                        </Select.Root>
-                    </Flex>
-
-                    <Flex align="center" gap="2">
-                        <Text size="2" style={{ minWidth: 118 }}>
-                            {tAny("ruler_label_spacing")}
-                        </Text>
-                        <Slider
-                            size="1"
+                <AppField label={tf("ruler_label_spacing")}>
+                    <Flex align="center" gap="2" wrap="wrap">
+                        <AppSlider
+                            value={s.rulerLabelSpacingPx}
+                            unit="pixels"
                             min={40}
                             max={320}
-                            step={5}
-                            value={[s.rulerLabelSpacingPx]}
-                            onValueChange={(values: number[]) => {
-                                dispatch(setRulerLabelSpacingPx(values[0]));
+                            ariaLabel={tf("ruler_label_spacing")}
+                            onChange={(next) => {
+                                dispatch(setRulerLabelSpacingPx(next));
                             }}
-                            onValueCommit={() => void dispatch(persistUiSettings())}
-                            className="flex-1"
+                            onCommit={() => void dispatch(persistUiSettings())}
                         />
-                        <Text size="1" color="gray" className="w-[36px] text-right shrink-0">
-                            {s.rulerLabelSpacingPx}px
-                        </Text>
+                        <AppSliderReadout>{s.rulerLabelSpacingPx}px</AppSliderReadout>
                     </Flex>
+                </AppField>
 
-                    <label className="flex items-center gap-2 cursor-pointer">
-                        <Checkbox
-                            size="2"
-                            checked={s.showPlayheadTimeInTrackHeader}
-                            onCheckedChange={(checked) => {
-                                dispatch(setShowPlayheadTimeInTrackHeader(Boolean(checked)));
-                                void dispatch(persistUiSettings());
-                            }}
-                        />
-                        <Text size="2">{tAny("show_playhead_time_in_track_header")}</Text>
-                    </label>
-                </Flex>
-
-                <Flex justify="end" mt="4">
-                    <Dialog.Close>
-                        <Button variant="soft" color="gray">
-                            {tAny("close")}
-                        </Button>
-                    </Dialog.Close>
-                </Flex>
-            </Dialog.Content>
-        </Dialog.Root>
+                {/* 【为什么是下拉而不是复选框】旧复选框只能表达"轨道头里显不显示"，
+                    而读数的主实例一直在工具栏 —— 用户既挪不走也关不掉。位置是一个
+                    五选一的放置策略，不是一个布尔。 */}
+                <AppField label={tf("playhead_time_placement")}>
+                    <AppSelect
+                        value={s.playheadTimePlacement}
+                        onValueChange={(value) => {
+                            dispatch(
+                                setPlayheadTimePlacement(
+                                    value as (typeof PLAYHEAD_TIME_PLACEMENTS)[number],
+                                ),
+                            );
+                            void dispatch(persistUiSettings());
+                        }}
+                        options={PLAYHEAD_TIME_PLACEMENTS.map((placement) => ({
+                            value: placement,
+                            label: tf(playheadTimePlacementLabelKey(placement)),
+                        }))}
+                    />
+                </AppField>
+            </AppForm>
+        </AppDialog>
     );
 }

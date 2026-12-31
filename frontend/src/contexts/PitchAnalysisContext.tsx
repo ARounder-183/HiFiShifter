@@ -5,11 +5,11 @@ import {
     useContext,
     useEffect,
     useMemo,
-    useRef,
     useState,
     type ReactNode,
 } from "react";
 import { coreApi } from "../services/api";
+import { HISTORY_JUMP_EVENT } from "../features/session/historyJump";
 
 // ─── 状态类型 ────────────────────────────────────────────────────────────────
 
@@ -49,10 +49,6 @@ const PitchAnalysisContext = createContext<PitchAnalysisContextValue | null>(nul
 export function PitchAnalysisProvider({ children }: { children: ReactNode }) {
     const [state, setStateRaw] = useState<PitchAnalysisState>(DEFAULT_STATE);
 
-    // 使用 ref 避免 setState 闭包过期问题
-    const stateRef = useRef(state);
-    stateRef.current = state;
-
     const setState = useCallback((patch: Partial<PitchAnalysisState>) => {
         setStateRaw((prev) => ({ ...prev, ...patch }));
     }, []);
@@ -68,34 +64,28 @@ export function PitchAnalysisProvider({ children }: { children: ReactNode }) {
         let unlistenProgress: (() => void) | null = null;
         let unlistenUpdated: (() => void) | null = null;
 
-        async function setup() {
-            // ① 先做一次初始查询，防止分析在 Provider 挂载前就已开始
-            try {
-                const progress = await coreApi.getPitchAnalysisProgress();
-                if (!disposed && progress && progress.totalClips && progress.totalClips > 0) {
-                    const p = Number(progress.progress);
-                    const completed = Number(progress.completedClips ?? 0);
-                    const finished =
-                        p >= 1 || (progress.totalClips > 0 && completed >= progress.totalClips);
-                    if (finished) {
-                        setStateRaw(DEFAULT_STATE);
-                        return;
-                    }
-                    setStateRaw({
-                        pending: true,
-                        progress: Number.isFinite(p) ? Math.max(0, Math.min(1, p)) : 0,
-                        currentClip: progress.currentClipName ?? null,
-                        completedClips: progress.completedClips ?? null,
-                        totalClips: progress.totalClips ?? null,
-                    });
-                }
-            } catch {
-                // 非 Tauri 环境忽略
-            }
+        /*
+         * 历史跳转（撤销 / 重做 / 跳步 / 打开或新建工程）之后，在途的旧批次进度
+         * 必须被忽略，直到下一次 `pitch_orig_analysis_started`。
+         *
+         * 【为什么需要这个标记】撤销会把时间线整体换成另一份快照 —— 被导入的 clip
+         * 已经不在时间线上了，但后端在途的分析线程只认工程代次、不认"clip 还在不在"，
+         * 于是它仍会陆续发来进度事件。若不忽略，状态栏会在用户撤销之后重新亮起
+         * "正在分析音高"并长时间不退（分析对象已不存在）；若只复位不忽略，则下一次
+         * 进度事件又会把它点亮。真正的下一批分析必定先发 `started`，因此以它为准。
+         */
+        let ignoreStaleProgress = false;
 
-            // ② 注册事件监听
+        const onHistoryJump = () => {
+            ignoreStaleProgress = true;
+            setStateRaw(DEFAULT_STATE);
+        };
+        window.addEventListener(HISTORY_JUMP_EVENT, onHistoryJump);
+
+        async function setup() {
+            // ① 先注册事件监听：事件从注册那一刻起就不会丢。
             try {
-                const mod = await import("@tauri-apps/api/event");
+                const mod = await import("../services/hostEvents");
 
                 // 后端所有事件 payload 均为 camelCase（serde rename_all = "camelCase"）
                 type StartedPayload = { rootTrackId?: string; key?: string };
@@ -113,6 +103,8 @@ export function PitchAnalysisProvider({ children }: { children: ReactNode }) {
                     (event) => {
                         if (disposed) return;
                         void event.payload;
+                        // 新批次开始：此前被忽略的旧批次进度不再有影响。
+                        ignoreStaleProgress = false;
                         setStateRaw({
                             pending: true,
                             progress: 0,
@@ -122,11 +114,19 @@ export function PitchAnalysisProvider({ children }: { children: ReactNode }) {
                         });
                     },
                 );
+                if (disposed) {
+                    unlistenStarted();
+                    unlistenStarted = null;
+                    return;
+                }
 
                 unlistenProgress = await mod.listen<ProgressPayload>(
                     "pitch_orig_analysis_progress",
                     (event) => {
                         if (disposed) return;
+                        // 历史跳转之后的进度属于已消失的时间线：忽略，直到下一批
+                        // `started`（见上面 ignoreStaleProgress 的说明）。
+                        if (ignoreStaleProgress) return;
                         const payload = event.payload ?? {};
                         const p = Number(payload?.progress);
                         if (!Number.isFinite(p)) return;
@@ -150,6 +150,11 @@ export function PitchAnalysisProvider({ children }: { children: ReactNode }) {
                         });
                     },
                 );
+                if (disposed) {
+                    unlistenProgress();
+                    unlistenProgress = null;
+                    return;
+                }
 
                 unlistenUpdated = await mod.listen<UpdatedPayload>(
                     "pitch_orig_updated",
@@ -159,8 +164,43 @@ export function PitchAnalysisProvider({ children }: { children: ReactNode }) {
                         setStateRaw(DEFAULT_STATE);
                     },
                 );
+                if (disposed) {
+                    unlistenUpdated();
+                    unlistenUpdated = null;
+                    return;
+                }
             } catch {
                 // Safe no-op：浏览器 / pywebview 构建中没有 Tauri API。
+            }
+
+            // ② 再补一次初始查询，防止分析在 Provider 挂载前就已开始。
+            //    注册与查询之间到达的事件会被这次查询的**最新**读数统一收敛：
+            //    完成 → 复位；进行中 → 覆盖为查询结果。（此前的顺序相反：动态
+            //    import + 三次 listen IPC 的窗口里丢一个完成事件，状态栏就会
+            //    永久停在"正在分析"。）
+            try {
+                const progress = await coreApi.getPitchAnalysisProgress();
+                if (!disposed && progress && progress.totalClips && progress.totalClips > 0) {
+                    const p = Number(progress.progress);
+                    const completed = Number(progress.completedClips ?? 0);
+                    const finished =
+                        p >= 1 || (progress.totalClips > 0 && completed >= progress.totalClips);
+                    // 复位即可；保持单出口不提前 return —— 监听器已经先注册好了，
+                    // 单出口让未来追加在 setup 尾部的收尾逻辑不会被这条早退跳过。
+                    if (finished) {
+                        setStateRaw(DEFAULT_STATE);
+                    } else {
+                        setStateRaw({
+                            pending: true,
+                            progress: Number.isFinite(p) ? Math.max(0, Math.min(1, p)) : 0,
+                            currentClip: progress.currentClipName ?? null,
+                            completedClips: progress.completedClips ?? null,
+                            totalClips: progress.totalClips ?? null,
+                        });
+                    }
+                }
+            } catch {
+                // 非 Tauri 环境忽略
             }
         }
 
@@ -168,6 +208,7 @@ export function PitchAnalysisProvider({ children }: { children: ReactNode }) {
 
         return () => {
             disposed = true;
+            window.removeEventListener(HISTORY_JUMP_EVENT, onHistoryJump);
             unlistenStarted?.();
             unlistenProgress?.();
             unlistenUpdated?.();
@@ -188,13 +229,4 @@ export function usePitchAnalysis(): PitchAnalysisState {
         throw new Error("usePitchAnalysis must be used within PitchAnalysisProvider");
     }
     return ctx.state;
-}
-
-/** 写入 pitch 分析进度状态（供外部手动更新，通常由 Provider 内部事件监听自动维护） */
-export function usePitchAnalysisDispatch() {
-    const ctx = useContext(PitchAnalysisContext);
-    if (!ctx) {
-        throw new Error("usePitchAnalysisDispatch must be used within PitchAnalysisProvider");
-    }
-    return { setState: ctx.setState, reset: ctx.reset };
 }

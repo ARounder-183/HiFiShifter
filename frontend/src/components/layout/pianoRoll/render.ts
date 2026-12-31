@@ -1,65 +1,172 @@
 /**
- * PianoRoll 渲染模块
+ * PianoRoll 渲染模块 · Canvas2D 主画布层
  *
- * 负责钢琴卷帘界面的可视化渲染，包括：
- * - 音高网格和键盘可视化
- * - 音频波形渲染
- * - 参数曲线绘制（音高、音量等）
- * - 选区、播放头等交互元素
+ * 【主要内容】
+ * 负责参数编辑器主画布上的 Canvas2D 绘制：非音高参数的刻度线、选区块、曲线图层
+ * （参考线 / Clip 源音高 / 副参数 / 原始与编辑曲线 / 选区高亮 / 剪贴板预览）、morph
+ * 手柄与中央提示文字。
+ *
+ * 【作用】本模块是**残留的 Canvas2D 路径**：网格、钢琴键盘几何、轴文字、轴画布、
+ * 播放头、曲线均已迁到 GL（各自的 `skip*` 入参在生产环境恒为 `true`）。本文件只
+ * 保留尚未迁移、或作为无 GL 时回退的绘制。
+ *
+ * 【与其他模块的关系】
+ * - 上游：`PianoRollPanel.drawRef.current`（唯一生产调用方）。
+ * - 配色：`./colors`（与 GL 层共用同一份表，杜绝两种模式色值分叉）。
+ * - 坐标：`../renderKernel/timelineAxis` 的 `secToViewportPx` 是**唯一**横向投影来源。
  *
  * @module render
  */
 
+import { createDebugLogger } from "../../../utils/debugLog";
 import type { ParamMorphOverlay, ParamName, ParamViewSegment, ValueViewport } from "./types";
-import type { ClipPeaksEntry } from "./useClipsPeaksForPianoRoll";
+import { paramWindowScope } from "./paramWindowKey";
+import { resolveOrigState } from "./origCurveState";
+import { projectLiveEdit } from "./strokeBuffer";
+import type { LiveEditOverride } from "./strokeBuffer";
+import type { ParamSelection } from "./paramSelection";
+import { frameRangeEndCut, frameRangeStartCut, selectionToFrameRanges } from "./paramSelection";
+import { clipboardPreviewSpans, type ParamClipboardData } from "./paramClipboardMapping";
+import { normalizeCssColor, resolveClipPitchOverlayColor, resolvePianoRollColors } from "./colors";
 import { clamp } from "../timeline";
-import { clearCanvasPhysical, rasterize } from "../timeline/runtime/canvasRaster";
+import { clearCanvasPhysical, rasterize } from "../renderKernel/canvasRaster";
 import {
-    durationToWidthPx,
-    secToContentPx,
-    secToSpanPx,
     secToViewportPx,
+    strokePx,
     viewportEndSec,
     viewportStartSec,
     type TimelineAxis,
-} from "../timeline/runtime/timelineAxis";
+} from "../renderKernel/timelineAxis";
+import { wholeDevicePxLength } from "../../../utils/devicePixelLine";
 import { AXIS_W, PITCH_MAX_MIDI, PITCH_MIN_MIDI } from "./constants";
-import { framesToTime } from "./utils";
+import { framesToTime, isBlackKey, midiToLabel } from "./utils";
 import { resolveSecondaryOverlayValues } from "./secondaryOverlaySelection";
 import {
-    applyGainsToPeaks,
-    releaseGainBuffer,
-    renderWaveform,
-    type WaveformRenderParams,
-} from "../../../utils/waveformRenderer";
-import { waveformMipmapStore } from "../../../utils/waveformMipmapStore";
-import { modEuclid, resolvePlaybackWindowSec } from "../../../utils/loopRender";
-import { resolveScaleNotes } from "../../../utils/musicalScales";
-import type { ScaleLike } from "../../../utils/musicalScales";
-import {
-    childPitchOffsetValueToDisplay,
     isChildPitchOffsetCentsParam,
     isChildPitchOffsetDegreesParam,
     isChildFormantOffsetCentsParam,
 } from "./childPitchOffsetParams";
+import { formatAxisMarkLabel } from "./kernel/scene/axisMarkInstances";
+import { projectClipPitchPoints } from "./kernel/scene/curvePoints";
+import type { ClipPitchOverlay } from "./clipPitchOverlay";
+import { resolveClipPitchOverlayVisual } from "./clipPitchOverlay";
+import { isDynParam } from "./paramRanges";
+import { isSameMainCanvasSignature, type MainCanvasSignature } from "./mainCanvasSignature";
 
-function isLegacyWaveformRendererEnabled(): boolean {
-    return false;
-}
+// 调试开关缓存：drawCurveTimed 每帧会被调用多次（主曲线 / 编辑线 / 选区叠加 /
+// 诊断输出统一走 debugLog.ts：开关探测节流、生产构建恒关闭，绘制热路径不再
+// 各自维护一份 localStorage 缓存。
+const pianoRollDebug = createDebugLogger("pianoRoll");
 
 /**
  * 返回视觉上固定像素长度的虚线参数，避免随 dpr/缩放产生样式漂移。
+ *
+ * 【为什么导出】阶段 3 起 GL 曲线层也要画虚线，**必须**与 Canvas2D 路径取同一组
+ * 数值（本函数按 dpr 量化，不同取值会让两种模式的虚线疏密不同）。导出而非复制，
+ * 是为了让"两份实现分叉"在类型层面就不可能发生。
+ *
+ * @param baseDashPx 虚线段的目标视觉长度（CSS px）。
+ * @param baseGapPx 空隙的目标视觉长度（CSS px）。
+ * @returns `[dash, gap]`（CSS px，已按 dpr 量化到整设备像素）。
  */
-function getFixedDashPattern(baseDashPx: number, baseGapPx: number): number[] {
+export function getFixedDashPattern(baseDashPx: number, baseGapPx: number): number[] {
     const dpr = Math.max(1, window.devicePixelRatio || 1);
     const toAlignedCssPx = (v: number) => Math.max(1, Math.round(v * dpr) / dpr);
     return [toAlignedCssPx(baseDashPx), toAlignedCssPx(baseGapPx)];
 }
 
-/** 为数值轴选择"好看"的刻度步长 */
+/**
+ * 虚线相位的起始偏移：曲线起点到**首个可见点**的前缀弧长（CSS px）。
+ *
+ * 【为什么需要它】Canvas2D 从不设置 `lineDashOffset` 时，虚线相位从子路径起点
+ * 起算；而曲线的子路径起点是**首个可见采样点**，于是相位被钉在视口左缘 ——
+ * 横向滚动时第一个可见点不断更换，虚线图案就会在屏幕上原地重排（用户看到的
+ * 就是虚线在"蠕动"）。
+ *
+ * 【为什么逐点累加欧氏距离】相邻采样点的 Δx 由两点的内容坐标之差给出
+ * （scrollLeft 相减抵消）、Δy 只依赖采样值，因此每段距离与滚动无关，前缀和
+ * 滚动时恒定 —— 这正是"虚线跟着内容走"的根据。纵向走势也占弧长，所以不能
+ * 只算水平距离；这与 GL 投影（`projectCurvePoints`）的相位口径逐段一致。
+ *
+ * @param args 与 `drawCurveTimed` 相同的时间/值参数（`valueToY` 已绑定参数与
+ *            pitch 偏移）。
+ * @returns 前缀弧长（CSS px，>= 0）；无可见点时为 0。
+ */
+export function arcLengthPrefixPx(args: {
+    values: number[];
+    startFrame: number;
+    stride: number;
+    framePeriodMs: number;
+    axis: TimelineAxis;
+    valueToY: (v: number) => number;
+}): number {
+    const { values, startFrame, stride, framePeriodMs, axis, valueToY } = args;
+    if (values.length < 2) return 0;
+    const fp = Math.max(1e-6, framePeriodMs);
+    const step = Math.max(1, Math.floor(stride));
+    const visibleStartSec = viewportStartSec(axis);
+    const visibleEndSec = viewportEndSec(axis);
+
+    let prefix = 0;
+    let phaseComplete = false;
+    let havePrev = false;
+    let prevX = 0;
+    let prevY = 0;
+    for (let i = 0; i < values.length; i += 1) {
+        const tSec = framesToTime(startFrame + i * step, fp);
+        if (tSec > visibleEndSec) break;
+        const x = secToViewportPx(axis, tSec);
+        const y = valueToY(values[i] ?? 0);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        if (!phaseComplete) {
+            if (havePrev) {
+                prefix += Math.hypot(x - prevX, y - prevY);
+            }
+            if (tSec >= visibleStartSec) {
+                phaseComplete = true;
+            }
+        }
+        prevX = x;
+        prevY = y;
+        havePrev = true;
+    }
+    return phaseComplete ? prefix : 0;
+}
+
+/**
+ * 主画布的内容签名缓存（阶段 2 Task 6）。
+ *
+ * 【为什么用模块级 WeakMap】缓存必须跨调用保持，但又不能阻止画布被回收：面板
+ * 重建画布（参数切换、StrictMode 双挂载、窗口尺寸变化都可能换元素）时旧画布应
+ * 当被 GC。WeakMap 以画布元素为键，正好满足这两点。
+ *
+ * 【为什么存数组而不是字符串】签名含对象 / 数组项（选区、曲线、morph 叠加…），
+ * 必须**按引用**参与比较。此前缓存类型是 `string`，逼得调用方 `join("|")` 构造
+ * 签名，而 `join` 会把每个对象串成字面量 `"[object Object]"`：两个完全不同的
+ * 选区因此得到同一个签名，缓存命中后 `drawPianoRoll` 在清屏前就 return，旧选区
+ * 框留在画布上不消失（缺陷 #4）。改存数组 + `Object.is` 逐项比较后，对象按引用
+ * 区分，`null ↔ object` 与 `object ↔ object` 两种转换都能正确失效。
+ */
+const mainCanvasCache = new WeakMap<HTMLCanvasElement, MainCanvasSignature>();
+/** 上次绘制时的 backing store 尺寸；尺寸变化即代表内容已被浏览器丢弃。 */
+const mainCanvasBacking = new WeakMap<HTMLCanvasElement, { width: number; height: number }>();
+
+/**
+ * 为数值轴选择"好看"的刻度步长。
+ *
+ * 【为什么必须挡住 0 / 非有限值】`span = vMax - vMin` 为 0（参数全平、或初始
+ * 视口尚未量化）时 `roughStep = 0` → `log10(0) = -Infinity` → `mag = 0` →
+ * `normalized = NaN` → 返回 NaN。调用处的 `for (let m = ...; m <= ...; m += NaN)`
+ * 会变成永不终止或永不进入的循环，整帧渲染卡死。返回一个有限的正步长即可，
+ * 刻度标签由 `valueToY` 自然落在同一位置。
+ */
 function niceAxisStep(range: number, targetCount: number): number {
-    const roughStep = range / targetCount;
+    if (!Number.isFinite(range) || !Number.isFinite(targetCount)) return 1;
+    const safeRange = Math.max(1e-6, Math.abs(range));
+    const safeCount = Math.max(1, Math.abs(targetCount));
+    const roughStep = safeRange / safeCount;
     const mag = Math.pow(10, Math.floor(Math.log10(roughStep)));
+    if (!Number.isFinite(mag) || mag <= 0) return 1;
     const normalized = roughStep / mag;
     let nice: number;
     if (normalized < 1.5) nice = 1;
@@ -69,24 +176,15 @@ function niceAxisStep(range: number, targetCount: number): number {
     return nice * mag;
 }
 
-/** 格式化轴标记数值，避免浮点噪声 */
+/**
+ * 格式化轴标记数值，避免浮点噪声。
+ *
+ * 实现委托给 GL 侧共用的 `formatAxisMarkLabel`：Canvas2D 与 GL 两条渲染路径
+ * 必须产出**逐字一致**的标签（否则切换渲染后端时纵轴文字会变），因此此处
+ * 只保留签名差异，不再复制格式化逻辑。
+ */
 function formatAxisMark(v: number, param?: ParamName): string {
-    const displayValue = param != null ? childPitchOffsetValueToDisplay(param, v) : v;
-    // 最多保留 4 位有效数字，去掉尾随零
-    const s = parseFloat(displayValue.toPrecision(4)).toString();
-    return s;
-}
-
-function isBlackKey(midi: number): boolean {
-    const pc = ((midi % 12) + 12) % 12;
-    return pc === 1 || pc === 3 || pc === 6 || pc === 8 || pc === 10;
-}
-
-function midiToLabel(midi: number): string {
-    const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-    const octave = Math.floor(midi / 12) - 1;
-    const name = NOTE_NAMES[((midi % 12) + 12) % 12];
-    return `${name}${octave}`;
+    return formatAxisMarkLabel(v, param);
 }
 
 /**
@@ -111,6 +209,15 @@ function drawCurveTimed(args: {
     /** 统一投影：曲线与其它图层的唯一坐标来源。 */
     axis: TimelineAxis;
     valueToY: (param: ParamName, v: number, h: number) => number;
+    /**
+     * 虚线相位的起始偏移（CSS px）＝曲线起点到首个可见点的**前缀弧长**。
+     *
+     * 必须锚在**数据**上，否则 Canvas2D 会从不设 `lineDashOffset` 的默认值 0
+     * 起算 —— 也就是"相位从首个可见点重启"，横向滚动时虚线在屏幕上原地重排
+     * （"蠕动"）。逐采样点累加、与 GL 投影同一口径（见 `drawCurveTimed` 循环
+     * 内的累加），不是简单的水平距离：纵向走势也占弧长。
+     */
+    dashPhasePx?: number;
 }) {
     const { ctx, values, param, w, h, startFrame, stride, framePeriodMs, axis, valueToY } = args;
 
@@ -121,18 +228,16 @@ function drawCurveTimed(args: {
     const visibleStartSec = viewportStartSec(axis);
     const visibleDurSec = viewportEndSec(axis) - visibleStartSec;
 
-    // Check debug flag
-    const debugEnabled =
-        typeof window !== "undefined" &&
-        window.localStorage?.getItem("hifishifter.debugPianoRoll") === "1";
-
-    // DEBUG: 验证曲线时间参数（使用统一转换函数�?
-    const curveStartSec = framesToTime(startFrame, fp);
-    const curveEndSec = framesToTime(startFrame + (values.length - 1) * step, fp);
+    // DEBUG: 验证曲线时间参数（使用统一转换函数）
+    const debugEnabled = pianoRollDebug.enabled;
+    const curveStartSec = debugEnabled ? framesToTime(startFrame, fp) : 0;
+    const curveEndSec = debugEnabled
+        ? framesToTime(startFrame + (values.length - 1) * step, fp)
+        : 0;
     const curveTotalDurSec = curveEndSec - curveStartSec;
 
     if (debugEnabled) {
-        console.log("[drawCurveTimed] Params:", {
+        pianoRollDebug.log("[drawCurveTimed] Params:", {
             param,
             visibleStartSec,
             visibleDurSec,
@@ -151,10 +256,17 @@ function drawCurveTimed(args: {
     }
 
     let started = false;
-    let firstPoint: { frame: number; tSec: number; x: number } | null = null;
-    let lastPoint: { frame: number; tSec: number; x: number } | null = null;
+    // 调试点跟踪用标量而非对象：每帧数千次迭代的循环里逐点分配对象
+    // 是纯浪费，仅在 debugEnabled 时才进入日志输出。
+    let firstFrame = -1;
+    let firstTSec = 0;
+    let firstX = 0;
+    let lastFrame = 0;
+    let lastTSec = 0;
+    let lastX = 0;
 
     ctx.beginPath();
+    let dashPhaseApplied = false;
     for (let i = 0; i < values.length; i += 1) {
         const frame = startFrame + i * step;
         const tSec = framesToTime(frame, fp);
@@ -167,17 +279,28 @@ function drawCurveTimed(args: {
         }
         const x = secToViewportPx(axis, tSec);
 
-        // Track first and last points for debugging
-        if (!firstPoint && started === false) {
-            firstPoint = { frame, tSec, x };
+        if (firstFrame === -1) {
+            firstFrame = frame;
+            firstTSec = tSec;
+            firstX = x;
         }
-        lastPoint = { frame, tSec, x };
+        lastFrame = frame;
+        lastTSec = tSec;
+        lastX = x;
 
-        // pitch 曲线：MIDI �?N 应绘制在 N 键中心（N �?N+1 区间的中点），加 0.5 偏移
+        // pitch 曲线：MIDI 值 N 应绘制在 N 键中心（N 到 N+1 区间的中点），加 0.5 偏移
         const rawValue = values[i] ?? 0;
         const mappedValue = param === "pitch" ? rawValue + 0.5 : rawValue;
         const y = valueToY(param, mappedValue, h);
         if (!started) {
+            // 首个可见点：把"被跳过的那一段前缀弧长"补进虚线相位，让 `mod`
+            // 的零点始终落在曲线自身起点（数据锚点），而不是跟着视口左缘。
+            // Canvas2D 的 `lineDashOffset = d` 与 GL 的 `mod(along + d)` 同义：
+            // 相位都前移 d，因此这里用**正号**，与 GL 的 `u_dashPhase` 一致。
+            if (!dashPhaseApplied && args.dashPhasePx !== undefined) {
+                ctx.lineDashOffset = args.dashPhasePx;
+                dashPhaseApplied = true;
+            }
             ctx.moveTo(x, y);
             started = true;
         } else {
@@ -186,28 +309,28 @@ function drawCurveTimed(args: {
     }
 
     // DEBUG: Log first and last rendered points
-    if (debugEnabled && firstPoint && lastPoint) {
-        console.log("[drawCurveTimed] Rendered points:", {
+    if (debugEnabled && firstFrame !== -1) {
+        pianoRollDebug.log("[drawCurveTimed] Rendered points:", {
             param,
             firstPoint: {
-                frame: firstPoint.frame,
-                tSec: firstPoint.tSec,
-                x: firstPoint.x,
+                frame: firstFrame,
+                tSec: firstTSec,
+                x: firstX,
                 // Verify conversion
-                verifyTime: framesToTime(firstPoint.frame, fp),
-                verifyPixel: secToViewportPx(axis, firstPoint.tSec),
+                verifyTime: framesToTime(firstFrame, fp),
+                verifyPixel: secToViewportPx(axis, firstTSec),
             },
             lastPoint: {
-                frame: lastPoint.frame,
-                tSec: lastPoint.tSec,
-                x: lastPoint.x,
+                frame: lastFrame,
+                tSec: lastTSec,
+                x: lastX,
                 // Verify conversion
-                verifyTime: framesToTime(lastPoint.frame, fp),
-                verifyPixel: secToViewportPx(axis, lastPoint.tSec),
+                verifyTime: framesToTime(lastFrame, fp),
+                verifyPixel: secToViewportPx(axis, lastTSec),
             },
-            pixelSpan: lastPoint.x - firstPoint.x,
-            timeSpan: lastPoint.tSec - firstPoint.tSec,
-            pxPerSec: (lastPoint.x - firstPoint.x) / (lastPoint.tSec - firstPoint.tSec),
+            pixelSpan: lastX - firstX,
+            timeSpan: lastTSec - firstTSec,
+            pxPerSec: (lastX - firstX) / (lastTSec - firstTSec),
         });
     }
 
@@ -271,19 +394,6 @@ function drawParamMorphOverlay(args: {
     ctx.restore();
 }
 
-/**
- * per-clip 检测音高曲线（来自后端 clip_pitch_data 事件），
- * 在参数面板 pitch 视图中作为参考线渲染。
- */
-export interface DetectedPitchCurve {
-    /** MIDI 曲线第 0 帧对应的 timeline 绝对时间（秒），直接来自后端 */
-    curveStartSec: number;
-    /** MIDI 音高曲线，每帧一个值，0 表示无声 */
-    midiCurve: number[];
-    /** WORLD 帧周期（毫秒） */
-    framePeriodMs: number;
-}
-
 export interface ReferencePitchOverlay {
     rootTrackId: string;
     strokeColor: string;
@@ -300,50 +410,123 @@ export function drawPianoRoll(args: {
     /** 每个参数 id 的视口（非音高参数用） */
     paramViews: Record<string, ValueViewport>;
     valueToY: (param: ParamName, v: number, h: number) => number;
-    clipPeaks: ClipPeaksEntry[];
     paramView: ParamViewSegment | null;
     secondaryParamViews: Partial<Record<ParamName, ParamViewSegment>>;
     secondaryParamIds: ParamName[];
     showSecondaryParam: boolean;
     overlayText?: string | null;
-    liveEditOverride: { key: string; edit: number[] } | null;
-    selection: { aBeat: number; bBeat: number } | null;
+    /** 绘制中的 live 覆盖（绝对帧缓冲，按当前窗口投影，见 strokeBuffer）。 */
+    liveEditOverride: LiveEditOverride | null;
+    /** 多选区（有序、互不相交的帧区间列表；null = 无选区） */
+    selection: ParamSelection | null;
     /**
      * 统一投影：本函数内**所有**时间↔像素换算的唯一来源。
      * 不再单独接收 pxPerSec / scrollLeft，避免图层各自执行 `t*p - s`。
      */
     axis: TimelineAxis;
-    /** 每拍秒数。仅用于 beat↔sec 换算（选区数据以 beat 为单位），不参与投影。 */
-    secPerBeat: number;
+    /** 每帧时长（毫秒）。仅用于帧↔秒换算（选区数据以帧为单位），不参与投影。 */
+    framePeriodMs: number;
     playheadSec: number; // 播放头位置（秒）
-    pitchAnalysisPending?: boolean;
-    waveformColors?: { fill: string; stroke: string };
     referencePitchOverlays?: ReferencePitchOverlay[];
-    /** 检测音高曲线列表，在 pitch 模式下渲染为参考线 */
-    detectedPitchCurves?: DetectedPitchCurve[];
+    /** Clip 源音高参考线；pitch 模式下按 Clip 颜色渲染。 */
+    clipPitchOverlays?: ClipPitchOverlay[];
     /** 是否为深色主题（默认 true） */
     isDark?: boolean;
-    /** 剪贴板预览数据（选区内渲染半透明预览曲线） */
-    clipboardPreview?: {
-        param: ParamName;
-        framePeriodMs: number;
-        values: number[];
-    } | null;
-    // pitch snap visual helpers
-    pitchSnapUnit?: "semitone" | "scale";
-    projectScale?: ScaleLike | null;
-    /** Tempo Map 音阶高亮分段（null = 无 Tempo Map 音阶数据，使用单音阶路径）。 */
-    scaleSegments?: Array<{
-        startSec: number;
-        endSec: number;
-        scale: ScaleLike | null;
-    }> | null;
-    toolMode?: string;
-    snapToggleHeld?: boolean;
-    scaleHighlightMode?: import("../../../features/session/sessionTypes").ScaleHighlightMode;
-    paramMorphOverlay?: ParamMorphOverlay | null;
+    /** 剪贴板数据（按「剪贴板 → 目标选区」映射渲染虚线预览；断层处不画） */
+    clipboardPreview?: ParamClipboardData | null;
+    /** 形变控制线（每个选区段一条；null = 不显示） */
+    paramMorphOverlays?: ParamMorphOverlay[] | null;
+    // 【已删除的入参】随下方"已删除的 Canvas2D 音高网格分支"一并移除（它们在
+    // 本函数里已无任何读者，留着只会让调用方以为"传了就有效"）：
+    //   `skipGrid`（网格恒由 GL 绘制）、`projectScale` / `scaleSegments` /
+    //   `scaleHighlightMode`（音阶高亮已迁到 GL 网格层）、`pitchSnapUnit` /
+    //   `toolMode` / `snapToggleHeld`（吸附与工具态的可视化从未在本函数里实现过）。
+    // 音阶高亮的新输入是 `PianoRollGridSpec.scaleNotes` / `scaleHighlightRgba`
+    // （见 `PianoRollPanel.buildGridSpec`）。
+    // 【合并说明】feature/tools 分支另加了 `paramMorphOverlay`（单数，配合其
+    // 单区间选区）；本分支的选区已统一为多区间 `ParamSelection`，形变控制线随之
+    // 为每段一条，故只保留复数形态 `paramMorphOverlays`，不并留单数副本
+    // （两个入参并存会出现"传了单数却没画"的静默失效）。
     /** 自定义字体族，用于 canvas 文本渲染 */
     fontFamily?: string;
+    /**
+     * 跳过钢琴键盘的**几何**绘制（键底色 / 黑键渐变 / 分隔线），保留音名标签。
+     *
+     * 【为什么只跳几何、不跳整段】键盘的几何与标签在同一个 for 循环里交替产出，
+     * 这里只按几何维度跳过，标签仍由本函数绘制（标签归 GL 的 glyph 管线之外的
+     * 数值轴文字由 `skipAxisText` 单独控制）。
+     */
+    skipKeyboardGeometry?: boolean;
+    /**
+     * 跳过左侧轴的**全部文字与刻度线**（音名标签 / 数值轴刻度标签 / 刻度线）。
+     *
+     * 【为什么与 skipKeyboardGeometry 分开】键盘几何与音名标签在同一段代码里，
+     * 但两者的绘制成本与归属不同，分开可以只跳其一而保留另一。
+     *
+     * 特殊说明：跳过音名后 pitch 分支不再画音名、非 pitch 分支不再画刻度线与标签；
+     * 键体的几何跳过仍由 `skipKeyboardGeometry` 单独控制。
+     */
+    skipAxisText?: boolean;
+    /**
+     * 跳过**播放头**（已由 GL 叠加层绘制）。
+     *
+     * 【为什么不包含选区块】播放头在 Canvas2D 路径里是**最上层**（`render.ts` 的
+     * 最后一个图层），放在曲线上方的独立叠加层里与之一致；而选区块在 Canvas2D 里
+     * 位于**曲线之下**（先画选区、再画各条曲线）。若把选区块也放到上方叠加层，
+     * 它的半透明填充与边框会**盖住曲线**——与迁移前的观感相反。
+     *
+     * 因此两者归属不同的画布：选区块留在本函数（主画布，曲线之前），
+     * 播放头交给叠加层。这也解释了为什么本参数不叫 `skipOverlay`。
+     */
+    skipPlayhead?: boolean;
+    /**
+     * 跳过**曲线图层**（已由 GL 绘制）。
+     *
+     * 特殊说明：跳过的范围与 `PianoRollCurveLayer` 一一对应——参考线、Clip 源音高、
+     * 副参数、原始 / 编辑曲线、选区高亮、剪贴板预览。`paramMorphOverlays`（morph 手柄，
+     * 含 `arc`）**不**在曲线层内，仍由本函数绘制；它是编辑态叠加物而非曲线本身。
+     *
+     * 【与 `skipAxisCanvas` 等同一约定】生产调用方恒传 `true`（曲线只有 GL 一个
+     * 绘制者），因此 GL 运行期失败时曲线无人绘制。详见设计文档 §2.4。
+     */
+    skipCurves?: boolean;
+    /**
+     * 跳过整张轴画布（含清屏）。
+     *
+     * 【为什么不只是"跳过绘制"】`clearCanvasPhysical` 会让整张画布失效、必须重绘
+     * ——即使随后什么都不画，清屏本身已经产生了重绘开销。因此接管一层时必须连
+     * **清屏**一起跳过，否则"让轴保持缓存"无从谈起。
+     *
+     * 特殊说明：轴画布上的全部内容（键体、渐变、分隔线、轴线、音名、刻度线、
+     * 刻度标签）均已由 GL 轴层绘制，因此可以整张跳过。
+     */
+    skipAxisCanvas?: boolean;
+    /**
+     * 主画布的内容签名（阶段 2 Task 6 的静态层缓存）。
+     *
+     * 【作用】主画布上的内容（曲线、参考线、剪贴板预览、morph 叠加、
+     * 中央提示文字）在**播放帧并不变化**——播放只动播放头，而播放头已由 GL 叠加层
+     * 绘制。传入签名后，函数在签名未变时**跳过整张主画布的清屏与绘制**，从而让
+     * 曲线层保持缓存；签名变化时才重绘。
+     *
+     * 特殊说明：音阶高亮**不在**主画布上（它已迁到 GL 网格层，见下方"已删除的
+     * Canvas2D 音高网格分支"），因此它不是本签名的输入。
+     *
+     * 契约：调用方必须把"主画布绘制的全部输入"与视口（`w` / `h` / 滚动 / 缩放 /
+     * dpr）都编进签名。**漏掉任何一项都会让该层停止更新**（表现为"改了参数但画面
+     * 不动"），因此宁可多编一项也不要少编。
+     *
+     * 特殊说明（比较语义）：签名是一个**数组**，逐项按 `Object.is` 比较——
+     * 原始值比数值，**对象 / 数组项按引用比较，绝不做字符串化**。此前签名是字符串
+     * 并由调用方 `join("|")` 构造，`join` 会把每个对象 / 数组元素串成字面量
+     * `"[object Object]"`，于是内容完全不同的两个选区产生同一个签名；缓存命中后
+     * 本函数在清屏前就 return，**旧选区框留在画布上不消失、新框画不出来**——这就是
+     * 用户报告的缺陷 #4。详见 `mainCanvasSignature.ts`。
+     *
+     * 特殊说明：`undefined` 表示不做缓存（每帧重绘）——保持既有行为，供未迁移的
+     * 调用方与单测使用。
+     */
+    mainContentSignature?: MainCanvasSignature;
 }) {
     const {
         axisCanvas,
@@ -353,7 +536,6 @@ export function drawPianoRoll(args: {
         pitchView,
         paramViews,
         valueToY,
-        clipPeaks,
         paramView,
         secondaryParamViews,
         secondaryParamIds,
@@ -362,74 +544,26 @@ export function drawPianoRoll(args: {
         liveEditOverride,
         selection,
         axis,
-        secPerBeat,
+        framePeriodMs,
         playheadSec,
-        pitchAnalysisPending,
-        waveformColors = {
-            fill: "rgba(255,255,255,0.2)",
-            stroke: "rgba(255,255,255,0.5)",
-        },
         referencePitchOverlays,
-        detectedPitchCurves,
+        clipPitchOverlays,
         isDark = true,
         clipboardPreview,
-        paramMorphOverlay,
+        paramMorphOverlays,
         fontFamily,
+        skipKeyboardGeometry = false,
+        skipAxisText = false,
+        skipPlayhead = false,
+        skipCurves = false,
+        skipAxisCanvas = false,
+        mainContentSignature,
     } = args;
 
     const resolvedFontFamily = fontFamily || "sans-serif";
 
-    // 主题颜色查找表
-    const colors = isDark
-        ? {
-              // 琴键区（白键降亮一档、黑键提亮一档：在深色画布上既不刺眼也不淹没）
-              axisBorder: "rgba(255,255,255,0.08)",
-              whiteKey: "#d7dade",
-              blackKey: "#2e3136",
-              blackKeyGradient: "rgba(0,0,0,0.35)",
-              cLabel: "#3b82f6",
-              whiteKeyLabel: "rgba(60,63,70,0.75)",
-              blackKeyLabel: "rgba(220,220,220,0.80)",
-              cSeparator: "rgba(100,100,100,0.45)",
-              keySeparator: "rgba(160,160,160,0.20)",
-              tensionLabel: "rgba(255,255,255,0.55)",
-              tensionLine: "rgba(255,255,255,0.10)",
-              // 网格线
-              pitchGridC: "rgba(255,255,255,0.10)",
-              pitchGridOther: "rgba(255,255,255,0.05)",
-              // 曲线
-              origCurve: "rgba(200,200,200,0.55)",
-              editCurve: "rgba(255,255,255,0.92)",
-              selectionCurve: "rgba(100,200,255,0.95)",
-              // 叠加文字 & 播放头（画布中央的操作提示文字，需保持可读：
-              // 旧值 35% 不透明度在两套主题下都只剩 1.5-1.8:1）
-              overlayTextColor: "rgba(235,240,248,0.45)",
-              playheadLine: "rgba(255,255,255,0.25)",
-          }
-        : {
-              // 浅色主题
-              axisBorder: "rgba(0,0,0,0.10)",
-              whiteKey: "#ffffff",
-              blackKey: "#3a3a3a",
-              blackKeyGradient: "rgba(0,0,0,0.25)",
-              cLabel: "#2563eb",
-              whiteKeyLabel: "rgba(80,80,80,0.65)",
-              blackKeyLabel: "rgba(255,255,255,0.85)",
-              cSeparator: "rgba(0,0,0,0.25)",
-              keySeparator: "rgba(0,0,0,0.12)",
-              tensionLabel: "rgba(0,0,0,0.55)",
-              tensionLine: "rgba(0,0,0,0.10)",
-              // 网格线
-              pitchGridC: "rgba(0,0,0,0.12)",
-              pitchGridOther: "rgba(0,0,0,0.06)",
-              // 曲线
-              origCurve: "rgba(132,104,26,0.80)",
-              editCurve: "rgba(178,108,0,1)",
-              selectionCurve: "rgba(0,116,200,1)",
-              // 叠加文字 & 播放头（画布中央的操作提示文字，需保持可读）
-              overlayTextColor: "rgba(30,36,48,0.60)",
-              playheadLine: "rgba(0,0,0,0.20)",
-          };
+    // 主题颜色查找表（提取到 colors.ts：阶段 2 起 GL 层与 Canvas2D 层共用同一份配色）
+    const colors = resolvePianoRollColors(isDark);
 
     // 网格线设备像素对齐：分数 DPR（125%/150%）下 1px CSS 线覆盖 1~2 物理像素，
     // 随落点相位粗细不一。hairline = 1 物理像素、strong = 2 物理像素。
@@ -439,7 +573,9 @@ export function drawPianoRoll(args: {
     const strongW = 2 / dpr;
 
     // Draw axis (left labels)
-    if (axisCanvas) {
+    // 【阶段 2】`skipAxisCanvas` 为真时**整段跳过（含清屏）**：GL 轴层已接管全部
+    // 轴内容，而清屏本身就会让画布失效，只跳过绘制无法达到"保持缓存"的目的。
+    if (axisCanvas && !skipAxisCanvas) {
         const ctx = axisCanvas.getContext("2d");
         if (ctx) {
             const h = viewSize.h;
@@ -450,11 +586,17 @@ export function drawPianoRoll(args: {
             // 全物理清屏：round 向上取整时 CSS 尺寸清屏会在底部遗留残影。
             clearCanvasPhysical(ctx, target);
 
-            ctx.strokeStyle = colors.axisBorder;
-            ctx.beginPath();
-            ctx.moveTo(w - 0.5, 0);
-            ctx.lineTo(w - 0.5, h);
-            ctx.stroke();
+            // 轴右缘分隔线：阶段 2 起由 GL 层绘制（作为键盘实例的**第一条**，
+            // 保持"先画线、再被琴键盖住"的既有层序）。GL 接管时必须跳过，否则
+            // 它会画在上层画布上、浮在琴键之上——实测浅色主题右缘出现一条 229 的
+            // 竖线（Canvas2D 路径里它本被不透明琴键完全遮住）。
+            if (!skipKeyboardGeometry) {
+                ctx.strokeStyle = colors.axisBorder;
+                ctx.beginPath();
+                ctx.moveTo(w - 0.5, 0);
+                ctx.lineTo(w - 0.5, h);
+                ctx.stroke();
+            }
 
             if (editParam === "pitch") {
                 const absMin = PITCH_MIN_MIDI;
@@ -475,26 +617,30 @@ export function drawPianoRoll(args: {
                     const black = isBlackKey(midi);
                     const pc = ((midi % 12) + 12) % 12;
 
-                    // 白键
-                    if (!black) {
-                        ctx.fillStyle = colors.whiteKey;
-                        ctx.fillRect(0, top, w, keyH);
+                    // 白键 / 黑键底色 / 黑键渐变：阶段 2 起由 GL 层绘制，
+                    // 此处仅在 GL 未接管时绘制（见 skipKeyboardGeometry 说明）。
+                    if (!skipKeyboardGeometry) {
+                        if (!black) {
+                            ctx.fillStyle = colors.whiteKey;
+                            ctx.fillRect(0, top, w, keyH);
+                        }
+
+                        // 黑键：深色覆盖，宽度 72%
+                        if (black) {
+                            ctx.fillStyle = colors.blackKey;
+                            ctx.fillRect(0, top, w * 0.72, keyH);
+                            // 黑键右侧渐变边缘
+                            const grad = ctx.createLinearGradient(w * 0.62, 0, w * 0.72, 0);
+                            grad.addColorStop(0, "rgba(0,0,0,0)");
+                            grad.addColorStop(1, colors.blackKeyGradient);
+                            ctx.fillStyle = grad;
+                            ctx.fillRect(w * 0.62, top, w * 0.1, keyH);
+                        }
                     }
 
-                    // 黑键：深色覆盖，宽度 72%
-                    if (black) {
-                        ctx.fillStyle = colors.blackKey;
-                        ctx.fillRect(0, top, w * 0.72, keyH);
-                        // 黑键右侧渐变边缘
-                        const grad = ctx.createLinearGradient(w * 0.62, 0, w * 0.72, 0);
-                        grad.addColorStop(0, "rgba(0,0,0,0)");
-                        grad.addColorStop(1, colors.blackKeyGradient);
-                        ctx.fillStyle = grad;
-                        ctx.fillRect(w * 0.62, top, w * 0.1, keyH);
-                    }
-
-                    // 所有琴键音名标注（高度足够时）
-                    if (keyH >= 6) {
+                    // 所有琴键音名标注（高度足够时）。
+                    // 阶段 2 Task 5：GL 接管轴文字后整段跳过（见 skipAxisText 说明）。
+                    if (!skipAxisText && keyH >= 6) {
                         ctx.textBaseline = "middle";
                         const midY = top + keyH / 2;
                         if (!black) {
@@ -518,17 +664,20 @@ export function drawPianoRoll(args: {
                         }
                     }
 
-                    // 分隔线：C 音用较深的线，其他用浅线
-                    ctx.strokeStyle = pc === 0 ? colors.cSeparator : colors.keySeparator;
-                    ctx.lineWidth = pc === 0 ? 1 : 0.5;
-                    ctx.beginPath();
-                    ctx.moveTo(0, top + 0.5);
-                    ctx.lineTo(w, top + 0.5);
-                    ctx.stroke();
-                    ctx.lineWidth = 1;
+                    // 分隔线：C 音用较深的线，其他用浅线（同上，GL 接管后跳过）
+                    if (!skipKeyboardGeometry) {
+                        ctx.strokeStyle = pc === 0 ? colors.cSeparator : colors.keySeparator;
+                        ctx.lineWidth = pc === 0 ? 1 : 0.5;
+                        ctx.beginPath();
+                        ctx.moveTo(0, top + 0.5);
+                        ctx.lineTo(w, top + 0.5);
+                        ctx.stroke();
+                        ctx.lineWidth = 1;
+                    }
                 }
-            } else {
-                // 非音高参数轴标签：对 child-pitch-offset 做特殊处理以配合横线（音分/度数）
+            } else if (!skipAxisText) {
+                // 非音高参数轴标签：对 child-pitch-offset 做特殊处理以配合横线（音分/度数）。
+                // 阶段 2 Task 5：GL 接管轴文字与刻度线后整段跳过。
                 const view = paramViews[editParam] ?? { center: 0.5, span: 1 };
                 const span = Math.max(1e-6, view.span);
                 const vMin = view.center - span / 2;
@@ -628,6 +777,36 @@ export function drawPianoRoll(args: {
                     // 确保 0 的刻度一定显示
                     const y0 = valueToY(editParam, 0, h);
                     ctx.fillText(formatAxisMark(0, editParam), 6, y0);
+                } else if (isDynParam(editParam)) {
+                    // 动态（倍率域）：步进候选与 GL 侧的 resolveAxisStep("level")
+                    // 同一套；强线落在每个整数倍率（1.0 = 0 dB、2.0 = +6 dB…）。
+                    // 【内核模式说明】本分支在 GL 接管后不可达（skipAxisCanvas
+                    // 恒为 true），保留仅为维持"两条路径逐值等价"的测试基准与
+                    // WebGL2 不可用时的最后参照。
+                    const range = vMax - vMin;
+                    const candidates = [1.0, 0.5, 0.25, 0.1, 0.05, 0.025, 0.01];
+                    let chosen = candidates[candidates.length - 1];
+                    for (const c of candidates) {
+                        const count = Math.ceil(range / c) + 1;
+                        if (count >= 5 && count <= 12) {
+                            chosen = c;
+                            break;
+                        }
+                    }
+                    const firstMark = Math.ceil((vMin - 1e-9) / chosen) * chosen;
+                    for (let m = firstMark; m <= vMax + chosen * 0.01; m += chosen) {
+                        const y = valueToY(editParam, m, h);
+                        // 强线：整倍率值（容差吸收步进累加的浮点残差），与 GL
+                        // 侧 buildAxisMarkInstances 的 level 口径逐字一致。
+                        const isStrong = Math.abs(m - Math.round(m)) < 1e-9;
+                        ctx.fillText(formatAxisMark(m, editParam), 6, y);
+                        ctx.strokeStyle = colors.tensionLine;
+                        ctx.lineWidth = isStrong ? 1.25 : 1;
+                        ctx.beginPath();
+                        ctx.moveTo(0, y + 0.5);
+                        ctx.lineTo(w, y + 0.5);
+                        ctx.stroke();
+                    }
                 } else {
                     // 回退：使用常规的“nice”步长
                     const niceStep = niceAxisStep(span, 4);
@@ -651,6 +830,28 @@ export function drawPianoRoll(args: {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
+    // 【阶段 2 Task 6】主画布内容缓存：签名未变则整张跳过（含清屏）。
+    // 缓存按**画布元素**登记（面板重建画布 / StrictMode 双挂载会换元素）。
+    // 比较按 `Object.is` 逐项进行——对象 / 数组项比引用，绝不字符串化（见
+    // `mainCanvasSignature.ts` 对缺陷 #4 的说明）。
+    //
+    // 【为什么还要比对 backing store 尺寸】dock 重挂 / WebGL 上下文丢失 / 画布
+    // 尺寸重置都会清空 backing store，而**画布元素本身可能还是同一个**（WeakMap
+    // 键不变）、内容签名也完全相同。只比签名就会在 return 处跳过清屏与重绘，
+    // 主画布永久空白，直到下次滚动/缩放。尺寸为 0 也说明 backing store 尚未就绪。
+    const backingReady =
+        canvas.width > 0 &&
+        canvas.height > 0 &&
+        canvas.width === mainCanvasBacking.get(canvas)?.width &&
+        canvas.height === mainCanvasBacking.get(canvas)?.height;
+    if (mainContentSignature !== undefined && backingReady) {
+        if (isSameMainCanvasSignature(mainContentSignature, mainCanvasCache.get(canvas))) return;
+    }
+    if (mainContentSignature !== undefined) {
+        mainCanvasCache.set(canvas, mainContentSignature);
+    }
+    mainCanvasBacking.set(canvas, { width: canvas.width, height: canvas.height });
+
     const { w, h } = viewSize;
     // 统一光栅化契约：此前这里用 Math.floor，而波形面用 Math.round，两者在
     // 半像素 DPR 下会差一整个物理像素；现在全部收敛到 rasterize()。
@@ -661,77 +862,32 @@ export function drawPianoRoll(args: {
     clearCanvasPhysical(ctx, target);
 
     // 所有 x 坐标 = axis.secToViewportPx(sec)，与时间线侧同一实现。
-    // 可见区间仅用于裁剪，且只能由 axis 提供：此前这里写作
-    // `scrollLeft / pxPerSec`（先除后乘），与其余图层不等价，是错位根源之一。
-    const visibleStartSec = viewportStartSec(axis);
-    const visibleDurSec = viewportEndSec(axis) - visibleStartSec;
-    // beat → sec 的换算系数（选区/剪贴板预览数据仍以 beat 为单位）。
-    // 注意：不构造 pxPerBeat —— 像素投影一律走 axis，beat 先转 sec 再投影。
-    const beatToSec = Math.max(1e-9, secPerBeat);
+    // 帧 → 秒的换算系数（选区/剪贴板预览数据以帧为单位；帧栅格是工程级常量，
+    // 与 BPM 无关）。
+    // 注意：不构造 pxPerFrame —— 像素投影一律走 axis，帧先转 sec 再投影。
+    const frameToSec = Math.max(1e-6, framePeriodMs) / 1000;
 
     // Horizontal grid lines
-    if (editParam === "pitch") {
-        const absMin = PITCH_MIN_MIDI;
-        const absMax = PITCH_MAX_MIDI;
-        const view = pitchView;
-        const span = clamp(view.span, 1e-6, absMax - absMin);
-        const min = clamp(view.center - span / 2, absMin, absMax - span);
-        const max = min + span;
-        const startMidi = clamp(Math.floor(min), absMin, absMax);
-        const endMidi = clamp(Math.ceil(max), absMin, absMax);
-        const highlightActive = (() => {
-            if (!args.projectScale) return false;
-            const mode = args.scaleHighlightMode ?? "off";
-            if (mode === "off") return false;
-            return mode === "always";
-        })();
-        const projectScaleNotes = args.projectScale ? resolveScaleNotes(args.projectScale) : [];
-        const scaleSegments = args.scaleSegments ?? null;
-
-        for (let midi = startMidi; midi <= endMidi; midi += 1) {
-            const y = hairlineY(valueToY("pitch", midi + 0.5, h));
-            const pc = ((midi % 12) + 12) % 12;
-            const isScaleNote = highlightActive ? projectScaleNotes.includes(pc) : false;
-
-            const normalColor = pc === 0 ? colors.pitchGridC : colors.pitchGridOther;
-            ctx.strokeStyle = normalColor;
-            ctx.lineWidth = hairlineW;
-            ctx.beginPath();
-            ctx.moveTo(0, y);
-            ctx.lineTo(w, y);
-            ctx.stroke();
-
-            if (!highlightActive) continue;
-
-            if (scaleSegments && scaleSegments.length > 0) {
-                // Tempo Map 路径：按时间段绘制高亮段。
-                ctx.strokeStyle = isDark ? "rgba(255,200,80,0.22)" : "rgba(200,120,20,0.22)";
-                ctx.lineWidth = 2;
-                for (const segment of scaleSegments) {
-                    if (!segment.scale) continue;
-                    const segmentNotes = resolveScaleNotes(segment.scale);
-                    if (!segmentNotes.includes(pc)) continue;
-                    const x0 = secToViewportPx(axis, segment.startSec);
-                    const x1 = secToViewportPx(axis, segment.endSec);
-                    if (x1 < 0 || x0 > w) continue;
-                    ctx.beginPath();
-                    ctx.moveTo(Math.max(0, x0), y);
-                    ctx.lineTo(Math.min(w, x1), y);
-                    ctx.stroke();
-                }
-                continue;
-            }
-
-            if (isScaleNote) {
-                ctx.strokeStyle = isDark ? "rgba(255,200,80,0.22)" : "rgba(200,120,20,0.22)";
-                ctx.lineWidth = 2;
-                ctx.beginPath();
-                ctx.moveTo(0, y);
-                ctx.lineTo(w, y);
-                ctx.stroke();
-            }
-        }
-    } else if (isChildPitchOffsetCentsParam(editParam)) {
+    //
+    // 【已删除：Canvas2D 音高网格分支】该分支原先写作
+    // `if (!skipGrid && editParam === "pitch") { … }`，但生产调用方
+    // （`PianoRollPanel`）**恒传 `skipGrid: true`**——网格的唯一绘制者是 GL 静态层。
+    // 因此整段（连同其中的音阶高亮：单音阶与 Tempo Map 分段两条路径）在生产环境
+    // **不可达**，是死代码。
+    //
+    // 【为什么高亮不在这里保留一份】音阶高亮的旧实现只存在于本分支内，而本分支
+    // 恒被跳过——于是按钮改 Redux 状态、画面却什么都不画（缺陷 #6）。它已迁到 GL
+    // 网格层（`buildPitchGridInstances` 的 `scaleNotes` / `scaleHighlightRgba`），
+    // 与网格线同层同源；在此留一份 Canvas2D 副本只会制造"两个绘制者"的分叉，
+    // 而那正是本文件反复警告的类别。
+    //
+    // 【分段音阶】Tempo Map 在不同时间段换音阶时，GL 侧**按段**绘制：面板把各段的
+    // 时间范围与音级写进 `PianoRollGridSpec.scaleSegments`，宿主用实时轴投影成视口 x
+    // 后交给 `buildPitchGridInstances`。本文件不参与，理由同上（单一绘制者）。
+    //
+    // 非音高参数的刻度线仍在此绘制（它们的网格线归 GL，但下面三个分支是
+    // Canvas2D 侧保留的回退路径，见各 `skip*` 参数的说明）。
+    if (isChildPitchOffsetCentsParam(editParam)) {
         const view = paramViews[editParam] ?? { center: 0, span: 1 };
         const span = Math.max(1e-6, view.span);
         const vMin = view.center - span / 2;
@@ -813,370 +969,34 @@ export function drawPianoRoll(args: {
         }
     }
 
-    // Shared WaveformSurface now owns background waveform rendering. Keep this
-    // legacy block unreachable until its remaining helper imports are removed.
-    if (isLegacyWaveformRendererEnabled()) {
-        // ========================================
-        // 废弃离屏 Canvas，保留 mipmap 级数状态即可
-        // ========================================
-        const drawPianoRollRef = drawPianoRoll as unknown as {
-            _lastLevelByClip?: Record<string, 0 | 1 | 2>;
-        };
-        if (!drawPianoRollRef._lastLevelByClip) {
-            drawPianoRollRef._lastLevelByClip = {};
-        }
-        const lastLevelByClip = drawPianoRollRef._lastLevelByClip;
+    // Selection (time band)：**已迁到 GL 场景层**（见下方说明），此处不再绘制。
+    //
+    // 【为什么必须搬走（这是一个真实缺陷的根因）】层序契约是「选区在曲线**之下**」
+    // ——本段原本就写在曲线段之前，正是这个契约的体现。但曲线已迁上 GL，主画布
+    // 与 GL 场景画布是**两张兄弟画布**：GL 场景画布的 DOM 顺序在前，主画布在后，
+    // 浏览器按"后画的在上"合成。于是留在主画布上的选区块（8% 蓝填充）实际盖在了
+    // GL 曲线之上，未被选中的参数线也在选区内泛蓝（用户报告："未被选择的参数线的
+    // 下半部分染上了跟已选参数线一样的蓝色"）。
+    //
+    // 现在选区块与曲线**在同一张 GL 画布上按正确顺序绘制**：宿主先发选区块实例、
+    // 再画曲线（见 `drawGlSelectionBand`）。这样层序不再依赖 DOM 顺序，也就不可能
+    // 再被图层迁移反转——把"两个绘制者的相对层序"消解成"一个绘制者内部的调用顺序"。
+    //
+    // 【已知并接受的限制（与其余 skip* 图层一致）】WebGL2 运行期失败时选区块无人
+    // 绘制，与本文件中键盘 / 网格 / 播放头 / 曲线的既有约定相同（见设计文档 §2.4）。
 
-        // 级别提示键清理：该 map 挂在模块级函数属性上（跨卸载存活），
-        // 已删除/不可见 clip 的 `${path}::${clipId}` 键若不清理会无限累积。
-        {
-            const liveKeys = new Set<string>();
-            for (const entry of clipPeaks) {
-                if (entry.sourcePath) liveKeys.add(`${entry.sourcePath}::${entry.clipId}`);
-            }
-            for (const key of Object.keys(lastLevelByClip)) {
-                if (!liveKeys.has(key)) delete lastLevelByClip[key];
-            }
-        }
-
-        // Background waveform: per-clip 叠加绘制
-        // 与 WaveformTrackCanvas 保持一致的数据路径：
-        // waveformMipmapStore.getInterleavedSlice() → applyGainsToPeaks → renderWaveform
-        for (const entry of clipPeaks) {
-            if (!entry.sourcePath) continue;
-            if (entry.muted) continue;
-
-            const pr = entry.playbackRate > 0 ? entry.playbackRate : 1;
-            const sourceStartSec = entry.sourceStartSec ?? 0;
-            const sourceDurSec = entry.sourceDurationSec;
-            if (sourceDurSec <= 0) continue;
-
-            const clipStartSec = entry.startSec;
-            const clipEndSec = clipStartSec + entry.lengthSec;
-            const clipWidthPx = secToSpanPx(axis, entry.lengthSec);
-            if (clipWidthPx <= 0) continue;
-
-            // 只渲染当前视口内的片段
-            const visStartSec = Math.max(clipStartSec, visibleStartSec);
-            const visEndSec = Math.min(clipEndSec, visibleStartSec + visibleDurSec);
-            if (visEndSec <= visStartSec) continue;
-
-            const viewportStartPx = Math.round(axis.scrollLeftPx);
-            const clipStartPx = Math.round(secToContentPx(axis, clipStartSec));
-
-            const isLoop = Boolean(entry.loopEnabled);
-            const mediaDurPiano = Math.max(0, Number(entry.sourceDurationSec) || 0);
-            const storedSourceEndSec = Number(entry.sourceEndSec ?? sourceDurSec) || sourceDurSec;
-            // 消费窗口模型（与后端 clip_playback_window_sec / WaveformTrackCanvas
-            // 一致）：正放 win=[ss, ss+len·r)、倒放 win=[se−len·r, se)。倒放的
-            // sourceStartSec 不参与取窗 —— 否则延伸/trim 写入的域外锚点会让波形
-            // 与音频错位。
-            const { winStartSec, winEndSec } = resolvePlaybackWindowSec({
-                loopEnabled: isLoop,
-                reversed: Boolean(entry.reversed),
-                sourceStartSec,
-                playbackRate: pr,
-                lengthSec: entry.lengthSec,
-                sourceEndSec: storedSourceEndSec,
-            });
-            const effSrcEndPiano = Math.min(winEndSec, mediaDurPiano || winEndSec);
-            let clipSourceSpanSec: number;
-            if (!isLoop) {
-                // 非 Loop：窗口宽度恒为 len·r（域外为静音，无数据 → 空白）。
-                clipSourceSpanSec = Math.max(0, winEndSec - winStartSec);
-            } else if (mediaDurPiano > 1e-6) {
-                // Loop（循环源）：回绕发生在整个媒体文件上，音频只由锚点与媒体
-                // 时长决定 —— split 等编辑会产生 sourceStart > sourceEnd 的"环绕
-                // 窗口"，可用性只取决于媒体时长本身（否则波形会整体消失）。
-                clipSourceSpanSec = mediaDurPiano;
-            } else {
-                // 无有效媒体时长：退化为窗口跨度
-                clipSourceSpanSec = Math.max(
-                    0,
-                    Math.min(winEndSec, sourceDurSec || winEndSec) - winStartSec,
-                );
-            }
-            if (clipSourceSpanSec <= 0) continue;
-
-            // ── 循环分段（Loop = 循环原始音频文件，与 WaveformTrackCanvas 一致）──
-            // 语义：正放 src(t)=mod(sourceStart+t·pr, D)、倒放 src(t)=mod(sourceEnd−t·pr, D)，
-            // D = 完整媒体时长。分段 = 头部进入段 + 整文件重复段；
-            // 每段携带自己的源窗口，clipDuration === 源跨度/pr（倒放镜像成立），
-            // 超出 clip 长度的部分仅通过绘制矩形裁掉。
-            // 淡入淡出按 clip 局部时间求值（每段携带完整淡化参数）。
-            interface PianoRollTile {
-                localStartSec: number;
-                durationSec: number;
-                srcWinStart: number;
-                srcWinEnd: number;
-            }
-            const tiles: PianoRollTile[] = [];
-            if (!isLoop) {
-                tiles.push({
-                    localStartSec: 0,
-                    durationSec: entry.lengthSec,
-                    srcWinStart: winStartSec,
-                    srcWinEnd: winEndSec,
-                });
-            } else if (!(mediaDurPiano > 1e-6)) {
-                // 无有效媒体时长：退化为单片近似
-                tiles.push({
-                    localStartSec: 0,
-                    durationSec: entry.lengthSec,
-                    srcWinStart: winStartSec,
-                    srcWinEnd: winEndSec,
-                });
-            } else {
-                // 锚点用 floor_mod 归一化（与引擎 mod(anchor ± t·pr, D) 一致，
-                // 与 WaveformTrackCanvas 相同）—— 负 / 超界存储锚点正确环绕。
-                const anchorFwd = modEuclid(sourceStartSec, mediaDurPiano);
-                const anchorRev = modEuclid(effSrcEndPiano, mediaDurPiano);
-                const headDur = (entry.reversed ? anchorRev : mediaDurPiano - anchorFwd) / pr;
-                const bodyDur = mediaDurPiano / pr;
-                const visLocalStart = Math.max(0, visStartSec - clipStartSec);
-                const visLocalEnd = Math.min(entry.lengthSec, visEndSec - clipStartSec);
-                // 分段数按【可见区间】估算（与 WaveformTrackCanvas 一致）——
-                // 长循环 clip 不会落入"单片拉伸近似"。
-                // 首个重复段取**包含视口左缘**的那一段（floor），避免左缘空隙。
-                const firstBodyIndex = Math.max(
-                    0,
-                    Math.floor((visLocalStart - headDur - 1e-9) / bodyDur),
-                );
-                const approxCount =
-                    2 + Math.ceil((visLocalEnd - Math.max(headDur, visLocalStart)) / bodyDur);
-                if (visLocalEnd > visLocalStart && approxCount <= 4096) {
-                    if (headDur > 1e-9 && visLocalStart < headDur) {
-                        tiles.push({
-                            localStartSec: 0,
-                            durationSec: headDur,
-                            srcWinStart: entry.reversed ? 0 : anchorFwd,
-                            srcWinEnd: entry.reversed ? anchorRev : mediaDurPiano,
-                        });
-                    }
-                    let segOffset = headDur + firstBodyIndex * bodyDur;
-                    for (
-                        let guard = 0;
-                        segOffset < visLocalEnd - 1e-9 && guard < 4096;
-                        guard += 1
-                    ) {
-                        tiles.push({
-                            localStartSec: segOffset,
-                            durationSec: bodyDur,
-                            srcWinStart: 0,
-                            srcWinEnd: mediaDurPiano,
-                        });
-                        segOffset += bodyDur;
-                    }
-                } else {
-                    // 退化保护：单片近似。
-                    // 用"进入段"窗口（锚点 → 媒体末端/起点）近似，
-                    // 避免按 [start, start+span] 取到越界源区间。
-                    tiles.push({
-                        localStartSec: 0,
-                        durationSec: entry.lengthSec,
-                        srcWinStart: entry.reversed ? 0 : anchorFwd,
-                        srcWinEnd: entry.reversed ? anchorRev : mediaDurPiano,
-                    });
-                }
-                if (tiles.length === 0) continue;
-            }
-
-            // ── 同窗口切片缓存 ─────────────────────────────────────────────
-            // 单条目切片缓存：窗口参数相同的相邻瓦片（或重绘间未变化的窗口）
-            // 直接复用上一次切片，缓存持有 store buffer 直到换窗或本 clip
-            // 结束（与 WaveformTrackCanvas 保持一致）。
-            let fetchCacheKey: string | null = null;
-            let fetchCacheResult: {
-                interleaved: Float32Array;
-                dataStartSec: number;
-                dataDurationSec: number;
-            } | null = null;
-            const releaseFetchCache = () => {
-                if (fetchCacheResult) {
-                    waveformMipmapStore.releaseInterleaved(fetchCacheResult.interleaved);
-                    fetchCacheResult = null;
-                }
-                fetchCacheKey = null;
-            };
-
-            // 选择 mipmap 级别（与 WaveformTrackCanvas 一致，使用 previousLevel
-            // 实现滞后防抖）。级别只依赖 pxPerSec 与采样率，对本 clip 的所有
-            // 瓦片都相同 —— 移到循环外，避免每瓦片重复计算与写回。
-            const sampleRate = entry.sourceSampleRate || 44100;
-            // 采样密度（每像素采样数）依赖缩放，但**不是**坐标投影：
-            // 它不产生任何 x 坐标，只是挑选 mipmap 等级，因此直接读 axis 的
-            // 缩放标量是安全的（坐标一律走 secToViewportPx / secToContentPx）。
-            const spp = Math.max(1, Math.round(sampleRate / axis.pxPerSec));
-            const levelKey = `${entry.sourcePath}::${entry.clipId}`;
-            const previousLevel = lastLevelByClip[levelKey];
-            const stableLevel = waveformMipmapStore.selectLevelStable(spp, previousLevel);
-            lastLevelByClip[levelKey] = stableLevel;
-
-            // 边缘外扩（与 WaveformTrackCanvas 相同的公式）：保证像素列插值
-            // 在瓦片可见边界处不缺数据。
-            const sourcePadSecPiano = Math.max(0.005, (2 / Math.max(1, axis.pxPerSec)) * pr);
-
-            for (const tile of tiles) {
-                const tileLocalEndSec = tile.localStartSec + tile.durationSec;
-                const visLocalStart = Math.max(tile.localStartSec, visStartSec - clipStartSec);
-                const visLocalEnd = Math.min(tileLocalEndSec, visEndSec - clipStartSec);
-                if (visLocalEnd <= visLocalStart) continue;
-
-                // 该分段自己的源窗口（头部进入段 / 整文件重复段）。
-                // 只请求当前可见部分对应的源数据 —— 此前整窗取数（正放/倒放重复
-                // 段即整个媒体 [0, D]），长媒体的每个循环瓦片都要对全量 peaks 跑
-                // applyGains/renderWaveform 的索引换算，开销随媒体时长线性放大；
-                // 与 WaveformTrackCanvas 一致地取"瓦片 ∩ 视口"后，成本只与
-                // 可见像素相关。renderWaveform 依据 dataStartSec/dataDurationSec
-                // 把部分数据映射回正确的屏幕位置，绘制结果不变。
-                const tileSpanStartSec = tile.srcWinStart;
-                const tileSpanEndSec = tile.srcWinEnd;
-                const sourceVisStartSec = entry.reversed
-                    ? tileSpanEndSec - (visLocalEnd - tile.localStartSec) * pr
-                    : tileSpanStartSec + (visLocalStart - tile.localStartSec) * pr;
-                const sourceVisEndSec = entry.reversed
-                    ? tileSpanEndSec - (visLocalStart - tile.localStartSec) * pr
-                    : tileSpanStartSec + (visLocalEnd - tile.localStartSec) * pr;
-                // 取数范围 clamp 到媒体 [0, mediaDurPiano]：消费窗口（尤其倒放
-                // 延伸后的 [se−len·r, se]）可越出媒体域，缺失区间无数据、自然
-                // 渲染为空白 —— 与音频的静音表达一致。
-                const sourceTimeStart = Math.max(
-                    0,
-                    tileSpanStartSec,
-                    Math.min(sourceVisStartSec, sourceVisEndSec) - sourcePadSecPiano,
-                );
-                const sourceTimeEnd = Math.min(
-                    mediaDurPiano,
-                    tileSpanEndSec,
-                    Math.max(sourceVisStartSec, sourceVisEndSec) + sourcePadSecPiano,
-                );
-                // 可见区与媒体域无交集（纯静音段）：跳过取数与绘制，防止退化
-                // 请求把媒体开头的 1ms 数据错误映射进静音区。
-                if (!(sourceTimeEnd > sourceTimeStart + 1e-9)) {
-                    releaseFetchCache();
-                    continue;
-                }
-                const sourceDuration = Math.max(0.001, sourceTimeEnd - sourceTimeStart);
-
-                // 从 mipmap 缓存获取 interleaved 数据（相同源窗口的瓦片复用同一切片）
-                const fetchKey = `${sourceTimeStart}|${sourceDuration}`;
-                if (!fetchCacheResult || fetchKey !== fetchCacheKey) {
-                    releaseFetchCache();
-                    fetchCacheKey = fetchKey;
-                    fetchCacheResult = waveformMipmapStore.getInterleavedSlice(
-                        entry.sourcePath,
-                        stableLevel,
-                        sourceTimeStart,
-                        sourceDuration,
-                    );
-                }
-                const result = fetchCacheResult;
-                if (!result || result.interleaved.length < 4) {
-                    releaseFetchCache();
-                    continue;
-                }
-
-                // 瓦片在画布上的可见像素范围
-                const tileVisLeft =
-                    Math.round(secToContentPx(axis, clipStartSec + visLocalStart)) -
-                    viewportStartPx;
-                const tileVisRight =
-                    Math.round(secToContentPx(axis, clipStartSec + visLocalEnd)) - viewportStartPx;
-                if (tileVisRight <= tileVisLeft) {
-                    continue;
-                }
-
-                // clipPixelOffset = canvas 左边缘对应的瓦片局部像素：
-                // renderWaveform 内部 screenX = globalTilePx − clipPixelOffset。
-                // 与 WaveformTrackCanvas 一致量化到半像素，消除大浮点数相减的
-                // 子像素漂移。
-                const tileStartTimelinePx = clipStartPx + secToSpanPx(axis, tile.localStartSec);
-                const clipPixelOffset = Math.round((viewportStartPx - tileStartTimelinePx) * 2) / 2;
-
-                const effectiveFadeInPiano =
-                    Number(entry.autoFadeInSec ?? 0) > 0
-                        ? Number(entry.autoFadeInSec) || 0
-                        : Number(entry.fadeInSec ?? 0) || 0;
-                const effectiveFadeOutPiano =
-                    Number(entry.autoFadeOutSec ?? 0) > 0
-                        ? Number(entry.autoFadeOutSec) || 0
-                        : Number(entry.fadeOutSec ?? 0) || 0;
-
-                // 构建渲染参数（以单个循环分段为坐标系；
-                // sourceStart + clipDuration·rate === 该段源窗口终点，倒放镜像成立）
-                const params: WaveformRenderParams = {
-                    canvasWidth: w,
-                    canvasHeight: h,
-                    centerY: h / 2,
-                    zeroDbHalfHeight: h / 2,
-                    sourceStartSec: tile.srcWinStart,
-                    clipDuration: tile.durationSec,
-                    playbackRate: pr,
-                    reversed: entry.reversed,
-                    sourceDurationSec: sourceDurSec,
-                    volumeGain: Number(entry.gain ?? 1) || 1,
-                    // 每个分段都携带完整淡化参数（增益按 clip 局部时间求值），
-                    // 长于一个周期的淡化横跨多段时包络保持连续。
-                    fadeInSec: effectiveFadeInPiano,
-                    fadeOutSec: effectiveFadeOutPiano,
-                    fadeInShape: Number.isFinite(entry.fadeInShape) ? entry.fadeInShape : 0,
-                    fadeInDir: entry.fadeInDir ?? 0,
-                    fadeOutShape: Number.isFinite(entry.fadeOutShape) ? entry.fadeOutShape : 0,
-                    fadeOutDir: entry.fadeOutDir ?? 0,
-                    dataStartSec: result.dataStartSec,
-                    dataDurationSec: result.dataDurationSec,
-                    clipTimeOffsetSec: isLoop ? tile.localStartSec : 0,
-                    clipTotalDurationSec: entry.lengthSec,
-                    clipPixelOffset,
-                    // 与 clip 体画布共用同一宽度下限（durationToWidthPx），
-                    // 否则极小瓦片处波形与 clip 体宽度会分叉。
-                    clipTotalWidthPx: durationToWidthPx(axis, tile.durationSec),
-                };
-
-                // 应用增益（音量 + 淡入淡出）
-                const withGains = applyGainsToPeaks(result.interleaved, params);
-
-                ctx.save();
-                // beginPath 必须先于 rect：canvas 路径不受 save/restore 管理，
-                // 缺失会让 rect 永久累积（clip 区域 = 历史所有矩形并集，
-                // 跨瓦片/跨 clip 渗透，且每帧路径增长造成渐进卡顿）。
-                ctx.beginPath();
-                ctx.rect(tileVisLeft, 0, tileVisRight - tileVisLeft, h);
-                ctx.clip();
-
-                // 静音 clip 半透明
-                ctx.globalAlpha = entry.muted ? 0.3 : 0.86;
-                renderWaveform(ctx, withGains, params, waveformColors.stroke, 0.5, "line");
-
-                ctx.restore();
-                if (withGains !== result.interleaved) {
-                    releaseGainBuffer(withGains);
-                }
-                // store 复用池 buffer 由 fetchCache 统一持有/归还。
-            }
-            releaseFetchCache();
-        }
-    }
-
-    // Selection (time band)
-    if (selection) {
-        const a = Math.min(selection.aBeat, selection.bBeat);
-        const b = Math.max(selection.aBeat, selection.bBeat);
-        // 选区数据是 beat 单位：先转 sec 再统一投影，不构造 pxPerBeat。
-        const x0 = secToViewportPx(axis, a * beatToSec);
-        const x1 = secToViewportPx(axis, b * beatToSec);
-        ctx.fillStyle = "rgba(100, 200, 255, 0.08)";
-        ctx.fillRect(x0, 0, x1 - x0, h);
-        ctx.strokeStyle = "rgba(100, 200, 255, 0.30)";
-        ctx.strokeRect(x0 + 0.5, 0.5, Math.max(0, x1 - x0 - 1), h - 1);
-    }
-
-    // 若音高分析进行中，跳过曲线绘制（进度条已显示状态）
-    if (pitchAnalysisPending) {
-        return;
-    }
-
-    if (editParam === "pitch" && referencePitchOverlays && referencePitchOverlays.length > 0) {
+    // 【阶段 3】曲线归 GL 时整段跳过（见 skipCurves 说明）。
+    //
+    // 【为什么删掉了 `pitchAnalysisPending` 早退】它原本位于主画布缓存 set
+    // **之后**却让这一帧什么也不画：一旦将来有调用方传 true，缓存会记下
+    // "已画过"的签名，签名不变时曲线永久不再出现。而唯一调用方从未传过它
+    // （恒 undefined），是纯死分支；删除比把它挪到缓存前更彻底。
+    if (
+        !skipCurves &&
+        editParam === "pitch" &&
+        referencePitchOverlays &&
+        referencePitchOverlays.length > 0
+    ) {
         referencePitchOverlays.forEach((overlay) => {
             const values = resolveSecondaryOverlayValues({
                 orig: overlay.paramView.orig,
@@ -1203,80 +1023,46 @@ export function drawPianoRoll(args: {
         });
     }
 
-    // 检测音高参考线：在 pitch 模式下，将后端推送的 per-clip 检测曲线渲染为半透明彩色参考线�?
-    // 渲染在用户编辑曲线下方，不干扰主曲线的视觉层次�?
-    if (editParam === "pitch" && detectedPitchCurves && detectedPitchCurves.length > 0) {
-        // �?clip 时循环颜色，增强区分�?
-        // 候选曲线色板：按主题给两套 —— 浅色主题提高不透明度并加深，
-        // 否则在白底上几乎隐形（旧版青绿在白底仅 ~1.4:1）。
-        // 橙黄一员改为玫红：琥珀色现在是编辑包络线的专属色相，避免混淆。
-        const DETECTED_COLORS = isDark
-            ? [
-                  "rgba(80, 220, 180, 0.56)", // 青绿
-                  "rgba(255, 110, 197, 0.60)", // 玫红
-                  "rgba(180, 120, 255, 0.56)", // 紫色
-                  "rgba(60, 180, 255, 0.56)", // 天蓝
-              ]
-            : [
-                  "rgba(0, 150, 118, 0.80)", // 青绿
-                  "rgba(214, 44, 140, 0.75)", // 玫红
-                  "rgba(124, 58, 237, 0.70)", // 紫色
-                  "rgba(2, 132, 199, 0.80)", // 天蓝
-              ];
-
-        for (let ci = 0; ci < detectedPitchCurves.length; ci++) {
-            const curve = detectedPitchCurves[ci];
-            if (!curve.midiCurve || curve.midiCurve.length < 2) continue;
-
-            const fp = Math.max(1e-6, curve.framePeriodMs);
-            // 曲线起始时间（秒）：直接来自后端，无需帧→秒转换
-            const curveStartSec = curve.curveStartSec;
-
-            ctx.save();
-            ctx.strokeStyle = DETECTED_COLORS[ci % DETECTED_COLORS.length];
-            ctx.lineWidth = 2;
-            ctx.setLineDash([]);
-            ctx.globalAlpha = 1;
-
-            ctx.beginPath();
-            let hasStarted = false;
-
-            for (let i = 0; i < curve.midiCurve.length; i++) {
-                const midi = curve.midiCurve[i];
-                if (midi == null || !isFinite(midi)) continue;
-
-                // 计算当前帧的时间（秒），统一用 sec 坐标系
-                const frameSec = curveStartSec + (i * fp) / 1000;
-                const x = secToViewportPx(axis, frameSec);
-
-                if (x > w + 10) break;
-
-                // 裁剪左侧不可见区域
-                if (x < -10) continue;
-
-                // 无声帧（midi <= 0）：跳过，但保持连续性
-                if (midi <= 0) {
-                    continue;
+    // Clip 源音高参考线：每个**连续有声段**单独绘制。段已经由 clipPitchOverlay
+    // 切好（唯一理由是静音），禁止在这里再跨静音把前后点连起来；也禁止在这里
+    // 按别的理由再切一刀 —— 每段都是一条独立折线，切开就是可见的洞。
+    if (!skipCurves && editParam === "pitch" && clipPitchOverlays && clipPitchOverlays.length > 0) {
+        for (const overlay of clipPitchOverlays) {
+            const visual = resolveClipPitchOverlayVisual(overlay);
+            for (const run of overlay.runs) {
+                const values = overlay.midiCurve.slice(run.startIndex, run.endIndexExclusive);
+                if (values.length < 2) continue;
+                const points = projectClipPitchPoints({
+                    values,
+                    startFrame: overlay.startFrame,
+                    frameCount: overlay.frameCount,
+                    sampleStartIndex: run.startIndex,
+                    framePeriodMs: overlay.framePeriodMs,
+                    axis,
+                    valueToY: (value) => valueToY("pitch", value, h),
+                });
+                if (points.length < 2) continue;
+                ctx.save();
+                ctx.strokeStyle = resolveClipPitchOverlayColor(overlay.colorIndex, isDark);
+                ctx.lineWidth = visual.lineWidthPx;
+                // 与 GL 侧同口径：色值 alpha 恒为 1，透明度只由 visual.alpha 决定。
+                ctx.globalAlpha = visual.alpha;
+                ctx.setLineDash(visual.dash === null ? [] : [...visual.dash]);
+                ctx.beginPath();
+                for (let index = 0; index < points.length; index += 1) {
+                    const point = points[index];
+                    if (index === 0) ctx.moveTo(point.x, point.y);
+                    else ctx.lineTo(point.x, point.y);
                 }
-
-                // pitch 曲线加 0.5 偏移，使点落在键中心
-                const y = valueToY("pitch", midi + 0.5, h);
-
-                if (!hasStarted) {
-                    ctx.moveTo(x, y);
-                    hasStarted = true;
-                } else {
-                    ctx.lineTo(x, y);
-                }
+                ctx.stroke();
+                ctx.restore();
             }
-            ctx.stroke();
-            ctx.restore();
         }
     }
 
     // Curves
-    // 副参数曲线（半透明、细线，绘制在主参数曲线下方�?
-    if (showSecondaryParam && secondaryParamIds.length > 0) {
+    // 副参数曲线（半透明、细线，绘制在主参数曲线下方。
+    if (!skipCurves && showSecondaryParam && secondaryParamIds.length > 0) {
         // 副参数曲线调色板：按主题给两套（浅色主题加深加浓，否则在白底上发飘）；
         // 琥珀成员换成玫红 —— 琥珀是编辑包络线的专属色相，避免撞色。
         const secondaryPalette = isDark
@@ -1330,13 +1116,16 @@ export function drawPianoRoll(args: {
 
     if (paramView) {
         const editValues =
-            liveEditOverride && liveEditOverride.key === paramView.key
-                ? liveEditOverride.edit
+            liveEditOverride !== null && liveEditOverride.scope === paramWindowScope(paramView.key)
+                ? projectLiveEdit(liveEditOverride, paramView)
                 : paramView.edit;
 
-        if (paramView.orig.length >= 2) {
+        // 原线三态：absent 不画、stale 降透明度、ready 照常（见 resolveOrigState）。
+        const origState = resolveOrigState(paramView);
+        if (!skipCurves && paramView.orig.length >= 2 && origState !== "absent") {
             // original (dashed)
             ctx.save();
+            if (origState === "stale") ctx.globalAlpha = 0.45;
             ctx.strokeStyle = colors.origCurve;
             ctx.lineWidth = 1.8;
             ctx.setLineDash(getFixedDashPattern(6, 6));
@@ -1351,11 +1140,20 @@ export function drawPianoRoll(args: {
                 framePeriodMs: paramView.framePeriodMs,
                 axis,
                 valueToY,
+                // 相位锚在数据上：滚动时虚线跟着内容走，不在屏幕上重排。
+                dashPhasePx: arcLengthPrefixPx({
+                    values: paramView.orig,
+                    startFrame: paramView.startFrame,
+                    stride: paramView.stride,
+                    framePeriodMs: paramView.framePeriodMs,
+                    axis,
+                    valueToY: (v) => valueToY(editParam, editParam === "pitch" ? v + 0.5 : v, h),
+                }),
             });
             ctx.restore();
         }
 
-        if (editValues.length >= 2) {
+        if (!skipCurves && editValues.length >= 2) {
             // edited (solid)
             ctx.save();
             ctx.strokeStyle = colors.editCurve;
@@ -1376,17 +1174,17 @@ export function drawPianoRoll(args: {
             ctx.restore();
         }
 
-        // 选区内曲线高亮：在选区范围内用亮蓝色加粗重绘编辑曲线
-        if (selection && editValues.length >= 2) {
-            const selMinBeat = Math.min(selection.aBeat, selection.bBeat);
-            const selMaxBeat = Math.max(selection.aBeat, selection.bBeat);
-            const selX0 = secToViewportPx(axis, selMinBeat * beatToSec);
-            const selX1 = secToViewportPx(axis, selMaxBeat * beatToSec);
-
+        // 选区内曲线高亮：在每一段选区范围内用亮蓝色加粗重绘编辑曲线。
+        // 多段用同一条路径（nonzero 填充规则取并集）一次 clip，避免逐段重绘整条曲线。
+        if (!skipCurves && selection && selection.length > 0 && editValues.length >= 2) {
             ctx.save();
-            // 裁剪到选区范围
             ctx.beginPath();
-            ctx.rect(selX0, 0, selX1 - selX0, h);
+            for (const range of selection) {
+                // 边界取**切点**（两帧中间）：与 GL 的选区带同口径，见 paramSelection。
+                const x0 = secToViewportPx(axis, frameRangeStartCut(range) * frameToSec);
+                const x1 = secToViewportPx(axis, frameRangeEndCut(range) * frameToSec);
+                ctx.rect(x0, 0, x1 - x0, h);
+            }
             ctx.clip();
 
             ctx.strokeStyle = colors.selectionCurve;
@@ -1407,69 +1205,65 @@ export function drawPianoRoll(args: {
             ctx.restore();
         }
 
-        // 剪贴板预览曲线：在选区范围内渲染半透明虚线预览
-        // 起始点与选区起始点对齐，超出选区的部分直接裁掉（不压缩）
+        // 剪贴板预览曲线：按「剪贴板 → 目标选区」映射逐段渲染半透明虚线。
+        // 与粘贴共用 paramClipboardMapping 的唯一映射规则，因此断层处不会画线
+        // （既不会压缩成连续曲线、也不会填平断层），预览即最终落盘结果。
         if (
+            !skipCurves &&
             clipboardPreview &&
             selection &&
-            clipboardPreview.param === editParam &&
-            clipboardPreview.values.length > 0
+            selection.length > 0 &&
+            clipboardPreview.param === editParam
         ) {
-            const selMinBeat = Math.min(selection.aBeat, selection.bBeat);
-            const selMaxBeat = Math.max(selection.aBeat, selection.bBeat);
-            const selStartSec = selMinBeat * beatToSec;
-            const selEndSec = selMaxBeat * beatToSec;
-
-            const cbFp = Math.max(1e-6, clipboardPreview.framePeriodMs);
-
-            const selX0 = secToViewportPx(axis, selStartSec);
-            const selX1 = secToViewportPx(axis, selEndSec);
-
-            ctx.save();
-            // 裁剪到选区范围
-            ctx.beginPath();
-            ctx.rect(selX0, 0, selX1 - selX0, h);
-            ctx.clip();
-
-            // 剪贴板预览与选区高亮同用青蓝色相（虚线+降不透明度区分），
-            // 不再占用琥珀色相 —— 琥珀属于编辑包络线本体。
-            ctx.strokeStyle = isDark ? "rgba(100, 200, 255, 0.55)" : "rgba(0, 116, 200, 0.60)";
-            ctx.lineWidth = 2;
-            ctx.setLineDash(getFixedDashPattern(4, 4));
-            ctx.beginPath();
-
-            let started = false;
-            for (let i = 0; i < clipboardPreview.values.length; i++) {
-                // 不缩放，直接按原始帧间距排列
-                const tSec = selStartSec + (i * cbFp) / 1000;
-                // 超出选区结束点则停止
-                if (tSec > selEndSec) break;
-                const x = secToViewportPx(axis, tSec);
-                const rawValue = clipboardPreview.values[i] ?? 0;
-                const mappedValue = editParam === "pitch" ? rawValue + 0.5 : rawValue;
-                const y = valueToY(editParam, mappedValue, h);
-                if (!started) {
-                    ctx.moveTo(x, y);
-                    started = true;
-                } else {
-                    ctx.lineTo(x, y);
+            const frameRanges = selectionToFrameRanges(selection);
+            const spans = clipboardPreviewSpans({
+                targetRanges: frameRanges,
+                clipboard: clipboardPreview,
+                targetFramePeriodMs: paramView.framePeriodMs,
+            });
+            if (spans.length > 0) {
+                ctx.save();
+                // 预览与选区高亮同用青蓝色相（虚线+降不透明度区分），
+                // 不再占用琥珀色相 —— 琥珀属于编辑包络线本体。
+                ctx.strokeStyle = isDark ? "rgba(100, 200, 255, 0.55)" : "rgba(0, 116, 200, 0.60)";
+                ctx.lineWidth = 2;
+                ctx.setLineDash(getFixedDashPattern(4, 4));
+                for (const span of spans) {
+                    const fp = Math.max(1e-6, span.framePeriodMs);
+                    ctx.beginPath();
+                    let started = false;
+                    for (let i = 0; i < span.values.length; i++) {
+                        const tSec = span.startSec + (i * fp) / 1000;
+                        const x = secToViewportPx(axis, tSec);
+                        const rawValue = span.values[i] ?? 0;
+                        const mappedValue = editParam === "pitch" ? rawValue + 0.5 : rawValue;
+                        const y = valueToY(editParam, mappedValue, h);
+                        if (!started) {
+                            ctx.moveTo(x, y);
+                            started = true;
+                        } else {
+                            ctx.lineTo(x, y);
+                        }
+                    }
+                    ctx.stroke();
                 }
+                ctx.restore();
             }
-            ctx.stroke();
-            ctx.restore();
         }
 
-        if (paramMorphOverlay) {
-            drawParamMorphOverlay({
-                ctx,
-                overlay: paramMorphOverlay,
-                editParam,
-                framePeriodMs: paramView.framePeriodMs,
-                axis,
-                h,
-                valueToY,
-                isDark,
-            });
+        if (paramMorphOverlays && paramMorphOverlays.length > 0) {
+            for (const overlay of paramMorphOverlays) {
+                drawParamMorphOverlay({
+                    ctx,
+                    overlay,
+                    editParam,
+                    framePeriodMs: paramView.framePeriodMs,
+                    axis,
+                    h,
+                    valueToY,
+                    isDark,
+                });
+            }
         }
     }
 
@@ -1484,11 +1278,30 @@ export function drawPianoRoll(args: {
     }
 
     // Playhead（统一用 sec 坐标系）
-    const phx = secToViewportPx(axis, playheadSec);
-    ctx.strokeStyle = colors.playheadLine;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(phx + 0.5, 0);
-    ctx.lineTo(phx + 0.5, h);
-    ctx.stroke();
+    //
+    // 设备像素对齐（与 56238d45 网格修复同法，遵循 timelineAxis 强制约束 3
+    // 「描边必须经 snapPx/strokePx 对齐」）：旧写法 `lineWidth=1 + x+0.5` 是
+    // dpr=1 时代的整像素技巧 —— 分数 DPR（125%/150%）下 1 CSS px = 1.25/1.5
+    // 物理像素，且 +0.5 不再对齐设备像素边界，播放头每帧重绘时覆盖的物理
+    // 像素数随落点相位变化，就是画布版"播放时粗细不一"。
+    // 修正：线宽取整物理像素；奇数物理像素宽的居中描边由 strokePx 补半个
+    // 设备像素，使线体恰好覆盖整数个设备列。
+    // 【阶段 2 Task 6】GL 叠加层接管后跳过（见 skipPlayhead 说明）。对齐逻辑已在
+    // `pianoRollKernelHost.rebuildOverlayGeometry` 里逐字复刻，两者不可分叉。
+    //
+    // 特殊说明（颜色必须归一化）：`colors.playheadLine` 是指向 `--qt-playhead` 的
+    // **CSS 变量**，而 Canvas2D 的 `strokeStyle` **不解析 `var(...)`**——赋一个非法
+    // 值会被浏览器**静默忽略**、沿用上一次的描边色（不报错，表现为播放头串色）。
+    // 本分支当前不可达（`skipPlayhead` 恒为 true），但一旦有人打开它就会踩到，
+    // 因此这里显式过一遍 `normalizeCssColor`（与 GL 侧同一个归一化函数）。
+    if (!skipPlayhead) {
+        const phWidthPx = wholeDevicePxLength(1, axis.dpr);
+        const phx = strokePx(axis, secToViewportPx(axis, playheadSec), phWidthPx);
+        ctx.strokeStyle = normalizeCssColor(colors.playheadLine);
+        ctx.lineWidth = phWidthPx;
+        ctx.beginPath();
+        ctx.moveTo(phx, 0);
+        ctx.lineTo(phx, h);
+        ctx.stroke();
+    }
 }

@@ -2,7 +2,22 @@
  * 钢琴键点击音效播放器
  */
 
-const MAX_VOICES = 5;
+const MAX_VOICES = 8;
+
+/** 前端点击试听的音色（与 MidiPreviewSettings.timbre 同一套取值）。 */
+export type PianoKeyTimbre = "soft_sine" | "triangle" | "saw";
+
+export interface PianoKeyPlayOptions {
+    readonly timbre?: PianoKeyTimbre;
+    /** 额外增益（线性，1 = 原样）。用于试听设置的 gainDb 换算结果。 */
+    readonly gain?: number;
+}
+
+function oscillatorTypeFor(timbre: PianoKeyTimbre | undefined): OscillatorType {
+    if (timbre === "saw") return "sawtooth";
+    if (timbre === "soft_sine") return "sine";
+    return "triangle";
+}
 
 export class PianoKeySound {
     private audioContext: AudioContext | null = null;
@@ -39,7 +54,7 @@ export class PianoKeySound {
         return this.audioContext;
     }
 
-    play(midiNote: number, velocity: number = 0.5): void {
+    play(midiNote: number, velocity: number = 0.5, options: PianoKeyPlayOptions = {}): void {
         const ctx = this.ensureContext();
 
         if (this.activeOscillators.has(midiNote)) return;
@@ -54,20 +69,25 @@ export class PianoKeySound {
         const filter = ctx.createBiquadFilter();
         const gain = ctx.createGain();
 
-        osc.type = "triangle";
+        osc.type = oscillatorTypeFor(options.timbre);
         osc.frequency.value = freq;
 
         filter.type = "lowpass";
         filter.frequency.value = Math.min(freq * 4.5, 15000);
         filter.Q.value = 1.5;
 
+        const gainScale = Number.isFinite(options.gain)
+            ? Math.max(0, Math.min(8, options.gain as number))
+            : 1;
+        const level = Math.max(0, Math.min(1, velocity * gainScale));
+
         const now = ctx.currentTime;
         const startTime = now + 0.005;
 
         gain.gain.value = 0;
         gain.gain.setValueAtTime(0, startTime);
-        gain.gain.linearRampToValueAtTime(velocity, startTime + 0.008);
-        const sustainLevel = velocity * 0.75;
+        gain.gain.linearRampToValueAtTime(level, startTime + 0.008);
+        const sustainLevel = level * 0.75;
         gain.gain.setTargetAtTime(sustainLevel, startTime + 0.008, 0.05);
 
         osc.connect(filter);

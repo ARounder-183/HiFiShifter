@@ -17,7 +17,7 @@ export function useClipFormantStatusListener(): void {
 
         async function setup() {
             try {
-                const mod = await import("@tauri-apps/api/event");
+                const mod = await import("../services/hostEvents");
                 unlisten = await mod.listen<ClipFormantStatusPayload>(
                     "clip_formant_status",
                     (event) => {
@@ -36,6 +36,7 @@ export function useClipFormantStatusListener(): void {
                 );
                 if (disposed && unlisten) {
                     unlisten();
+                    unlisten = null;
                 }
             } catch {
                 // Safe no-op outside Tauri runtime.

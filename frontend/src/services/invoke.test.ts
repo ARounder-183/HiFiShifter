@@ -26,7 +26,7 @@ test("services/invoke.test.ts scripted checks", async () => {
         "name-v", // name
         1.5, // startSec
         2.5, // lengthSec
-        1.25, // gain
+        1.25, // takeGain
         true, // muted
         0.25, // sourceStartSec
         3.25, // sourceEndSec
@@ -46,6 +46,8 @@ test("services/invoke.test.ts scripted checks", async () => {
         "#112233", // color
         { enabled: true, targetF1Hz: 800, targetF2Hz: 1400, strength: 0.5 }, // formantMorph
         false, // checkpoint
+        0.15, // fadeInS
+        -0.35, // fadeOutS
     ];
 
     const mapped = buildTauriArgs("set_clip_state", positional);
@@ -56,7 +58,7 @@ test("services/invoke.test.ts scripted checks", async () => {
         "name",
         "startSec",
         "lengthSec",
-        "gain",
+        "takeGain",
         "muted",
         "sourceStartSec",
         "sourceEndSec",
@@ -76,17 +78,26 @@ test("services/invoke.test.ts scripted checks", async () => {
         "color",
         "formantMorph",
         "checkpoint",
+        "fadeInS",
+        "fadeOutS",
     ];
     assertEqual(Object.keys(mapped), expectedKeys, "set_clip_state key order");
 
     // 关键断言：snapOffset 与淡入淡出互不串位。
     assertEqual(mapped.snapOffsetSec, 0.75, "snapOffsetSec value");
+    // Take 级增益在第 5 位：位置或键名任一错位，take 层就会被写成 item 层。
+    assertEqual(mapped.takeGain, 1.25, "takeGain value");
     assertEqual(mapped.fadeInSec, 0.1, "fadeInSec value");
     assertEqual(mapped.fadeOutSec, 0.2, "fadeOutSec value");
     assertEqual(mapped.checkpoint, false, "checkpoint value");
+    // S 轴是新增的两个尾参：位置最靠后，绝不能与 checkpoint / color 串位。
+    assertEqual(mapped.fadeInS, 0.15, "fadeInS value");
+    assertEqual(mapped.fadeOutS, -0.35, "fadeOutS value");
 
     // get_param_frames 的 binary 参数曾漏映射：前端默认请求二进制，但 Tauri
     // 后端实际收到 false，返回 JSON；API 层又按二进制协议解码，破坏取数约定。
+    // withSentinel（第 7 个位置参数 → 后端 with_sentinel）是同一类漏映射：
+    // 漏掉后 edit_sentinel"未画帧"位图永远拿不到，未画帧被物化成显式电平。
     assertEqual(
         buildTauriArgs("get_param_frames", ["track-1", "volume", 100, 200, 2, true]),
         {
@@ -98,6 +109,27 @@ test("services/invoke.test.ts scripted checks", async () => {
             binary: true,
         },
         "get_param_frames binary mapping",
+    );
+    assertEqual(
+        buildTauriArgs("get_param_frames", ["track-1", "volume", 100, 200, 2, true, true]),
+        {
+            trackId: "track-1",
+            param: "volume",
+            startFrame: 100,
+            frameCount: 200,
+            stride: 2,
+            binary: true,
+            withSentinel: true,
+        },
+        "get_param_frames withSentinel mapping",
+    );
+    // 未传时不得凭空造出 undefined 字段（老后端 / 老调用方保持旧行为）。
+    assertEqual(
+        Object.keys(
+            buildTauriArgs("get_param_frames", ["track-1", "volume", 100, 200, 2, true]) ?? {},
+        ),
+        ["trackId", "param", "startFrame", "frameCount", "stride", "binary"],
+        "get_param_frames withSentinel omitted",
     );
 
     // Take 相关命令映射：这些命令曾经漏映射，导致前端乐观更新生效但后端调用
@@ -151,5 +183,51 @@ test("services/invoke.test.ts scripted checks", async () => {
         buildTauriArgs("import_media_files_as_takes", [["a.wav", "b.wav"], "track-1", 2.5]),
         { paths: ["a.wav", "b.wav"], trackId: "track-1", startSec: 2.5 },
         "import_media_files_as_takes mapping",
+    );
+    assertEqual(
+        buildTauriArgs("export_diagnostics", ["C:/out/diagnostics.zip"]),
+        { outputPath: "C:/out/diagnostics.zip" },
+        "export_diagnostics mapping",
+    );
+    assertEqual(
+        buildTauriArgs("log_frontend_error", ["Invoke failed: x", "stack..."]),
+        { message: "Invoke failed: x", detail: "stack..." },
+        "log_frontend_error mapping",
+    );
+    assertEqual(
+        buildTauriArgs("log_frontend_error", ["Invoke failed: x"]),
+        { message: "Invoke failed: x", detail: null },
+        "log_frontend_error mapping (no detail)",
+    );
+    assertEqual(
+        buildTauriArgs("voicebank_scan", ["E:/bank"]),
+        { directory: "E:/bank" },
+        "voicebank_scan mapping",
+    );
+    assertEqual(
+        buildTauriArgs("voicebank_save", ["E:/bank", "line01", { schema_version: 1 }, "lib-rev-3"]),
+        {
+            directory: "E:/bank",
+            phraseId: "line01",
+            document: { schema_version: 1 },
+            expectedLibraryRevision: "lib-rev-3",
+        },
+        "voicebank_save mapping",
+    );
+
+    assertEqual(
+        buildTauriArgs("set_mcp_preferences", [{ tokenEnabled: true, preferredPort: null }]),
+        { tokenEnabled: true, preferredPort: 0 },
+        "set_mcp_preferences patch mapping (null port clears with the 0 sentinel)",
+    );
+    assertEqual(
+        buildTauriArgs("set_mcp_preferences", [{ startOnLaunch: true }]),
+        { startOnLaunch: true },
+        "set_mcp_preferences patch mapping (omitted fields stay omitted)",
+    );
+    assertEqual(
+        buildTauriArgs("set_mcp_permissions", [{ editProject: true }]),
+        { editProject: true },
+        "set_mcp_permissions patch mapping",
     );
 });

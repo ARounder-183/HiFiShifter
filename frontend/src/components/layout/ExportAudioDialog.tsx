@@ -3,16 +3,53 @@
  * 负责收集导出模式、时间范围、输出路径与分轨命名/目标选择，并调用后端统一导出命令。
  */
 
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
-import { Button, Dialog, Flex, Select, Text, TextField } from "@radix-ui/themes";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { Flex, TextField } from "@radix-ui/themes";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useAppDispatch, useAppSelector } from "../../app/hooks";
+import { shallowEqual } from "react-redux";
+import type { RootState } from "../../app/store";
 import { exportAudioAdvanced } from "../../features/session/sessionSlice";
 import { fileBrowserApi } from "../../services/api/fileBrowser";
-import { coreApi, type AdvancedExportRequest } from "../../services/api/core";
+import {
+    coreApi,
+    type AdvancedExportRequest,
+    type ChannelMode,
+    type DitherMode,
+    type ExportEncoderSpec,
+    type ExportFormat,
+    type FlacBitDepth,
+    type Mp3Tags,
+    type WavBitDepth,
+} from "../../services/api/core";
+import {
+    applyExtensionToFileName,
+    FLAC_COMPRESSION_RANGE,
+    MP3_BITRATES,
+    MP3_VBR_AVG_KBPS,
+    nearestAllowedSampleRate,
+    sampleRateOptions,
+} from "../../utils/exportFormat";
+import { appForm } from "../../services/hostDetect";
 import { ProgressBar } from "../ProgressBar";
+import {
+    DISPLAY_TICK_MS,
+    isSameExportProgress,
+    nextDisplayProgress,
+    realProgressPercent,
+} from "./exportProgressDisplay";
 import type { TrackInfo } from "../../features/session/sessionTypes";
-import { applySelectWheelChange } from "../../utils/selectWheel";
+import {
+    AppButton,
+    AppNumberField,
+    AppSegmentedControl,
+    AppSelect,
+    AppSlider,
+    AppSliderReadout,
+} from "../../ui";
+import { AppDialog } from "../../ui/Dialog";
+import { AppField, AppForm, AppSwitchRow } from "../../ui/Field";
+import { frontendLog } from "../../services/frontendLog";
 
 interface ExportAudioDialogProps {
     open: boolean;
@@ -21,7 +58,7 @@ interface ExportAudioDialogProps {
 
 type ExportMode = "project" | "separated";
 type ExportRangeKind = "all" | "custom";
-type ExportBitDepth = 16 | 24 | 32;
+type Mp3ModeKind = "cbr" | "vbr";
 
 type TargetKind = "root" | "sub";
 
@@ -44,6 +81,32 @@ interface TargetGroup {
 
 function normalizePathKey(input: string) {
     return input.trim().replace(/\\/g, "/").replace(/\/+/g, "/").toLowerCase();
+}
+
+/** 取文件路径的父目录（兼容 Windows `\` 与 POSIX `/`）；无目录分隔符时返回空串。 */
+function parentDirOfPath(filePath: string): string {
+    const trimmed = filePath.replace(/[\\/]+$/, "");
+    const idx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+    return idx > 0 ? trimmed.slice(0, idx) : "";
+}
+
+/** 从导出结果收集实际写出的产物路径：分轨模式为多个文件，工程模式为单个文件。 */
+function collectExportPaths(result: {
+    path?: string;
+    tracks?: Array<{ path?: string; ok?: boolean }>;
+}): string[] {
+    const paths: string[] = [];
+    if (Array.isArray(result.tracks)) {
+        for (const track of result.tracks) {
+            // 跳过被跳过 / 写入失败的目标（ok:false），它们没有可用产物。
+            if (track?.ok === false) continue;
+            if (typeof track?.path === "string" && track.path) paths.push(track.path);
+        }
+    }
+    if (typeof result.path === "string" && result.path && !paths.includes(result.path)) {
+        paths.push(result.path);
+    }
+    return paths;
 }
 
 function buildTargetGroups(
@@ -180,16 +243,30 @@ function buildTargetGroups(
         .filter((item): item is TargetGroup => Boolean(item));
 }
 
+/** ExportAudioDialog 实际消费的 session 字段子集（配合 shallowEqual 阻断播放轮询的重渲染）。
+ *  新增消费字段时必须同步补充到这里。 */
+const selectExportDialogSession = (state: RootState) => {
+    const session = state.session;
+    return {
+        busy: session.busy,
+        clips: session.clips,
+        projectSec: session.projectSec,
+        tracks: session.tracks,
+    };
+};
+
 export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps) {
-    const { t } = useI18n();
-    const tAny = t as (key: string) => string;
+    const { tf } = useI18n();
     const dispatch = useAppDispatch();
-    const session = useAppSelector((state) => state.session);
+    // 只选取本组件实际消费的字段子集并以 shallowEqual 比较：播放期间 playheadSec
+    // 每 ~33ms 变一次、session 对象引用随之失效，直接订阅 state.session 会让整个
+    // 导出对话框（常驻挂载、关闭时不卸载）以 ≥30Hz 空转重渲。
+    const session = useAppSelector(selectExportDialogSession, shallowEqual);
 
     const [mode, setMode] = useState<ExportMode>("project");
     const [rangeKind, setRangeKind] = useState<ExportRangeKind>("all");
-    const [customStartSec, setCustomStartSec] = useState("0");
-    const [customEndSec, setCustomEndSec] = useState("0");
+    const [customStartSec, setCustomStartSec] = useState(0);
+    const [customEndSec, setCustomEndSec] = useState(0);
     const [projectOutputDir, setProjectOutputDir] = useState("");
     const [projectFileName, setProjectFileName] = useState("<ProjectName>.wav");
     const [separatedOutputDir, setSeparatedOutputDir] = useState("");
@@ -197,7 +274,19 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
         "<ExportIndex>_<TrackName>.wav",
     );
     const [sampleRate, setSampleRate] = useState("48000");
-    const [bitDepth, setBitDepth] = useState<ExportBitDepth>(32);
+    const [sampleRateNotice, setSampleRateNotice] = useState("");
+    // ── 编码格式与参数（持久化经 get_export_audio_defaults / 导出成功回写）──
+    const [format, setFormat] = useState<ExportFormat>("wav");
+    const [channelMode, setChannelMode] = useState<ChannelMode>("stereo");
+    const [dither, setDither] = useState<DitherMode>("none");
+    const [wavBitDepth, setWavBitDepth] = useState<WavBitDepth>("f32");
+    const [flacBitDepth, setFlacBitDepth] = useState<FlacBitDepth>("i24");
+    const [flacLevel, setFlacLevel] = useState<number>(FLAC_COMPRESSION_RANGE.default);
+    const [mp3Mode, setMp3Mode] = useState<Mp3ModeKind>("vbr");
+    const [mp3Bitrate, setMp3Bitrate] = useState(320);
+    const [mp3Quality, setMp3Quality] = useState(2);
+    const [mp3Tags, setMp3Tags] = useState<Mp3Tags>({});
+    const [encoderOpen, setEncoderOpen] = useState(false);
     const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
     const [errorText, setErrorText] = useState("");
     const [submitting, setSubmitting] = useState(false);
@@ -209,7 +298,30 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
         total: number | null;
     }>({ active: false, mode: null, progress: null, current: null, total: null });
     const [displayProgress, setDisplayProgress] = useState(0);
+    /**
+     * 后端最近一次真实进度（0..100）；`null` = 本轮尚未收到任何真实进度。
+     *
+     * 【为什么用 ref 而不是 state】它是显示推进的**目标值**，由高频事件（约 50ms
+     * 一次）写入。放进 state 会让每次事件都重渲染整个对话框（约 2000 行）。显示值
+     * 本身仍是 state，由固定节拍的计时器按目标插值推进。
+     */
+    const targetProgressRef = useRef<number | null>(null);
+    /**
+     * 现场诊断开关：`localStorage.hifiDebugExportProgress = "1"` 时把每个进度事件
+     * 打到控制台。用于一次性区分"后端事件没到达"与"前端显示没推进"。
+     */
+    const debugExportProgress = useMemo(() => {
+        try {
+            return window.localStorage.getItem("hifiDebugExportProgress") === "1";
+        } catch {
+            return false;
+        }
+    }, []);
     const [keepProgressVisible, setKeepProgressVisible] = useState(false);
+    const [lastOutputDir, setLastOutputDir] = useState("");
+    // 上次成功导出产生的文件路径（分轨为多个）；用于「打开文件夹」时一并选中。
+    const [lastOutputPaths, setLastOutputPaths] = useState<string[]>([]);
+    const [examplePath, setExamplePath] = useState("");
     const [awaitingConflictDecision, setAwaitingConflictDecision] = useState(false);
     const [activeInputKey, setActiveInputKey] = useState<
         | "projectOutputDir"
@@ -247,10 +359,10 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
                     trackId: clip.trackId,
                     muted: Boolean(clip.muted),
                 })),
-                tAny("export_track_label_root_suffix"),
-                tAny("export_track_label_sub_suffix"),
+                tf("export_track_label_root_suffix"),
+                tf("export_track_label_sub_suffix"),
             ),
-        [session.tracks, session.clips, tAny],
+        [session.tracks, session.clips, tf],
     );
 
     const allTargets = useMemo(
@@ -275,14 +387,25 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
 
         setMode("project");
         setRangeKind("all");
-        setCustomStartSec("0");
-        setCustomEndSec(String(Math.max(0, Math.ceil(projectSecAtOpenRef.current))));
+        setCustomStartSec(0);
+        setCustomEndSec(Math.max(0, Math.ceil(projectSecAtOpenRef.current)));
         setProjectOutputDir("");
         setProjectFileName("<ProjectName>.wav");
         setSeparatedOutputDir("");
         setSeparatedNamePattern("<ExportIndex>_<TrackName>.wav");
         setSampleRate("48000");
-        setBitDepth(32);
+        setSampleRateNotice("");
+        setFormat("wav");
+        setChannelMode("stereo");
+        setDither("none");
+        setWavBitDepth("f32");
+        setFlacBitDepth("i24");
+        setFlacLevel(FLAC_COMPRESSION_RANGE.default);
+        setMp3Mode("vbr");
+        setMp3Bitrate(320);
+        setMp3Quality(2);
+        setMp3Tags({});
+        setEncoderOpen(false);
         setSubmitting(false);
         setExportProgress({
             active: false,
@@ -292,8 +415,12 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
             total: null,
         });
         setDisplayProgress(0);
+        targetProgressRef.current = null;
         setKeepProgressVisible(false);
         setAwaitingConflictDecision(false);
+        setLastOutputDir("");
+        setLastOutputPaths([]);
+        setExamplePath("");
 
         const defaultSelected = targetGroups.flatMap((group) => {
             return group.options
@@ -305,6 +432,58 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
         // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在打开时重置一次表单
     }, [open]);
 
+    // 表单最新值（latest-ref）：loadDefaults 的 IPC 迟到时用来判断用户
+    // 是否已动过表单（闭包里的 state 是打开那帧的旧值，不能用于该判断）。
+    const formLatestRef = useRef<{
+        format: ExportFormat;
+        channelMode: "mono" | "stereo";
+        dither: "tpdf" | "none";
+        wavBitDepth: "i16" | "i24" | "f32";
+        flacBitDepth: "i16" | "i24";
+        flacLevel: number;
+        mp3Mode: "cbr" | "vbr";
+        mp3Bitrate: number;
+        mp3Quality: number;
+        mp3Tags: Mp3Tags;
+        projectOutputDir: string;
+        projectFileName: string;
+        separatedOutputDir: string;
+        separatedNamePattern: string;
+    }>({
+        format: "wav",
+        channelMode: "stereo",
+        dither: "none",
+        wavBitDepth: "f32",
+        flacBitDepth: "i24",
+        flacLevel: FLAC_COMPRESSION_RANGE.default,
+        mp3Mode: "vbr",
+        mp3Bitrate: 320,
+        mp3Quality: 2,
+        mp3Tags: {},
+        projectOutputDir: "",
+        projectFileName: "<ProjectName>.wav",
+        separatedOutputDir: "",
+        separatedNamePattern: "<ExportIndex>_<TrackName>.wav",
+    });
+    useEffect(() => {
+        formLatestRef.current = {
+            format,
+            channelMode,
+            dither,
+            wavBitDepth,
+            flacBitDepth,
+            flacLevel,
+            mp3Mode,
+            mp3Bitrate,
+            mp3Quality,
+            mp3Tags,
+            projectOutputDir,
+            projectFileName,
+            separatedOutputDir,
+            separatedNamePattern,
+        };
+    });
+
     useEffect(() => {
         if (!open) return;
         let disposed = false;
@@ -313,18 +492,95 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
             try {
                 const defaults = await coreApi.getExportAudioDefaults();
                 if (disposed || !defaults?.ok) return;
+                // IPC 往返期间用户已动过表单（任何将被覆盖的字段离开了重置
+                // 回退值）→ 保留用户输入，不再用持久化设置覆盖。
+                const cur = formLatestRef.current;
+                const userTouched =
+                    cur.format !== "wav" ||
+                    cur.channelMode !== "stereo" ||
+                    cur.dither !== "none" ||
+                    cur.wavBitDepth !== "f32" ||
+                    cur.flacBitDepth !== "i24" ||
+                    cur.flacLevel !== FLAC_COMPRESSION_RANGE.default ||
+                    cur.mp3Mode !== "vbr" ||
+                    cur.mp3Bitrate !== 320 ||
+                    cur.mp3Quality !== 2 ||
+                    Object.keys(cur.mp3Tags ?? {}).length > 0 ||
+                    cur.projectOutputDir !== "" ||
+                    cur.projectFileName !== "<ProjectName>.wav" ||
+                    cur.separatedOutputDir !== "" ||
+                    cur.separatedNamePattern !== "<ExportIndex>_<TrackName>.wav";
+                if (userTouched) return;
                 setProjectOutputDir(defaults.projectOutputDir ?? "");
-                setProjectFileName(defaults.projectFileName ?? "<ProjectName>.wav");
                 setSeparatedOutputDir(defaults.separatedOutputDir ?? "");
+                const nextFormat: ExportFormat =
+                    defaults.format === "mp3" || defaults.format === "flac"
+                        ? defaults.format
+                        : "wav";
+                setFormat(nextFormat);
+                setChannelMode(defaults.encoder?.channelMode === "mono" ? "mono" : "stereo");
+                setDither(defaults.encoder?.dither === "tpdf" ? "tpdf" : "none");
+                setWavBitDepth(
+                    defaults.encoder?.wav?.bitDepth === "i16" ||
+                        defaults.encoder?.wav?.bitDepth === "i24"
+                        ? defaults.encoder.wav.bitDepth
+                        : "f32",
+                );
+                setFlacBitDepth(defaults.encoder?.flac?.bitDepth === "i16" ? "i16" : "i24");
+                setFlacLevel(
+                    typeof defaults.encoder?.flac?.compressionLevel === "number"
+                        ? defaults.encoder.flac.compressionLevel
+                        : FLAC_COMPRESSION_RANGE.default,
+                );
+                const persistedMode = defaults.encoder?.mp3?.mode;
+                if (persistedMode?.mode === "cbr") {
+                    setMp3Mode("cbr");
+                    // 手改配置可能出现表外码率：钳制到合法档位，否则下拉框
+                    // 渲染出空触发器（后端会再吸附，这里保证 UI 一致）。
+                    setMp3Bitrate(
+                        MP3_BITRATES.includes(
+                            persistedMode.bitrateKbps as (typeof MP3_BITRATES)[number],
+                        )
+                            ? persistedMode.bitrateKbps
+                            : 320,
+                    );
+                } else if (persistedMode?.mode === "vbr") {
+                    setMp3Mode("vbr");
+                    setMp3Quality(persistedMode.qualityIndex);
+                }
+                setMp3Tags({
+                    title: defaults.encoder?.mp3?.tags?.title ?? "",
+                    artist: defaults.encoder?.mp3?.tags?.artist ?? "",
+                    album: defaults.encoder?.mp3?.tags?.album ?? "",
+                    comment: defaults.encoder?.mp3?.tags?.comment ?? "",
+                });
+                // 文件名 / 命名模板的旧后缀按持久化格式归一。
+                setProjectFileName(
+                    applyExtensionToFileName(
+                        defaults.projectFileName ?? "<ProjectName>.wav",
+                        nextFormat,
+                    ),
+                );
                 setSeparatedNamePattern(
-                    defaults.separatedFileName ?? "<ExportIndex>_<TrackName>.wav",
+                    applyExtensionToFileName(
+                        defaults.separatedFileName ?? "<ExportIndex>_<TrackName>.wav",
+                        nextFormat,
+                    ),
                 );
-                setSampleRate(String(defaults.sampleRate ?? 48000));
-                setBitDepth(
-                    defaults.bitDepth === 16 || defaults.bitDepth === 24 || defaults.bitDepth === 32
-                        ? defaults.bitDepth
-                        : 32,
-                );
+                const defaultRate = Number(defaults.sampleRate ?? 48000);
+                const corrected = nearestAllowedSampleRate(nextFormat, defaultRate);
+                if (corrected != null) {
+                    setSampleRate(String(corrected));
+                    setSampleRateNotice(
+                        tf("export_dialog_sample_rate_autocorrected").replace(
+                            "{rate}",
+                            String(corrected),
+                        ),
+                    );
+                } else {
+                    setSampleRate(String(defaultRate));
+                    setSampleRateNotice("");
+                }
             } catch {
                 // 保持回退默认值。
             }
@@ -334,6 +590,7 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
         return () => {
             disposed = true;
         };
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- 与上方打开时重置同理，仅在打开时加载一次持久化设置
     }, [open]);
 
     useEffect(() => {
@@ -343,7 +600,7 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
 
         async function setup() {
             try {
-                const mod = await import("@tauri-apps/api/event");
+                const mod = await import("../../services/hostEvents");
                 unlisten = await mod.listen(
                     "export_audio_progress",
                     (event: {
@@ -370,7 +627,16 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
                                 ? Math.max(0, Math.min(1, payload.progress))
                                 : null;
 
-                        setExportProgress({
+                        // 目标值写 ref（不触发渲染），并把显示值**立即单调推进**：
+                        // 即便推进计时器因任何原因停摆，进度条也始终反映真实进度；
+                        // 计时器只负责两次事件之间的插值（见 exportProgressDisplay）。
+                        const percent = realProgressPercent(progressValue);
+                        if (percent !== null) {
+                            targetProgressRef.current = percent;
+                            setDisplayProgress((prev) => Math.max(prev, percent));
+                        }
+
+                        const nextProgress = {
                             active: Boolean(payload.active),
                             mode:
                                 payload.mode === "project" || payload.mode === "separated"
@@ -386,9 +652,31 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
                                 typeof payload.total === "number" && Number.isFinite(payload.total)
                                     ? Math.max(0, Math.floor(payload.total))
                                     : null,
-                        });
+                        };
+
+                        if (debugExportProgress) {
+                            frontendLog("debug", "[export-progress] event", {
+                                ...nextProgress,
+                                atMs: Math.round(performance.now()),
+                            });
+                        }
+
+                        // 字段未变时复用旧对象，避免高频事件触发无谓的整框重渲染。
+                        setExportProgress((prev) =>
+                            isSameExportProgress(prev, nextProgress) ? prev : nextProgress,
+                        );
                     },
                 );
+                /*
+                 * `listen` 是异步的：cleanup 可能在它 resolve 之前就跑过（对话框在
+                 * 动态 import + 注册期间关闭 / effect 重跑）。那时 `unlisten` 还是
+                 * null，cleanup 无从注销，注册会跨开合周期累积泄漏。resolve 后补一次
+                 * 检查，已 disposed 就当场注销。
+                 */
+                if (disposed) {
+                    unlisten();
+                    unlisten = null;
+                }
             } catch {
                 // 非 Tauri 环境下忽略。
             }
@@ -399,48 +687,210 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
             disposed = true;
             if (unlisten) unlisten();
         };
-    }, [open]);
+        // `debugExportProgress` 是挂载时求值一次的诊断开关（useMemo 依赖为空），
+        // 稳定不变；列入依赖只为满足 exhaustive-deps，不会造成重复订阅。
+    }, [open, debugExportProgress]);
 
+    /**
+     * 显示推进计时器。
+     *
+     * 【为什么依赖里**没有** `exportProgress.progress`】这是"进度条不更新"的根因所在：
+     * 后端节流后约 50ms 一个事件，若进度值在依赖里，每个事件都会重建这个 effect ——
+     * 计时器被反复销毁，寿命（≈50ms）永远够不到周期（{@link DISPLAY_TICK_MS}），
+     * 回调从不执行，显示值因此冻结。目标值改由 `targetProgressRef` 承载（事件回调写入），
+     * 计时器只按固定节拍读取它；依赖里剩下的都是每次导出只变个位数的粗粒度标志。
+     *
+     * 【清零时机】显示值的归零只由**显式时机**负责（打开对话框 / 开始提交），不再用
+     * `!submitting && !active` 隐式清零 —— 那样会在导出刚完成的瞬间把已到 100% 的显示
+     * 抹掉，再靠插值爬回去（完成态因此闪烁）。
+     */
     useEffect(() => {
         if (!open) return;
-        if (!submitting && !exportProgress.active) {
-            if (!keepProgressVisible) {
-                setDisplayProgress(0);
-            }
-            return;
-        }
+        if (!submitting && !exportProgress.active && !keepProgressVisible) return;
+        // 冲突确认挂起期间导出暂停，显示也随之冻结。
+        if (awaitingConflictDecision && !exportProgress.active) return;
 
         const timer = window.setInterval(() => {
-            setDisplayProgress((prev) => {
-                if (awaitingConflictDecision && !exportProgress.active) {
-                    return prev;
-                }
-                if (
-                    typeof exportProgress.progress === "number" &&
-                    Number.isFinite(exportProgress.progress)
-                ) {
-                    const target = Math.round(
-                        Math.max(0, Math.min(1, exportProgress.progress)) * 100,
-                    );
-                    if (target > prev) return Math.min(target, prev + 6);
-                    if (target < prev) return prev;
-                    if (target >= 100) return 100;
-                }
-                return Math.min(95, prev + 2);
-            });
-        }, 180);
+            setDisplayProgress((prev) =>
+                nextDisplayProgress({
+                    current: prev,
+                    target: targetProgressRef.current,
+                    tickMs: DISPLAY_TICK_MS,
+                }),
+            );
+        }, DISPLAY_TICK_MS);
 
         return () => {
             window.clearInterval(timer);
         };
+    }, [open, submitting, exportProgress.active, keepProgressVisible, awaitingConflictDecision]);
+
+    /** 格式切换：文件名/命名模板扩展名原地替换 + 采样率合法性自动纠正。 */
+    function handleFormatChange(next: ExportFormat) {
+        if (next === format) return;
+        setFormat(next);
+        setProjectFileName((name) => applyExtensionToFileName(name, next));
+        setSeparatedNamePattern((pattern) => applyExtensionToFileName(pattern, next));
+
+        const corrected = nearestAllowedSampleRate(next, Number(sampleRate));
+        if (corrected != null) {
+            setSampleRate(String(corrected));
+            setSampleRateNotice(
+                tf("export_dialog_sample_rate_autocorrected").replace("{rate}", String(corrected)),
+            );
+        } else {
+            setSampleRateNotice("");
+        }
+    }
+
+    /** 组装完整编码参数包（与后端 crate::encode::OutputSpec 对应）。 */
+    const buildEncoderSpec = useCallback((): ExportEncoderSpec => {
+        return {
+            format,
+            channelMode,
+            dither,
+            wav: { bitDepth: wavBitDepth },
+            mp3: {
+                mode:
+                    mp3Mode === "cbr"
+                        ? { mode: "cbr", bitrateKbps: mp3Bitrate }
+                        : { mode: "vbr", qualityIndex: mp3Quality },
+                tags: {
+                    title: mp3Tags.title?.trim() ? mp3Tags.title : null,
+                    artist: mp3Tags.artist?.trim() ? mp3Tags.artist : null,
+                    album: mp3Tags.album?.trim() ? mp3Tags.album : null,
+                    comment: mp3Tags.comment?.trim() ? mp3Tags.comment : null,
+                },
+            },
+            flac: { bitDepth: flacBitDepth, compressionLevel: flacLevel },
+        };
     }, [
-        open,
-        submitting,
-        exportProgress.active,
-        exportProgress.progress,
-        keepProgressVisible,
-        awaitingConflictDecision,
+        format,
+        channelMode,
+        dither,
+        wavBitDepth,
+        mp3Mode,
+        mp3Bitrate,
+        mp3Quality,
+        mp3Tags,
+        flacBitDepth,
+        flacLevel,
     ]);
+
+    /** 组装导出请求（同时用于冲突预检与「导出路径示例」预览）。 */
+    const buildExportRequest = useCallback((): AdvancedExportRequest | null => {
+        const range =
+            rangeKind === "all"
+                ? { kind: "all" as const }
+                : (() => {
+                      const startSec = Number(customStartSec);
+                      const endSec = Number(customEndSec);
+                      if (
+                          !Number.isFinite(startSec) ||
+                          !Number.isFinite(endSec) ||
+                          endSec <= startSec
+                      ) {
+                          return null;
+                      }
+                      return {
+                          kind: "custom" as const,
+                          startSec: Math.max(0, startSec),
+                          endSec: Math.max(0, endSec),
+                      };
+                  })();
+        if (!range) return null;
+
+        const resolvedSampleRate = Number(sampleRate);
+        if (!Number.isFinite(resolvedSampleRate) || resolvedSampleRate <= 0) return null;
+
+        const encoder = buildEncoderSpec();
+
+        if (mode === "project") {
+            const outputDir = projectOutputDir.trim();
+            const fileName = projectFileName.trim();
+            if (!outputDir || !fileName) return null;
+            return {
+                mode: "project",
+                range,
+                projectOutputDir: outputDir,
+                projectFileName: fileName,
+                sampleRate: Math.round(resolvedSampleRate),
+                format,
+                encoder,
+            };
+        }
+
+        const outputDir = separatedOutputDir.trim();
+        if (!outputDir) return null;
+        const selectedTargets = allTargets
+            .filter((target) => selectedTargetIds.includes(target.id))
+            .map((target) => ({
+                kind: target.kind,
+                trackId: target.trackId,
+            }));
+        if (selectedTargets.length === 0) return null;
+        return {
+            mode: "separated",
+            range,
+            separatedOutputDir: outputDir,
+            separatedNamePattern: separatedNamePattern.trim() || "<ExportIndex>_<TrackName>.wav",
+            separatedTargets: selectedTargets,
+            sampleRate: Math.round(resolvedSampleRate),
+            format,
+            encoder,
+        };
+    }, [
+        rangeKind,
+        customStartSec,
+        customEndSec,
+        sampleRate,
+        mode,
+        projectOutputDir,
+        projectFileName,
+        separatedOutputDir,
+        separatedNamePattern,
+        selectedTargetIds,
+        allTargets,
+        format,
+        buildEncoderSpec,
+    ]);
+
+    // 「导出路径示例」：配置变化时（去抖）向后端取一次导出计划，取第一条目标
+    // 路径作为示例。分轨模式下即第一条分轨的文件路径，足以让用户看懂输出去向。
+    // 后端对日期通配符 `%` 已做安全处理：半截 / 未知的 `%` 当作字面量渲染（不会
+    // panic），因此这里不需要因为 `%` 跳过刷新——用户即使只输入单个 `%`，示例路径
+    // 里也会如实显示那个 `%`。300ms 去抖已足以避免输入日期（如 %s 秒数）时文本频繁跳动。
+    useEffect(() => {
+        if (!open) return;
+        const dir = mode === "project" ? projectOutputDir.trim() : separatedOutputDir.trim();
+        if (!dir) {
+            setExamplePath("");
+            return;
+        }
+        let disposed = false;
+        const timer = window.setTimeout(async () => {
+            const request = buildExportRequest();
+            if (disposed || !request) {
+                if (!disposed) setExamplePath("");
+                return;
+            }
+            try {
+                const plan = await coreApi.previewExportAudioPlan(request);
+                if (disposed) return;
+                if (plan?.ok && Array.isArray(plan.targets) && plan.targets.length > 0) {
+                    setExamplePath(plan.targets[0].path || "");
+                } else {
+                    setExamplePath("");
+                }
+            } catch {
+                if (!disposed) setExamplePath("");
+            }
+        }, 300);
+        return () => {
+            disposed = true;
+            window.clearTimeout(timer);
+        };
+    }, [open, mode, projectOutputDir, separatedOutputDir, buildExportRequest]);
 
     function toggleTarget(targetId: string) {
         setSelectedTargetIds((prev) => {
@@ -456,8 +906,13 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
     }
 
     function selectExcludeMutedTargets() {
-        setSelectedTargetIds(
-            allTargets.filter((target) => !target.excludedByRule).map((target) => target.id),
+        // 只对当前已选中的项做筛选：从中移除被静音规则排除的目标，
+        // 未选中的项保持原样（不批量改选所有未静音目标）。
+        setSelectedTargetIds((prev) =>
+            prev.filter((id) => {
+                const target = allTargets.find((item) => item.id === id);
+                return target != null && !target.excludedByRule;
+            }),
         );
     }
 
@@ -594,11 +1049,11 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
         const startSec = Number(customStartSec);
         const endSec = Number(customEndSec);
         if (!Number.isFinite(startSec) || !Number.isFinite(endSec)) {
-            setErrorText(tAny("export_dialog_error_invalid_range"));
+            setErrorText(tf("export_dialog_error_invalid_range"));
             return null;
         }
         if (endSec <= startSec) {
-            setErrorText(tAny("export_dialog_error_invalid_range"));
+            setErrorText(tf("export_dialog_error_invalid_range"));
             return null;
         }
         return {
@@ -610,7 +1065,7 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
     function parseSampleRate(): number | null {
         const value = Number(sampleRate);
         if (!Number.isFinite(value) || value <= 0) {
-            setErrorText(tAny("export_dialog_error_invalid_sample_rate"));
+            setErrorText(tf("export_dialog_error_invalid_sample_rate"));
             return null;
         }
         return Math.round(value);
@@ -622,19 +1077,50 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
             return "";
         }
         if (code === "export_invalid_time_format") {
-            return tAny("export_dialog_error_invalid_time_format");
+            return tf("export_dialog_error_invalid_time_format");
         }
-        return code || tAny("status_export_failed");
+        if (code === "mp3_unsupported_sample_rate") {
+            return tf("export_dialog_error_mp3_unsupported_sample_rate");
+        }
+        return code || tf("status_export_failed");
     }
 
-    async function handleCancel() {
-        if (submitting || exportProgress.active) {
-            try {
-                await coreApi.cancelExportAudio();
-            } catch {
-                // ignore cancellation command failures
-            }
+    /**
+     * 只取消本次导出：**不关闭对话框**（进度条上的取消走这里）。
+     *
+     * 【为什么不能顺手关窗】界面里有两个取消入口，用户的预期不同：进度条旁边的取消
+     * 只该结束这次渲染（用户可能只是想改个设置再导一次），而页脚的取消/关闭才是
+     * "离开对话框"。早先两者共用一个 handler，于是点进度条的取消会把整个对话框也关掉。
+     */
+    async function cancelRunningExport() {
+        if (!submitting && !exportProgress.active) return;
+        try {
+            await coreApi.cancelExportAudio();
+        } catch {
+            // 取消命令失败不阻塞 UI：下面的乐观收敛仍会把界面带回"可再次导出"。
         }
+        // 乐观收敛，**不依赖取消事件是否到达**（事件可能丢失，或与 invoke 响应竞态）：
+        // 清空进度状态 → 进度区收起；`submitting` 由 `submitExport` 的 cancelled 分支
+        // 置回 false → 页脚「导出」重新可用。显示值与目标一并归零，避免下一次导出
+        // 被上一轮残留的 100% 拉高。
+        setExportProgress({
+            active: false,
+            mode: null,
+            progress: null,
+            current: null,
+            total: null,
+        });
+        setKeepProgressVisible(false);
+        targetProgressRef.current = null;
+        setDisplayProgress(0);
+    }
+
+    /**
+     * 关闭对话框：正在导出时**先取消**，避免留下一个没有界面的后台导出任务。
+     * 页脚取消、Esc、点击遮罩都走这里。
+     */
+    async function handleCloseDialog() {
+        await cancelRunningExport();
         onOpenChange(false);
     }
 
@@ -645,6 +1131,9 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
         // 如果上一次导出已达到 100%，需要将显示进度重置为较低值
         // 否则保持当前进度（不降级），并至少从 2% 开始缓升。
         setDisplayProgress((prev) => (prev >= 100 ? 2 : Math.max(prev, 2)));
+        // 目标值必须一并清空：否则上一轮残留的 100% 会在计时器下一次推进时
+        // 把刚重置到 2% 的显示值直接拉回 100。
+        targetProgressRef.current = null;
 
         const range =
             rangeKind === "all"
@@ -674,12 +1163,12 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
             const outputDir = projectOutputDir.trim();
             const fileName = projectFileName.trim();
             if (!outputDir) {
-                setErrorText(tAny("export_dialog_error_missing_project_output_dir"));
+                setErrorText(tf("export_dialog_error_missing_project_output_dir"));
                 setSubmitting(false);
                 return;
             }
             if (!fileName) {
-                setErrorText(tAny("export_dialog_error_missing_project_file_name"));
+                setErrorText(tf("export_dialog_error_missing_project_file_name"));
                 setSubmitting(false);
                 return;
             }
@@ -691,7 +1180,8 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
                     projectOutputDir: outputDir,
                     projectFileName: fileName,
                     sampleRate: resolvedSampleRate,
-                    bitDepth,
+                    format,
+                    encoder: buildEncoderSpec(),
                 });
                 if (conflicts.canceled) {
                     setSubmitting(false);
@@ -704,7 +1194,8 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
                         projectOutputDir: outputDir,
                         projectFileName: fileName,
                         sampleRate: resolvedSampleRate,
-                        bitDepth,
+                        format,
+                        encoder: buildEncoderSpec(),
                         overwriteExistingPaths: conflicts.overwriteExistingPaths,
                         skipExistingPaths: conflicts.skipExistingPaths,
                     }),
@@ -720,6 +1211,19 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
                 }
                 setDisplayProgress(100);
                 setKeepProgressVisible(true);
+                // 目标文件夹：优先用后端返回的 output_dir；缺失时从产物路径反推父目录
+                // （兼容后端旧版本 / 各返回分支），保证「打开文件夹」可用。
+                const outPaths = collectExportPaths(result);
+                setLastOutputPaths(outPaths);
+                const resultDir =
+                    result.output_dir || (outPaths[0] ? parentDirOfPath(outPaths[0]) : "");
+                if (resultDir) setLastOutputDir(resultDir);
+            } catch (err) {
+                // invoke / thunk 层失败此前没有任何捕获：错误成为未处理
+                // 拒绝，进度条消失且无任何提示。取消保持静默
+                // （mapExportError 对 export_cancelled 返回空串）。
+                const message = err instanceof Error ? err.message : String(err ?? "");
+                setErrorText(mapExportError(message));
             } finally {
                 setSubmitting(false);
             }
@@ -728,7 +1232,7 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
 
         const outputDir = separatedOutputDir.trim();
         if (!outputDir) {
-            setErrorText(tAny("export_dialog_error_missing_output_dir"));
+            setErrorText(tf("export_dialog_error_missing_output_dir"));
             setSubmitting(false);
             return;
         }
@@ -741,7 +1245,7 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
             }));
 
         if (selectedTargets.length === 0) {
-            setErrorText(tAny("export_dialog_error_missing_targets"));
+            setErrorText(tf("export_dialog_error_missing_targets"));
             setSubmitting(false);
             return;
         }
@@ -755,7 +1259,8 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
                     separatedNamePattern.trim() || "<ExportIndex>_<TrackName>.wav",
                 separatedTargets: selectedTargets,
                 sampleRate: resolvedSampleRate,
-                bitDepth,
+                format,
+                encoder: buildEncoderSpec(),
             });
             if (conflicts.canceled) {
                 setSubmitting(false);
@@ -771,7 +1276,8 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
                         separatedNamePattern.trim() || "<ExportIndex>_<TrackName>.wav",
                     separatedTargets: selectedTargets,
                     sampleRate: resolvedSampleRate,
-                    bitDepth,
+                    format,
+                    encoder: buildEncoderSpec(),
                     overwriteExistingPaths: conflicts.overwriteExistingPaths,
                     skipExistingPaths: conflicts.skipExistingPaths,
                 }),
@@ -788,6 +1294,15 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
             }
             setDisplayProgress(100);
             setKeepProgressVisible(true);
+            const outPaths = collectExportPaths(result);
+            setLastOutputPaths(outPaths);
+            const resultDir =
+                result.output_dir || (outPaths[0] ? parentDirOfPath(outPaths[0]) : "");
+            if (resultDir) setLastOutputDir(resultDir);
+        } catch (err) {
+            // 同上：invoke / thunk 层失败必须有用户可见的报错。
+            const message = err instanceof Error ? err.message : String(err ?? "");
+            setErrorText(mapExportError(message));
         } finally {
             setSubmitting(false);
         }
@@ -798,454 +1313,623 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
 
     const progressLabel = exportCompleted
         ? mode === "separated"
-            ? tAny("status_export_separated_done")
-            : tAny("status_export_done")
+            ? tf("status_export_separated_done")
+            : tf("status_export_done")
         : mode === "separated"
           ? (() => {
                 const current = exportProgress.current;
                 const total = exportProgress.total;
                 if (current != null && total != null && total > 0) {
-                    return `${tAny("export_dialog_progress")}${" "}${current}/${total}`;
+                    return `${tf("export_dialog_progress")}${" "}${current}/${total}`;
                 }
-                return tAny("export_dialog_progress");
+                return tf("export_dialog_progress");
             })()
-          : tAny("export_dialog_progress");
+          : tf("export_dialog_progress");
 
     const shouldShowProgress = submitting || exportProgress.active || keepProgressVisible;
 
     return (
         <>
-            <Dialog.Root open={open} onOpenChange={onOpenChange}>
-                <Dialog.Content
-                    style={{ maxWidth: 760 }}
-                    onKeyDown={(event) => event.stopPropagation()}
-                >
-                    <Dialog.Title>{tAny("menu_export_audio")}</Dialog.Title>
-                    <Dialog.Description>{tAny("export_dialog_desc")}</Dialog.Description>
+            <AppDialog
+                open={open}
+                /*
+                 * 关闭请求（Esc / 点遮罩）与页脚取消同契约：**先取消再关闭**。
+                 * 直接透传 onOpenChange 会让"导出中按 Esc"关掉界面却把导出留在后台跑。
+                 */
+                onOpenChange={(nextOpen) => {
+                    if (nextOpen) {
+                        onOpenChange(true);
+                        return;
+                    }
+                    void handleCloseDialog();
+                }}
+                title={tf("menu_export_audio")}
+                description={tf("export_dialog_desc")}
+                size="xl"
+                actions={[
+                    ...(!submitting && (lastOutputPaths.length > 0 || lastOutputDir)
+                        ? [
+                              {
+                                  id: "open-folder",
+                                  /*
+                                   * 同一个按钮在两种形态下做的是**同一件事**："把产物交给用户"。
+                                   *
+                                   * - 桌面：在文件管理器里定位并选中它们（`reveal`）。
+                                   * - 移动端：系统文件管理器不接受"高亮几个文件"的请求，
+                                   *   而产物落在 `Android/media/<pkg>/HiFiShifter`（用户可见，
+                                   *   但需要绕一层"文件"应用才能拿去用）。这里改成走系统的
+                                   *   "保存到"对话框，直接把文件放到用户挑的位置 ——
+                                   *   那是移动端唯一真正"交出去"的动作。
+                                   */
+                                  label:
+                                      appForm() === "mobile" && lastOutputPaths.length === 1
+                                          ? tf("export_dialog_save_to_location")
+                                          : tf("export_dialog_open_folder"),
+                                  autoClose: false,
+                                  onClick: () => {
+                                      if (appForm() === "mobile" && lastOutputPaths.length === 1) {
+                                          void coreApi
+                                              .saveOutputToLocation(lastOutputPaths[0])
+                                              .catch(() => undefined);
+                                          return;
+                                      }
+                                      // 优先定位并选中所有已渲染文件；没有产物路径时退化为
+                                      // 打开目标文件夹（后端据路径类型自动分派）。
+                                      const targets =
+                                          lastOutputPaths.length > 0
+                                              ? lastOutputPaths
+                                              : [lastOutputDir].filter(Boolean);
+                                      void coreApi
+                                          .revealExportPaths(targets)
+                                          .catch(() => undefined);
+                                  },
+                              },
+                          ]
+                        : []),
+                    {
+                        id: "cancel",
+                        label: tf("cancel"),
+                        /*
+                         * `autoClose: false`：关闭由 `handleCloseDialog` 自己负责
+                         * （它要先取消正在跑的导出）。若让 AppDialog 的默认
+                         * autoClose 也关一次，同一次点击会走两条关闭路径 ——
+                         * 取消命令因此被发两次（回归测试钉住了这一点）。
+                         */
+                        autoClose: false,
+                        onClick: () => {
+                            void handleCloseDialog();
+                        },
+                    },
+                    {
+                        id: "export",
+                        label: tf("export_dialog_export"),
+                        intent: "primary",
+                        disabled: session.busy || submitting,
+                        autoClose: false,
+                        onClick: () => {
+                            void submitExport();
+                        },
+                    },
+                ]}
+            >
+                {/* 让表单填满 body 高度，好把下面的"目标"列表变成唯一的滚动区
+                    （见该列表上的注释）。 */}
+                <AppForm labelWidth="lg" className="h-full min-h-0">
+                    <AppField label={tf("export_dialog_mode")}>
+                        <AppSelect
+                            value={mode}
+                            onValueChange={(value) => setMode(value as ExportMode)}
+                            options={[
+                                { value: "project", label: tf("export_dialog_mode_project") },
+                                {
+                                    value: "separated",
+                                    label: tf("export_dialog_mode_separated"),
+                                },
+                            ]}
+                        />
+                    </AppField>
 
-                    <Flex direction="column" gap="3" mt="3">
-                        <Flex align="center" gap="2">
-                            <Text size="2" style={{ minWidth: 132 }}>
-                                {tAny("export_dialog_mode")}
-                            </Text>
-                            <Select.Root
-                                value={mode}
-                                onValueChange={(value) => setMode(value as ExportMode)}
-                            >
-                                <Select.Trigger
-                                    style={{ flex: 1 }}
-                                    onWheel={(event) => {
-                                        applySelectWheelChange({
-                                            event,
-                                            currentValue: mode,
-                                            options: ["project", "separated"],
-                                            onChange: (next) => setMode(next as ExportMode),
-                                        });
-                                    }}
-                                />
-                                <Select.Content>
-                                    <Select.Item value="project">
-                                        {tAny("export_dialog_mode_project")}
-                                    </Select.Item>
-                                    <Select.Item value="separated">
-                                        {tAny("export_dialog_mode_separated")}
-                                    </Select.Item>
-                                </Select.Content>
-                            </Select.Root>
+                    <AppField label={tf("export_dialog_range")}>
+                        <AppSelect
+                            value={rangeKind}
+                            onValueChange={(value) => setRangeKind(value as ExportRangeKind)}
+                            options={[
+                                { value: "all", label: tf("export_dialog_range_all") },
+                                { value: "custom", label: tf("export_dialog_range_custom") },
+                            ]}
+                        />
+                    </AppField>
+
+                    {rangeKind === "custom" && (
+                        <Flex gap="2" align="center" wrap="wrap">
+                            <span className="hs-type-label shrink-0">
+                                {tf("export_dialog_range_custom_label")}
+                            </span>
+                            <AppNumberField
+                                value={customStartSec}
+                                unit="seconds"
+                                min={0}
+                                width={160}
+                                ariaLabel={tf("export_dialog_range_custom_start")}
+                                onChange={(next) => setCustomStartSec(next)}
+                                onCommit={(next) => setCustomStartSec(next)}
+                            />
+                            <span className="hs-type-muted">~</span>
+                            <AppNumberField
+                                value={customEndSec}
+                                unit="seconds"
+                                min={0}
+                                width={160}
+                                ariaLabel={tf("export_dialog_range_custom_end")}
+                                onChange={(next) => setCustomEndSec(next)}
+                                onCommit={(next) => setCustomEndSec(next)}
+                            />
+                            <span className="hs-type-caption">
+                                {tf("export_dialog_range_custom_unit_seconds")}
+                            </span>
                         </Flex>
+                    )}
 
-                        <Flex align="center" gap="2">
-                            <Text size="2" style={{ minWidth: 132 }}>
-                                {tAny("export_dialog_range")}
-                            </Text>
-                            <Select.Root
-                                value={rangeKind}
-                                onValueChange={(value) => setRangeKind(value as ExportRangeKind)}
-                            >
-                                <Select.Trigger
-                                    style={{ flex: 1 }}
-                                    onWheel={(event) => {
-                                        applySelectWheelChange({
-                                            event,
-                                            currentValue: rangeKind,
-                                            options: ["all", "custom"],
-                                            onChange: (next) =>
-                                                setRangeKind(next as ExportRangeKind),
-                                        });
-                                    }}
-                                />
-                                <Select.Content>
-                                    <Select.Item value="all">
-                                        {tAny("export_dialog_range_all")}
-                                    </Select.Item>
-                                    <Select.Item value="custom">
-                                        {tAny("export_dialog_range_custom")}
-                                    </Select.Item>
-                                </Select.Content>
-                            </Select.Root>
-                        </Flex>
+                    <AppField label={tf("export_dialog_format")}>
+                        <AppSegmentedControl
+                            size="sm"
+                            value={format}
+                            options={[
+                                { value: "wav", label: "WAV" },
+                                { value: "mp3", label: "MP3" },
+                                { value: "flac", label: "FLAC" },
+                            ]}
+                            onChange={(value) => handleFormatChange(value as ExportFormat)}
+                            ariaLabel={tf("export_dialog_format")}
+                        />
+                    </AppField>
 
-                        {rangeKind === "custom" && (
-                            <Flex gap="2" align="center">
-                                <Text size="2" style={{ minWidth: 132 }}>
-                                    {tAny("export_dialog_range_custom_label")}
-                                </Text>
-                                <TextField.Root
-                                    size="2"
-                                    type="number"
-                                    min={0}
-                                    step="0.001"
-                                    value={customStartSec}
-                                    onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                                        setCustomStartSec(event.target.value)
-                                    }
-                                    style={{ width: 160 }}
-                                />
-                                <Text size="2" color="gray">
-                                    ~
-                                </Text>
-                                <TextField.Root
-                                    size="2"
-                                    type="number"
-                                    min={0}
-                                    step="0.001"
-                                    value={customEndSec}
-                                    onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                                        setCustomEndSec(event.target.value)
-                                    }
-                                    style={{ width: 160 }}
-                                />
-                                <Text size="1" color="gray">
-                                    sec
-                                </Text>
-                            </Flex>
-                        )}
+                    <AppField label={tf("export_dialog_sample_rate")}>
+                        <AppSelect
+                            value={sampleRate}
+                            onValueChange={(value) => {
+                                setSampleRate(value);
+                                setSampleRateNotice("");
+                            }}
+                            options={sampleRateOptions(format).map((rate) => ({
+                                value: String(rate),
+                                label: `${rate} Hz`,
+                            }))}
+                        />
+                    </AppField>
 
-                        <Flex align="center" gap="2">
-                            <Text size="2" style={{ minWidth: 132 }}>
-                                {tAny("export_dialog_sample_rate")}
-                            </Text>
-                            <Select.Root
-                                value={sampleRate}
-                                onValueChange={(value) => setSampleRate(value)}
-                            >
-                                <Select.Trigger
-                                    style={{ flex: 1 }}
-                                    onWheel={(event) => {
-                                        applySelectWheelChange({
-                                            event,
-                                            currentValue: sampleRate,
-                                            options: [
-                                                "22050",
-                                                "32000",
-                                                "44100",
-                                                "48000",
-                                                "88200",
-                                                "96000",
-                                            ],
-                                            onChange: setSampleRate,
-                                        });
-                                    }}
-                                />
-                                <Select.Content>
-                                    <Select.Item value="22050">22050 Hz</Select.Item>
-                                    <Select.Item value="32000">32000 Hz</Select.Item>
-                                    <Select.Item value="44100">44100 Hz</Select.Item>
-                                    <Select.Item value="48000">48000 Hz</Select.Item>
-                                    <Select.Item value="88200">88200 Hz</Select.Item>
-                                    <Select.Item value="96000">96000 Hz</Select.Item>
-                                </Select.Content>
-                            </Select.Root>
-                        </Flex>
+                    {sampleRateNotice ? (
+                        <span
+                            className="hs-type-caption"
+                            style={{ color: "var(--qt-warning-text)" }}
+                        >
+                            {sampleRateNotice}
+                        </span>
+                    ) : null}
 
-                        <Flex align="center" gap="2">
-                            <Text size="2" style={{ minWidth: 132 }}>
-                                {tAny("export_dialog_bit_depth")}
-                            </Text>
-                            <Select.Root
-                                value={String(bitDepth)}
+                    {format !== "mp3" ? (
+                        <AppField label={tf("export_dialog_bit_depth")}>
+                            <AppSelect
+                                value={format === "wav" ? wavBitDepth : flacBitDepth}
                                 onValueChange={(value) => {
-                                    const parsed = Number(value);
-                                    if (parsed === 16 || parsed === 24 || parsed === 32) {
-                                        setBitDepth(parsed);
+                                    if (format === "wav") {
+                                        if (value === "i16" || value === "i24" || value === "f32") {
+                                            setWavBitDepth(value);
+                                        }
+                                    } else if (value === "i16" || value === "i24") {
+                                        setFlacBitDepth(value);
                                     }
                                 }}
-                            >
-                                <Select.Trigger
-                                    style={{ flex: 1 }}
-                                    onWheel={(event) => {
-                                        applySelectWheelChange({
-                                            event,
-                                            currentValue: String(bitDepth),
-                                            options: ["16", "24", "32"],
-                                            onChange: (next) => {
-                                                const parsed = Number(next);
-                                                if (
-                                                    parsed === 16 ||
-                                                    parsed === 24 ||
-                                                    parsed === 32
-                                                ) {
-                                                    setBitDepth(parsed);
+                                options={[
+                                    { value: "i16", label: "16-bit" },
+                                    { value: "i24", label: "24-bit" },
+                                    ...(format === "wav"
+                                        ? [{ value: "f32", label: "32-bit float" }]
+                                        : []),
+                                ]}
+                            />
+                        </AppField>
+                    ) : (
+                        <span className="hs-type-caption">
+                            {tf("export_dialog_mp3_bit_depth_note")}
+                        </span>
+                    )}
+
+                    <Flex align="center" gap="2" wrap="wrap">
+                        <AppButton size="sm" onClick={() => setEncoderOpen((prev) => !prev)}>
+                            {encoderOpen ? "▾" : "▸"} {tf("export_dialog_encoder_params")}
+                        </AppButton>
+                    </Flex>
+
+                    {encoderOpen && (
+                        <Flex direction="column" gap="3" pl="1">
+                            {format === "mp3" && (
+                                <>
+                                    <AppField label={tf("export_dialog_mp3_mode")}>
+                                        <AppSelect
+                                            value={mp3Mode}
+                                            onValueChange={(value) => {
+                                                if (value === "cbr" || value === "vbr") {
+                                                    setMp3Mode(value);
                                                 }
-                                            },
-                                        });
-                                    }}
-                                />
-                                <Select.Content>
-                                    <Select.Item value="16">16-bit</Select.Item>
-                                    <Select.Item value="24">24-bit</Select.Item>
-                                    <Select.Item value="32">32-bit</Select.Item>
-                                </Select.Content>
-                            </Select.Root>
-                        </Flex>
+                                            }}
+                                            options={[
+                                                {
+                                                    value: "vbr",
+                                                    label: tf("export_dialog_mp3_mode_vbr"),
+                                                },
+                                                {
+                                                    value: "cbr",
+                                                    label: tf("export_dialog_mp3_mode_cbr"),
+                                                },
+                                            ]}
+                                        />
+                                    </AppField>
 
-                        {mode === "project" ? (
-                            <>
-                                <Flex align="center" gap="2">
-                                    <Text size="2" style={{ minWidth: 132 }}>
-                                        {tAny("export_dialog_output_dir")}
-                                    </Text>
-                                    <TextField.Root
-                                        size="2"
-                                        value={projectOutputDir}
-                                        onFocus={(event) => {
-                                            setActiveInputKey("projectOutputDir");
-                                            activeInputRef.current =
-                                                event.target as HTMLInputElement;
-                                        }}
-                                        onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                                            setProjectOutputDir(event.target.value)
-                                        }
-                                        style={{ flex: 1 }}
-                                    />
-                                    <Button
-                                        variant="soft"
-                                        color="gray"
-                                        onClick={() => void browseProjectOutputDir()}
-                                    >
-                                        {tAny("export_dialog_browse")}
-                                    </Button>
-                                </Flex>
-
-                                <Flex align="center" gap="2">
-                                    <Text size="2" style={{ minWidth: 132 }}>
-                                        {tAny("export_dialog_project_file_name")}
-                                    </Text>
-                                    <TextField.Root
-                                        size="2"
-                                        value={projectFileName}
-                                        onFocus={(event) => {
-                                            setActiveInputKey("projectFileName");
-                                            activeInputRef.current =
-                                                event.target as HTMLInputElement;
-                                        }}
-                                        onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                                            setProjectFileName(event.target.value)
-                                        }
-                                        style={{ flex: 1 }}
-                                    />
-                                </Flex>
-
-                                <Flex gap="2" wrap="wrap" align="center">
-                                    <Text size="1" color="gray">
-                                        {tAny("export_pattern_placeholders")}
-                                    </Text>
-                                    {(["<ProjectName>", "<ProjectFolder>"] as const).map(
-                                        (token) => (
-                                            <Button
-                                                key={token}
-                                                size="1"
-                                                variant="ghost"
-                                                color="gray"
-                                                onClick={() => applyTokenToActiveInput(token)}
-                                            >
-                                                {token}
-                                            </Button>
-                                        ),
+                                    {mp3Mode === "cbr" ? (
+                                        <AppField label={tf("export_dialog_mp3_bitrate")}>
+                                            <AppSelect
+                                                value={String(mp3Bitrate)}
+                                                onValueChange={(value) =>
+                                                    setMp3Bitrate(Number(value))
+                                                }
+                                                options={MP3_BITRATES.map((rate) => ({
+                                                    value: String(rate),
+                                                    label: `${rate} kbps`,
+                                                }))}
+                                            />
+                                        </AppField>
+                                    ) : (
+                                        <AppField label={tf("export_dialog_mp3_quality")}>
+                                            <AppSelect
+                                                value={String(mp3Quality)}
+                                                onValueChange={(value) =>
+                                                    setMp3Quality(Number(value))
+                                                }
+                                                options={MP3_VBR_AVG_KBPS.map((avg, index) => ({
+                                                    value: String(index),
+                                                    label: `q${index} · ~${avg} kbps`,
+                                                }))}
+                                            />
+                                        </AppField>
                                     )}
-                                </Flex>
-                            </>
-                        ) : (
-                            <>
-                                <Flex align="center" gap="2">
-                                    <Text size="2" style={{ minWidth: 132 }}>
-                                        {tAny("export_dialog_output_dir")}
-                                    </Text>
-                                    <TextField.Root
-                                        size="2"
-                                        value={separatedOutputDir}
-                                        onFocus={(event) => {
-                                            setActiveInputKey("separatedOutputDir");
-                                            activeInputRef.current =
-                                                event.target as HTMLInputElement;
-                                        }}
-                                        onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                                            setSeparatedOutputDir(event.target.value)
-                                        }
-                                        style={{ flex: 1 }}
-                                    />
-                                    <Button
-                                        variant="soft"
-                                        color="gray"
-                                        onClick={() => void browseSeparatedOutputDir()}
-                                    >
-                                        {tAny("export_dialog_browse")}
-                                    </Button>
-                                </Flex>
 
-                                <Flex align="center" gap="2">
-                                    <Text size="2" style={{ minWidth: 132 }}>
-                                        {tAny("export_dialog_name_pattern")}
-                                    </Text>
-                                    <TextField.Root
-                                        size="2"
-                                        value={separatedNamePattern}
-                                        onFocus={(event) => {
-                                            setActiveInputKey("separatedNamePattern");
-                                            activeInputRef.current =
-                                                event.target as HTMLInputElement;
-                                        }}
-                                        onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                                            setSeparatedNamePattern(event.target.value)
-                                        }
-                                        style={{ flex: 1 }}
-                                    />
-                                </Flex>
-
-                                <Flex gap="2" wrap="wrap" align="center">
-                                    <Text size="1" color="gray">
-                                        {tAny("export_pattern_placeholders")}
-                                    </Text>
-                                    {[
-                                        "<ExportIndex>",
-                                        "<TrackIndex>",
-                                        "<TrackName>",
-                                        "<TrackType>",
-                                        "<TrackId>",
-                                        "<ProjectName>",
-                                        "<ProjectFolder>",
-                                    ].map((token) => (
-                                        <Button
-                                            key={token}
-                                            size="1"
-                                            variant="ghost"
-                                            color="gray"
-                                            onClick={() => applyTokenToActiveInput(token)}
-                                        >
-                                            {token}
-                                        </Button>
-                                    ))}
-                                </Flex>
-
-                                <div className="rounded border border-qt-border bg-qt-base p-2 max-h-[240px] overflow-y-auto">
-                                    <Text size="2" className="font-medium">
-                                        {tAny("export_dialog_targets")}
-                                    </Text>
-                                    <Flex gap="1" mt="2" wrap="wrap">
-                                        <Button
-                                            size="1"
-                                            variant="soft"
-                                            color="gray"
-                                            onClick={selectAllTargets}
-                                        >
-                                            {tAny("export_dialog_select_all")}
-                                        </Button>
-                                        <Button
-                                            size="1"
-                                            variant="soft"
-                                            color="gray"
-                                            onClick={selectExcludeMutedTargets}
-                                        >
-                                            {tAny("export_dialog_select_exclude_muted")}
-                                        </Button>
-                                        <Button
-                                            size="1"
-                                            variant="soft"
-                                            color="gray"
-                                            onClick={clearSelectedTargets}
-                                        >
-                                            {tAny("export_dialog_select_none")}
-                                        </Button>
-                                        <Button
-                                            size="1"
-                                            variant="soft"
-                                            color="gray"
-                                            onClick={selectAllSubTargets}
-                                            disabled={
-                                                !allTargets.some((target) => target.kind === "sub")
-                                            }
-                                        >
-                                            {tAny("export_dialog_select_all_subtracks")}
-                                        </Button>
+                                    <Flex direction="column" gap="2">
+                                        <span className="hs-type-label">
+                                            {tf("export_dialog_mp3_tags")}
+                                        </span>
+                                        <div className="grid grid-cols-2 gap-2">
+                                            {(
+                                                [
+                                                    ["title", "export_dialog_tag_title"],
+                                                    ["artist", "export_dialog_tag_artist"],
+                                                    ["album", "export_dialog_tag_album"],
+                                                    ["comment", "export_dialog_tag_comment"],
+                                                ] as const
+                                            ).map(([key, i18nKey]) => (
+                                                <label
+                                                    key={key}
+                                                    className="flex flex-col gap-1 text-qt-xs text-qt-text"
+                                                >
+                                                    <span className="hs-type-label">
+                                                        {tf(i18nKey)}
+                                                    </span>
+                                                    <TextField.Root
+                                                        size="1"
+                                                        value={mp3Tags[key] ?? ""}
+                                                        onChange={(
+                                                            event: ChangeEvent<HTMLInputElement>,
+                                                        ) =>
+                                                            setMp3Tags((prev) => ({
+                                                                ...prev,
+                                                                [key]: event.target.value,
+                                                            }))
+                                                        }
+                                                    />
+                                                </label>
+                                            ))}
+                                        </div>
                                     </Flex>
-                                    <Flex direction="column" gap="2" mt="2">
-                                        {targetGroups.map((group) => (
-                                            <div
-                                                key={group.id}
-                                                className="rounded border border-qt-border bg-qt-window px-2 py-2"
-                                            >
-                                                <Text size="1" color="gray">
-                                                    {group.title}
-                                                </Text>
+                                </>
+                            )}
+
+                            {format === "flac" && (
+                                <>
+                                    <Flex align="center" gap="2" wrap="wrap">
+                                        <span className="hs-type-label shrink-0">
+                                            {tf("export_dialog_flac_level")}
+                                        </span>
+                                        <AppSlider
+                                            value={flacLevel}
+                                            unit="integer"
+                                            min={FLAC_COMPRESSION_RANGE.min}
+                                            max={FLAC_COMPRESSION_RANGE.max}
+                                            ariaLabel={tf("export_dialog_flac_level")}
+                                            onChange={(next) => setFlacLevel(next)}
+                                        />
+                                        <AppSliderReadout>{flacLevel}</AppSliderReadout>
+                                    </Flex>
+                                    <span className="hs-type-caption">
+                                        {tf("export_dialog_flac_level_hint")}
+                                    </span>
+                                </>
+                            )}
+
+                            {((format === "wav" &&
+                                (wavBitDepth === "i16" || wavBitDepth === "i24")) ||
+                                format === "flac") && (
+                                <AppField label={tf("export_dialog_dither")}>
+                                    <AppSelect
+                                        value={dither}
+                                        onValueChange={(value) => {
+                                            if (value === "none" || value === "tpdf") {
+                                                setDither(value);
+                                            }
+                                        }}
+                                        options={[
+                                            {
+                                                value: "none",
+                                                label: tf("export_dialog_dither_none"),
+                                            },
+                                            {
+                                                value: "tpdf",
+                                                label: tf("export_dialog_dither_tpdf"),
+                                            },
+                                        ]}
+                                    />
+                                </AppField>
+                            )}
+
+                            <AppField label={tf("export_dialog_channel_mode")}>
+                                <AppSelect
+                                    value={channelMode}
+                                    onValueChange={(value) => {
+                                        if (value === "stereo" || value === "mono") {
+                                            setChannelMode(value);
+                                        }
+                                    }}
+                                    options={[
+                                        {
+                                            value: "stereo",
+                                            label: tf("export_dialog_channel_stereo"),
+                                        },
+                                        {
+                                            value: "mono",
+                                            label: tf("export_dialog_channel_mono"),
+                                        },
+                                    ]}
+                                />
+                            </AppField>
+                        </Flex>
+                    )}
+
+                    {mode === "project" ? (
+                        <>
+                            <Flex align="center" gap="2" wrap="wrap">
+                                <span className="hs-type-label shrink-0">
+                                    {tf("export_dialog_output_dir")}
+                                </span>
+                                <TextField.Root
+                                    size="2"
+                                    value={projectOutputDir}
+                                    onFocus={(event) => {
+                                        setActiveInputKey("projectOutputDir");
+                                        activeInputRef.current = event.target as HTMLInputElement;
+                                    }}
+                                    onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                                        setProjectOutputDir(event.target.value)
+                                    }
+                                    style={{ flex: 1 }}
+                                />
+                                <AppButton size="sm" onClick={() => void browseProjectOutputDir()}>
+                                    {tf("export_dialog_browse")}
+                                </AppButton>
+                            </Flex>
+
+                            <AppField label={tf("export_dialog_project_file_name")}>
+                                <TextField.Root
+                                    size="2"
+                                    value={projectFileName}
+                                    onFocus={(event) => {
+                                        setActiveInputKey("projectFileName");
+                                        activeInputRef.current = event.target as HTMLInputElement;
+                                    }}
+                                    onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                                        setProjectFileName(event.target.value)
+                                    }
+                                />
+                            </AppField>
+
+                            <Flex gap="2" wrap="wrap" align="center">
+                                <span className="hs-type-caption">
+                                    {tf("export_pattern_placeholders")}
+                                </span>
+                                {(["<ProjectName>", "<ProjectFolder>"] as const).map((token) => (
+                                    <AppButton
+                                        key={token}
+                                        size="sm"
+                                        onClick={() => applyTokenToActiveInput(token)}
+                                    >
+                                        {token}
+                                    </AppButton>
+                                ))}
+                            </Flex>
+
+                            {examplePath ? (
+                                <span
+                                    className="hs-type-muted"
+                                    style={{ userSelect: "text", wordBreak: "break-all" }}
+                                >
+                                    {tf("export_dialog_example_path").replace(
+                                        "{path}",
+                                        examplePath,
+                                    )}
+                                </span>
+                            ) : null}
+                        </>
+                    ) : (
+                        <>
+                            <Flex align="center" gap="2" wrap="wrap">
+                                <span className="hs-type-label shrink-0">
+                                    {tf("export_dialog_output_dir")}
+                                </span>
+                                <TextField.Root
+                                    size="2"
+                                    value={separatedOutputDir}
+                                    onFocus={(event) => {
+                                        setActiveInputKey("separatedOutputDir");
+                                        activeInputRef.current = event.target as HTMLInputElement;
+                                    }}
+                                    onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                                        setSeparatedOutputDir(event.target.value)
+                                    }
+                                    style={{ flex: 1 }}
+                                />
+                                <AppButton
+                                    size="sm"
+                                    onClick={() => void browseSeparatedOutputDir()}
+                                >
+                                    {tf("export_dialog_browse")}
+                                </AppButton>
+                            </Flex>
+
+                            <AppField label={tf("export_dialog_name_pattern")}>
+                                <TextField.Root
+                                    size="2"
+                                    value={separatedNamePattern}
+                                    onFocus={(event) => {
+                                        setActiveInputKey("separatedNamePattern");
+                                        activeInputRef.current = event.target as HTMLInputElement;
+                                    }}
+                                    onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                                        setSeparatedNamePattern(event.target.value)
+                                    }
+                                />
+                            </AppField>
+
+                            <Flex gap="2" wrap="wrap" align="center">
+                                <span className="hs-type-caption">
+                                    {tf("export_pattern_placeholders")}
+                                </span>
+                                {[
+                                    "<ExportIndex>",
+                                    "<TrackIndex>",
+                                    "<TrackName>",
+                                    "<TrackType>",
+                                    "<TrackId>",
+                                    "<ProjectName>",
+                                    "<ProjectFolder>",
+                                ].map((token) => (
+                                    <AppButton
+                                        key={token}
+                                        size="sm"
+                                        onClick={() => applyTokenToActiveInput(token)}
+                                    >
+                                        {token}
+                                    </AppButton>
+                                ))}
+                            </Flex>
+
+                            {examplePath ? (
+                                <span
+                                    className="hs-type-muted"
+                                    style={{ userSelect: "text", wordBreak: "break-all" }}
+                                >
+                                    {tf("export_dialog_example_path").replace(
+                                        "{path}",
+                                        examplePath,
+                                    )}
+                                </span>
+                            ) : null}
+
+                            {/*
+                             * 外层不滚、内层滚：对话框 body 本身就是
+                             * `overflow-y-auto`，这里再叠一个 `max-h-[240px]` 的
+                             * 滚动盒，表单变高时就会出现两条竖直滚动条。改为参与
+                             * 表单的 flex 布局（AppForm 已是 flex 列），让它吃掉
+                             * 剩余高度。
+                             */}
+                            <div className="hs-scroll-gutter min-h-0 flex-1 overflow-y-auto rounded border border-qt-border bg-qt-base p-2">
+                                <span className="hs-type-label font-semibold">
+                                    {tf("export_dialog_targets")}
+                                </span>
+                                <Flex gap="1" mt="2" wrap="wrap">
+                                    <AppButton size="sm" onClick={selectAllTargets}>
+                                        {tf("export_dialog_select_all")}
+                                    </AppButton>
+                                    <AppButton size="sm" onClick={clearSelectedTargets}>
+                                        {tf("export_dialog_select_none")}
+                                    </AppButton>
+                                    <AppButton
+                                        size="sm"
+                                        onClick={selectAllSubTargets}
+                                        disabled={
+                                            !allTargets.some((target) => target.kind === "sub")
+                                        }
+                                    >
+                                        {tf("export_dialog_select_all_subtracks")}
+                                    </AppButton>
+                                    <AppButton size="sm" onClick={selectExcludeMutedTargets}>
+                                        {tf("export_dialog_select_exclude_muted")}
+                                    </AppButton>
+                                </Flex>
+                                <Flex direction="column" gap="2" mt="2">
+                                    {targetGroups.map((group) => (
+                                        <div
+                                            key={group.id}
+                                            className="rounded border border-qt-border bg-qt-window px-2 py-2"
+                                        >
+                                            <span className="hs-type-label">{group.title}</span>
+                                            <AppForm booleanRow="leading">
                                                 <Flex direction="column" gap="1" mt="1">
                                                     {group.options.map((target) => (
-                                                        <label
+                                                        <AppSwitchRow
                                                             key={target.id}
-                                                            className="flex items-center gap-2 text-xs text-qt-text cursor-pointer"
-                                                        >
-                                                            <input
-                                                                type="checkbox"
-                                                                checked={selectedTargetIds.includes(
-                                                                    target.id,
-                                                                )}
-                                                                onChange={() =>
-                                                                    toggleTarget(target.id)
-                                                                }
-                                                            />
-                                                            <span>{target.label}</span>
-                                                        </label>
+                                                            control="checkbox"
+                                                            label={target.label}
+                                                            checked={selectedTargetIds.includes(
+                                                                target.id,
+                                                            )}
+                                                            onCheckedChange={() =>
+                                                                toggleTarget(target.id)
+                                                            }
+                                                        />
                                                     ))}
                                                 </Flex>
-                                            </div>
-                                        ))}
-                                    </Flex>
-                                </div>
-                            </>
-                        )}
-
-                        {errorText ? (
-                            <Text size="2" color="red">
-                                {errorText}
-                            </Text>
-                        ) : null}
-
-                        {shouldShowProgress ? (
-                            <div className="rounded border border-qt-border bg-qt-window p-2">
-                                <ProgressBar
-                                    percentage={displayProgress}
-                                    label={progressLabel}
-                                    completed={exportCompleted}
-                                />
+                                            </AppForm>
+                                        </div>
+                                    ))}
+                                </Flex>
                             </div>
-                        ) : null}
-                    </Flex>
+                        </>
+                    )}
 
-                    <Flex justify="end" gap="2" mt="4">
-                        <Button variant="soft" color="gray" onClick={() => void handleCancel()}>
-                            {tAny("cancel")}
-                        </Button>
-                        <Button
-                            onClick={() => {
-                                void submitExport();
-                            }}
-                            disabled={session.busy || submitting}
-                        >
-                            {tAny("menu_export_audio")}
-                        </Button>
-                    </Flex>
-                </Dialog.Content>
-            </Dialog.Root>
-            <Dialog.Root
+                    {errorText ? (
+                        <span className="hs-type-body" style={{ color: "var(--qt-danger-text)" }}>
+                            {errorText}
+                        </span>
+                    ) : null}
+
+                    {shouldShowProgress ? (
+                        <div className="rounded border border-qt-border bg-qt-window p-2">
+                            <ProgressBar
+                                percentage={displayProgress}
+                                label={progressLabel}
+                                completed={exportCompleted}
+                                /*
+                                 * 长任务必须能取消：一次多目标导出可能跑几分钟，
+                                 * 而进度区此前只有读数、没有出口。后端本来就有
+                                 * `cancel_export_audio`（页脚的取消也走它），
+                                 * 这里只是把它接到进度条上。
+                                 */
+                                showCancel={!exportCompleted && exportProgress.active}
+                                onCancel={() => void cancelRunningExport()}
+                            />
+                        </div>
+                    ) : null}
+                </AppForm>
+            </AppDialog>
+            <AppDialog
                 open={conflictDialog.open}
                 onOpenChange={(open) => {
                     if (!open) {
@@ -1255,14 +1939,13 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
                         resolver?.({ choice: "cancel", applyAll: false });
                     }
                 }}
-            >
-                <Dialog.Content style={{ maxWidth: 620 }}>
-                    <Dialog.Title>
-                        {conflictDialog.kind === "source-path"
-                            ? tAny("export_conflict_source_title")
-                            : tAny("export_conflict_exists_title")}
-                    </Dialog.Title>
-                    <Dialog.Description
+                title={
+                    conflictDialog.kind === "source-path"
+                        ? tf("export_conflict_source_title")
+                        : tf("export_conflict_exists_title")
+                }
+                message={
+                    <span
                         style={{
                             userSelect: "text",
                             wordBreak: "break-all",
@@ -1270,67 +1953,84 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
                         }}
                     >
                         {conflictDialog.kind === "source-path"
-                            ? tAny("export_conflict_source_desc")
-                            : tAny("export_conflict_exists_desc")}
+                            ? tf("export_conflict_source_desc")
+                            : tf("export_conflict_exists_desc")}
                         {"\n"}
                         {conflictDialog.path}
-                    </Dialog.Description>
-                    <label className="flex items-center gap-2 text-sm mt-3">
-                        <input
-                            type="checkbox"
-                            checked={conflictDialog.applyAll}
-                            onChange={(event) =>
-                                setConflictDialog((prev) => ({
-                                    ...prev,
-                                    applyAll: event.target.checked,
-                                }))
-                            }
-                        />
-                        <span>{tAny("export_conflict_apply_all")}</span>
-                    </label>
-                    <Flex justify="end" gap="2" mt="4">
-                        <Button
-                            variant={conflictDialog.kind === "source-path" ? "solid" : "soft"}
-                            color={conflictDialog.kind === "source-path" ? "amber" : "gray"}
-                            onClick={() => {
-                                const resolver = conflictResolverRef.current;
-                                conflictResolverRef.current = null;
-                                setConflictDialog((prev) => ({ ...prev, open: false }));
-                                resolver?.({ choice: "skip", applyAll: conflictDialog.applyAll });
-                            }}
-                        >
-                            {tAny("export_conflict_skip")}
-                        </Button>
-                        <Button
-                            variant="soft"
-                            color="red"
-                            onClick={() => {
-                                const resolver = conflictResolverRef.current;
-                                conflictResolverRef.current = null;
-                                setConflictDialog((prev) => ({ ...prev, open: false }));
-                                resolver?.({ choice: "cancel", applyAll: false });
-                            }}
-                        >
-                            {tAny("export_conflict_cancel")}
-                        </Button>
-                        <Button
-                            variant={conflictDialog.kind === "source-path" ? "soft" : "solid"}
-                            color={conflictDialog.kind === "source-path" ? "gray" : "blue"}
-                            onClick={() => {
-                                const resolver = conflictResolverRef.current;
-                                conflictResolverRef.current = null;
-                                setConflictDialog((prev) => ({ ...prev, open: false }));
-                                resolver?.({
-                                    choice: "overwrite",
-                                    applyAll: conflictDialog.applyAll,
-                                });
-                            }}
-                        >
-                            {tAny("export_conflict_overwrite")}
-                        </Button>
-                    </Flex>
-                </Dialog.Content>
-            </Dialog.Root>
+                    </span>
+                }
+                /*
+                 * 只有 source-path 那一类是**不可逆的数据丢失**（导出目标与工程
+                 * 媒体同路径，覆写不可逆），给它 danger；"目标已存在"用 skip 就能
+                 * 绕开，属于可恢复情形，保持默认样式 —— 到处报警等于没有报警。
+                 */
+                tone={conflictDialog.kind === "source-path" ? "danger" : "default"}
+                size="lg"
+                /*
+                 * Enter 的默认动作必须显式指定。
+                 *
+                 * 壳的默认规则是"最后一个非危险动作"，即 overwrite。但 source-path
+                 * 一类的文案是**数据丢失警告**（导出目标与工程媒体同路径，覆写不可
+                 * 逆）—— 那种情形下让 Enter 直接覆写是危险的默认值。这一类把默认
+                 * 动作钉在 skip 上。
+                 */
+                defaultActionId={conflictDialog.kind === "source-path" ? "skip" : "overwrite"}
+                actions={[
+                    {
+                        id: "skip",
+                        label: tf("export_conflict_skip"),
+                        intent: conflictDialog.kind === "source-path" ? "primary" : undefined,
+                        autoClose: false,
+                        onClick: () => {
+                            const resolver = conflictResolverRef.current;
+                            conflictResolverRef.current = null;
+                            setConflictDialog((prev) => ({ ...prev, open: false }));
+                            resolver?.({ choice: "skip", applyAll: conflictDialog.applyAll });
+                        },
+                    },
+                    {
+                        id: "cancel",
+                        label: tf("export_conflict_cancel"),
+                        intent: "danger",
+                        autoClose: false,
+                        onClick: () => {
+                            const resolver = conflictResolverRef.current;
+                            conflictResolverRef.current = null;
+                            setConflictDialog((prev) => ({ ...prev, open: false }));
+                            resolver?.({ choice: "cancel", applyAll: false });
+                        },
+                    },
+                    {
+                        id: "overwrite",
+                        label: tf("export_conflict_overwrite"),
+                        intent: conflictDialog.kind === "source-path" ? undefined : "primary",
+                        autoClose: false,
+                        onClick: () => {
+                            const resolver = conflictResolverRef.current;
+                            conflictResolverRef.current = null;
+                            setConflictDialog((prev) => ({ ...prev, open: false }));
+                            resolver?.({
+                                choice: "overwrite",
+                                applyAll: conflictDialog.applyAll,
+                            });
+                        },
+                    },
+                ]}
+            >
+                <AppForm booleanRow="leading">
+                    <AppSwitchRow
+                        control="checkbox"
+                        label={tf("export_conflict_apply_all")}
+                        checked={conflictDialog.applyAll}
+                        onCheckedChange={(applyAll) =>
+                            setConflictDialog((prev) => ({
+                                ...prev,
+                                applyAll,
+                            }))
+                        }
+                    />
+                </AppForm>
+            </AppDialog>
         </>
     );
 }

@@ -1,6 +1,6 @@
 import { test } from "vitest";
 
-import reducer from "./sessionSlice.js";
+import reducer, { setClipLength, setClipSourceRange } from "./sessionSlice.js";
 import {
     selectClipRemote,
     selectTrackRemote,
@@ -109,6 +109,114 @@ test("features/session/sessionSlice.optimistic.test.ts scripted checks", async (
         assertEqual(next.selectedTrackId, "track-b", "track selection updates on pending");
     }
 
+    // ── selectTrackRemote.fulfilled 的 applySelectedClip 闸门 ────────────────
+    //
+    // 【为什么必须在这里锁住】「点击空白取消选中」是**纯本地**的（后端仍记着旧的
+    // `selected_clip_id`）。若 `selectTrackRemote` 以纯字符串派发，fulfilled 会拿
+    // 后端快照把刚清掉的选中**异步复活** —— 该缺陷真实发生过两次：`019e93ed`
+    // 修好，内核补全 `464a78bb` 在新调用点写成纯字符串又静默解除。
+    // 这两个用例是该缺陷最便宜的守卫（纯 reducer，无 DOM）。
+    {
+        // 纯字符串 = 旧行为：恢复后端记住的 clip（这正是缺陷的机制）。
+        const pendingState = reducer(
+            createState(),
+            selectTrackRemote.pending("req-track-restore", "track-b"),
+        );
+        const next = reducer(
+            { ...pendingState, selectedClipId: null },
+            selectTrackRemote.fulfilled(
+                {
+                    ok: true,
+                    // `applyTimelineTracksOnly` 会读 `timeline.tracks`（后端快照形状，
+                    // 蛇形命名）。这里给最小合法载荷，只用于让该分支可执行。
+                    tracks: [
+                        {
+                            id: "track-a",
+                            name: "Track A",
+                            muted: false,
+                            solo: false,
+                            volume: 1,
+                            compose_enabled: false,
+                            pitch_analysis_algo: "nsf_hifigan_onnx",
+                            color: "#4f7cff",
+                        },
+                        {
+                            id: "track-b",
+                            name: "Track B",
+                            muted: false,
+                            solo: false,
+                            volume: 1,
+                            compose_enabled: false,
+                            pitch_analysis_algo: "nsf_hifigan_onnx",
+                            color: "#ff7a00",
+                        },
+                    ],
+                    clips: [],
+                    bpm: 120,
+                    playhead_sec: 0,
+                    selected_track_id: "track-b",
+                    selected_clip_id: "clip-a",
+                },
+                "req-track-restore",
+                "track-b",
+            ),
+        );
+        assertEqual(
+            next.selectedClipId,
+            "clip-a",
+            "plain-string arg restores the backend-remembered clip",
+        );
+    }
+
+    {
+        // 对象形式 + applySelectedClip:false = 契约：不得恢复（保住本地清空）。
+        const pendingState = reducer(
+            createState(),
+            selectTrackRemote.pending("req-track-preserve", "track-b"),
+        );
+        const next = reducer(
+            { ...pendingState, selectedClipId: null },
+            selectTrackRemote.fulfilled(
+                {
+                    ok: true,
+                    // `applyTimelineTracksOnly` 会读 `timeline.tracks`（后端快照形状，
+                    // 蛇形命名）。这里给最小合法载荷，只用于让该分支可执行。
+                    tracks: [
+                        {
+                            id: "track-a",
+                            name: "Track A",
+                            muted: false,
+                            solo: false,
+                            volume: 1,
+                            compose_enabled: false,
+                            pitch_analysis_algo: "nsf_hifigan_onnx",
+                            color: "#4f7cff",
+                        },
+                        {
+                            id: "track-b",
+                            name: "Track B",
+                            muted: false,
+                            solo: false,
+                            volume: 1,
+                            compose_enabled: false,
+                            pitch_analysis_algo: "nsf_hifigan_onnx",
+                            color: "#ff7a00",
+                        },
+                    ],
+                    clips: [],
+                    bpm: 120,
+                    playhead_sec: 0,
+                    selected_track_id: "track-b",
+                    selected_clip_id: "clip-a",
+                },
+                "req-track-preserve",
+                { trackId: "track-b", applySelectedClip: false },
+            ),
+        );
+        assertEqual(next.selectedClipId, null, "applySelectedClip:false keeps the local deselect");
+        assertEqual(next.selectedTrackId, "track-b", "track still switches");
+    }
+
     {
         const next = reducer(
             createState(),
@@ -143,6 +251,18 @@ test("features/session/sessionSlice.optimistic.test.ts scripted checks", async (
         );
         assertEqual(next.tracks[0].muted, true, "track mute updates on pending");
         assertEqual(next.tracks[0].color, "#00ffaa", "track color updates on pending");
+
+        // 失败：保留乐观值并给出可见反馈（不得静默吞掉）。
+        const rejected = reducer(
+            next,
+            setTrackStateRemote.rejected(new Error("boom"), "req-track-state", {
+                trackId: "track-a",
+                muted: true,
+                color: "#00ffaa",
+            }),
+        );
+        assertEqual(rejected.tracks[0].muted, true, "track mute stays optimistic on rejection");
+        assertEqual(rejected.status, "Track edit rejected", "track rejection is surfaced");
     }
 
     {
@@ -151,7 +271,7 @@ test("features/session/sessionSlice.optimistic.test.ts scripted checks", async (
             setClipStateRemote.pending("req-clip-state", {
                 clipId: "clip-a",
                 name: "Renamed",
-                gain: 1.5,
+                takeGain: 1.5,
                 fadeOutShape: 6,
                 fadeOutDir: 0.35,
             }),
@@ -163,18 +283,119 @@ test("features/session/sessionSlice.optimistic.test.ts scripted checks", async (
     }
 
     {
+        // 载荷键名带层 ⇒ 状态字段按层落位：itemGain 只写 `clip_gain`。
+        // 这条断言就是"两个旋钮互为镜像"的客户端一侧回归测试。
+        const next = reducer(
+            createState(),
+            setClipStateRemote.pending("req-clip-state-item", {
+                clipId: "clip-a",
+                itemGain: 4,
+            }),
+        );
+        assertEqual(next.clips[0].clip_gain, 4, "item gain lands on clip_gain");
+        assertEqual(next.clips[0].gain, 1, "item gain never touches the take layer");
+    }
+
+    {
+        /*
+         * “同步编辑所有 Take”是**相对**语义：移动 / 拉伸只改容器，不得把
+         * inactive Take 的源窗口重置成 active 的；Slip / trim 只把位移按各
+         * Take 自己的速率平移过去。
+         */
+        const multi = createState();
+        const clip = multi.clips[0]!;
+        clip.loopEnabled = false;
+        clip.lengthSec = 2;
+        clip.sourceStartSec = 10;
+        clip.sourceEndSec = 12;
+        clip.playbackRate = 1;
+        clip.clipPlaybackRate = 1;
+        clip.activeTakeId = "t1";
+        clip.takes = [
+            {
+                id: "t1",
+                name: "A",
+                gain: 1,
+                sourceStartSec: 10,
+                sourceEndSec: 12,
+                playbackRate: 1,
+                reversed: false,
+                loopEnabled: false,
+                channelMode: 0,
+            },
+            {
+                id: "t2",
+                name: "B",
+                gain: 1,
+                sourceStartSec: 100,
+                sourceEndSec: 104,
+                playbackRate: 2,
+                reversed: false,
+                loopEnabled: false,
+                channelMode: 0,
+            },
+        ];
+        multi.syncEditsAcrossTakes = true;
+
+        const stretched = reducer(
+            multi,
+            setClipsStateBulkRemote.pending("req-stretch", {
+                updates: [{ clipId: "clip-a", lengthSec: 2.5 }],
+                checkpoint: true,
+            }),
+        );
+        assertEqual(
+            [
+                stretched.clips[0]!.takes![1]!.sourceStartSec,
+                stretched.clips[0]!.takes![1]!.sourceEndSec,
+            ],
+            [100, 104],
+            "container edit leaves inactive take windows alone",
+        );
+
+        const slipped = reducer(
+            stretched,
+            setClipSourceRange({ clipId: "clip-a", sourceStartSec: 10.5, sourceEndSec: 12.5 }),
+        );
+        assertEqual(
+            [
+                slipped.clips[0]!.takes![1]!.sourceStartSec,
+                slipped.clips[0]!.takes![1]!.sourceEndSec,
+            ],
+            [101, 105],
+            "slip shifts inactive windows by its own rate",
+        );
+
+        const trimmed = reducer(
+            reducer(slipped, setClipLength({ clipId: "clip-a", lengthSec: 1.5 })),
+            setClipSourceRange({ clipId: "clip-a", sourceStartSec: 11, sourceEndSec: 12.5 }),
+        );
+        assertEqual(
+            [
+                trimmed.clips[0]!.takes![1]!.sourceStartSec,
+                trimmed.clips[0]!.takes![1]!.sourceEndSec,
+            ],
+            [102, 105],
+            "left trim moves the forward inactive take's start only",
+        );
+    }
+
+    {
         const next = reducer(
             createState(),
             setClipsStateBulkRemote.pending("req-clips-bulk", {
                 updates: [
                     { clipId: "clip-a", muted: true },
-                    { clipId: "clip-b", gain: 0.5 },
+                    { clipId: "clip-a", itemGain: 2 },
+                    { clipId: "clip-b", takeGain: 0.5 },
                 ],
                 checkpoint: false,
             }),
         );
         assertEqual(next.clips[0].muted, true, "bulk mute updates on pending");
-        assertEqual(next.clips[1].gain, 0.5, "bulk gain updates on pending");
+        assertEqual(next.clips[0].clip_gain, 2, "bulk item gain lands on clip_gain");
+        assertEqual(next.clips[0].gain, 1, "bulk item gain never touches the take layer");
+        assertEqual(next.clips[1].gain, 0.5, "bulk take gain updates on pending");
     }
 
     {
@@ -272,6 +493,7 @@ test("features/session/sessionSlice.optimistic.test.ts scripted checks", async (
                 playbackRate: 1,
                 reversed: false,
                 loopEnabled: false,
+                channelMode: 0,
                 midiFillGaps: false,
             },
             {
@@ -283,6 +505,7 @@ test("features/session/sessionSlice.optimistic.test.ts scripted checks", async (
                 playbackRate: 2,
                 reversed: false,
                 loopEnabled: false,
+                channelMode: 0,
                 midiFillGaps: false,
             },
         ];

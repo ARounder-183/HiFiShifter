@@ -2,7 +2,11 @@ import { test } from "vitest";
 
 import type { ClipInfo, ClipTakeInfo } from "../../../features/session/sessionTypes";
 import type { WaveformSceneClip } from "../../../waveform/sceneBuilder";
-import { expandClipToTakeSceneClips } from "./takeLanes.ts";
+import {
+    clipToSceneClip,
+    expandClipToTakeSceneClips,
+    resolveTakeLaneLayouts,
+} from "./takeLanes.ts";
 
 test("timeline/takeLanes.test.ts scripted checks", async () => {
     function assertEqual(actual: unknown, expected: unknown, label: string): void {
@@ -31,6 +35,7 @@ test("timeline/takeLanes.test.ts scripted checks", async () => {
             playbackRate: 1,
             reversed: false,
             loopEnabled: false,
+            channelMode: 0,
             ...overrides,
         };
     }
@@ -50,6 +55,7 @@ test("timeline/takeLanes.test.ts scripted checks", async () => {
             playbackRate: 1,
             reversed: false,
             loopEnabled: false,
+            channelMode: 0,
             snapOffsetSec: 0,
             fadeInSec: 0,
             fadeOutSec: 0,
@@ -125,14 +131,18 @@ test("timeline/takeLanes.test.ts scripted checks", async () => {
         ),
         "three-take clip",
     );
+    /*
+     * **等高**（I406）：50px / 3 条 = 16px 一条，余下的 2px 留在 body 底部。
+     * 旧实现把最后一条拉高到 18px —— 那会让同一音高在不同 lane 落在不同 y。
+     */
     assertEqual(
         remainder.map((entry) => [entry.laneTopPx, entry.laneHeightPx]),
         [
             [0, 16],
             [16, 16],
-            [32, 18],
+            [32, 16],
         ],
-        "the last lane absorbs the body height remainder",
+        "all lanes are the same height; the remainder stays at the bottom",
     );
 
     const slipped = requireExpanded(
@@ -205,14 +215,21 @@ test("timeline/takeLanes.test.ts scripted checks", async () => {
         expandClipToTakeSceneClips(
             clip({
                 takes: [
-                    take({ id: "midi", name: "MIDI take" }),
+                    take({
+                        id: "midi",
+                        name: "MIDI take",
+                        // 音符内容才是"这是 MIDI take"的判据（`takeLanes.isAudioTake`）。
+                        midiNoteData: [
+                            { startSec: 0, endSec: 1, note: 60, velocity: 100, channel: 0 },
+                        ],
+                    }),
                     take({ id: "t2", sourcePath: "/b.wav" }),
                     take({ id: "t3", sourcePath: "/c.wav" }),
                 ],
                 activeTakeId: "midi",
             }),
             true,
-            40,
+            45,
         ),
         "midi-active clip",
     );
@@ -241,4 +258,109 @@ test("timeline/takeLanes.test.ts scripted checks", async () => {
         ],
         "clip-level fades, mute and length carry over to every lane",
     );
+
+    // 插件占位：宿主枚举出的 take **不带** sourcePath（PCM 只能经 ARA 授权取得），
+    // 但它们仍是音频 take —— lane 必须展开，否则用户看不到"这个 item 有几个 take"。
+    assertEqual(
+        resolveTakeLaneLayouts(
+            clip({
+                takes: [take({ id: "h1" }), take({ id: "h2" }), take({ id: "h3" })],
+                activeTakeId: "h2",
+            }),
+            true,
+            45,
+        )?.map((lane) => [lane.takeId, lane.inactive]),
+        [
+            ["h1", true],
+            ["h2", false],
+            ["h3", true],
+        ],
+        "host takes without a source path still get lanes",
+    );
+
+    // MIDI Take 与音频 Take 平级：即使一条音频都没有，lane 布局也必须列出全部
+    // MIDI Take（音符预览由时间轴画布细节层绘制，不经过波形面）。
+    assertEqual(
+        resolveTakeLaneLayouts(
+            clip({
+                takes: [
+                    take({ id: "m1", midiContentKind: "midi_take", midiTakeNoteCount: 1 }),
+                    take({ id: "m2", midiContentKind: "midi_take", midiTakeNoteCount: 1 }),
+                ],
+                activeTakeId: "m1",
+            }),
+            true,
+            40,
+        )?.map((lane) => [lane.takeId, lane.inactive]),
+        [
+            ["m1", false],
+            ["m2", true],
+        ],
+        "MIDI-only clips still get take lanes",
+    );
+});
+
+test("waveform amplitudes include the item layer and every take's own gain", () => {
+    const base = (overrides: Partial<ClipInfo>): ClipInfo =>
+        ({
+            id: "c",
+            trackId: "t",
+            name: "c",
+            startSec: 0,
+            lengthSec: 1,
+            color: "blue",
+            gain: 1,
+            clip_gain: 1,
+            muted: false,
+            sourceStartSec: 0,
+            sourceEndSec: 1,
+            playbackRate: 1,
+            reversed: false,
+            loopEnabled: false,
+            channelMode: 0,
+            snapOffsetSec: 0,
+            fadeInSec: 0,
+            fadeOutSec: 0,
+            fadeInShape: 0,
+            fadeOutShape: 0,
+            fadeInDir: 0,
+            fadeOutDir: 0,
+            ...overrides,
+        }) as ClipInfo;
+    const takes = [
+        {
+            id: "a",
+            name: "A",
+            gain: 0.5,
+            sourcePath: "/a.wav",
+            sourceStartSec: 0,
+            sourceEndSec: 1,
+            playbackRate: 1,
+            reversed: false,
+            loopEnabled: false,
+            channelMode: 0,
+        },
+        {
+            id: "b",
+            name: "B",
+            gain: -0.25,
+            sourcePath: "/b.wav",
+            sourceStartSec: 0,
+            sourceEndSec: 1,
+            playbackRate: 1,
+            reversed: false,
+            loopEnabled: false,
+            channelMode: 0,
+        },
+    ] as ClipTakeInfo[];
+    const clip = base({ gain: -0.5, clip_gain: 2, takes, activeTakeId: "a", sourcePath: "/a.wav" });
+    const single = clipToSceneClip(clip);
+    if (single?.amplitudeGain !== 1) throw new Error("single lane must be |2 × -0.5| = 1");
+    const expanded = expandClipToTakeSceneClips(clip, true, 40);
+    const amplitudes = expanded?.map((entry) => entry.amplitudeGain);
+    if (JSON.stringify(amplitudes) !== JSON.stringify([1, 0.5])) {
+        throw new Error(
+            "multi lanes must be |item × each take|, got " + JSON.stringify(amplitudes),
+        );
+    }
 });

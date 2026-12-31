@@ -46,6 +46,7 @@ test("utils/timelineSnapping.test.ts scripted checks", async () => {
             playbackRate: 1,
             reversed: false,
             loopEnabled: false,
+            channelMode: 0,
             snapOffsetSec: 0,
             fadeInSec: 0,
             fadeOutSec: 0,
@@ -68,6 +69,7 @@ test("utils/timelineSnapping.test.ts scripted checks", async () => {
             playbackRate: 1,
             reversed: false,
             loopEnabled: false,
+            channelMode: 0,
             snapOffsetSec: 0,
             fadeInSec: 0,
             fadeOutSec: 0,
@@ -394,5 +396,190 @@ test("utils/timelineSnapping.test.ts scripted checks", async () => {
         assertTrue(zeroOffset.edgeSide === "start", "zero offset keeps dual-edge behavior");
     }
 
+    // ── 调用方补充的"冻结候选"（extraCandidates）──
+    //
+    // 【为什么需要】交叉点抓手一次拖动两侧 clip，而用户想对齐的正是这两个 clip 的
+    // 边界（前块的终止位置、后块的起始位置）。那两个 clip 自己会随拖动移动，作为
+    // **实时**候选会让吸附追着自己的尾巴跑（实测反向模式：目标随指针漂移，落点比
+    // 目标偏 0.14s）。因此调用方把它们排除出实时边界，再用本字段给出按下时冻结的
+    // 边界——两者必须共用同一套距离/优先级判定。
+    {
+        const frozenCtx = (
+            extra?: TimelineSnapContext["extraCandidates"],
+        ): TimelineSnapContext => ({
+            settings: {
+                ...createDefaultTimelineSnapSettings(),
+                snapClipsToGrid: true,
+                snapClipEdges: false,
+                snapClipSnapOffset: false,
+                snapClipsToSelectionMarkersCursor: false,
+                snapClipsToSourceMedia: false,
+                snapDistancePx: 12,
+            },
+            grid: "1/4",
+            bpm: 120,
+            beatsPerBar: 4,
+            tempoMap: null,
+            pxPerSec: 100,
+            // 只有被排除的两个 clip：实时边界一个候选都不剩。
+            clips: [clips[0], clips[1]],
+            tracks: [track],
+            selectedClipIds: [],
+            playheadSec: 0,
+            object: "clip",
+            excludeClipIds: new Set([clips[0].id, clips[1].id]),
+            extraCandidates: extra,
+        });
+
+        // 无冻结候选：只有一个远离任何网格线的时间点 → 不吸附。
+        const bare = snapTimelinePosition(frozenCtx(), 5.21);
+        assertTrue(!bare.snapped, "no candidates at all → no snap");
+
+        // 给出冻结边界（前块终点 = 5.2）→ 吸附到它（网格 0.5s 距 0.21s=21px 超距）。
+        const frozen = snapTimelinePosition(
+            frozenCtx([
+                { sec: 5.2, kind: "clipEnd", priority: 21, clipId: "earlier", trackId: "t0" },
+            ]),
+            5.21,
+        );
+        assertTrue(frozen.snapped, "frozen candidate participates");
+        assertNear(frozen.sec, 5.2, "snaps to the frozen crossfade boundary");
+
+        // 冻结候选同样受吸附距离约束：超出 snapDistancePx 不生效。
+        // 取 6.2：距网格 6.0/6.5 都是 0.2s=20px、距冻结候选 1.0s=100px，均超 12px。
+        const far = snapTimelinePosition(
+            frozenCtx([
+                { sec: 5.2, kind: "clipEnd", priority: 21, clipId: "earlier", trackId: "t0" },
+            ]),
+            6.2,
+        );
+        assertTrue(!far.snapped, "frozen candidate obeys the snap distance too");
+    }
+
     void checks;
+});
+
+/**
+ * 跨轨吸附过滤（`snapAcrossTracks` / `snapTrackDistance` / `anchorTrackId`）。
+ *
+ * 【为什么钉这一条】`clipTrackDistance` 里锚点轨道的下标是循环不变量，此前每个
+ * clip 各 `findIndex` 两次；重构为一次 `Map` 索引后必须逐项保持"距离 > 阈值
+ * 的轨道不进候选"的旧语义。这里按轨道距离 1 / 2 与同轨模式分别验证。
+ */
+test("跨轨吸附：按轨道距离过滤候选（索引提升后行为不变）", () => {
+    const tracks: TrackInfo[] = [
+        {
+            id: "t0",
+            name: "A",
+            muted: false,
+            solo: false,
+            volume: 1,
+            composeEnabled: false,
+            pitchAnalysisAlgo: "nsf_hifigan_onnx",
+        },
+        {
+            id: "t1",
+            name: "B",
+            muted: false,
+            solo: false,
+            volume: 1,
+            composeEnabled: false,
+            pitchAnalysisAlgo: "nsf_hifigan_onnx",
+        },
+        {
+            id: "t2",
+            name: "C",
+            muted: false,
+            solo: false,
+            volume: 1,
+            composeEnabled: false,
+            pitchAnalysisAlgo: "nsf_hifigan_onnx",
+        },
+    ];
+    const mk = (id: string, trackId: string, startSec: number): ClipInfo => ({
+        id,
+        trackId,
+        name: id,
+        startSec,
+        lengthSec: 1,
+        color: "blue",
+        sourceStartSec: 0,
+        sourceEndSec: 1,
+        playbackRate: 1,
+        reversed: false,
+        loopEnabled: false,
+        channelMode: 0,
+        snapOffsetSec: 0,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        gain: 1,
+        muted: false,
+        fadeInShape: 0,
+        fadeInDir: 0,
+        fadeOutShape: 0,
+        fadeOutDir: 0,
+    });
+    const clipList = [mk("anchor", "t0", 0), mk("near", "t1", 10), mk("far", "t2", 20)];
+
+    const makeCtx = (
+        overrides: Partial<ReturnType<typeof createDefaultTimelineSnapSettings>> = {},
+    ): TimelineSnapContext =>
+        ({
+            settings: {
+                ...createDefaultTimelineSnapSettings(),
+                snapClipsToGrid: false,
+                snapClipsToSelectionMarkersCursor: false,
+                snapClipEdges: true,
+                snapClipSnapOffset: false,
+                snapClipsToSourceMedia: false,
+                snapAcrossTracks: true,
+                snapTrackDistance: 1,
+                snapDistancePx: 40,
+                ...overrides,
+            },
+            grid: "1/4",
+            bpm: 120,
+            beatsPerBar: 4,
+            tempoMap: null,
+            pxPerSec: 40,
+            clips: clipList,
+            tracks,
+            selectedClipIds: [],
+            playheadSec: 0,
+            object: "clip",
+            anchorTrackId: "t0",
+        }) as TimelineSnapContext;
+
+    // 距离 1（t1）在阈值内：吸附到 near 的起点 10。
+    const near = snapTimelinePosition(makeCtx(), 10.05);
+    if (!near.snapped || Math.abs(near.sec - 10) > 1e-9) {
+        throw new Error(
+            `adjacent track should snap to 10, got ${near.sec} (snapped=${near.snapped})`,
+        );
+    }
+    // 距离 2（t2）超出 snapTrackDistance=1：far 不生成候选，最近的合法候选
+    // 也在 10s 外（>1s 阈值），因此不吸附。
+    const far = snapTimelinePosition(makeCtx(), 20.05);
+    if (far.snapped)
+        throw new Error(`track beyond snapTrackDistance must not snap, got ${far.sec}`);
+
+    // 关闭跨轨：只有锚点轨（t0）自身参与。t0 上的 clip 仍可吸附…
+    const sameTrack = makeCtx({ snapAcrossTracks: false });
+    const sameTrackNear = snapTimelinePosition(sameTrack, 0.05);
+    if (!sameTrackNear.snapped || Math.abs(sameTrackNear.sec - 0) > 1e-9) {
+        throw new Error(`same-track anchor clip should snap, got ${sameTrackNear.sec}`);
+    }
+    // …t1 上的 near 不再是候选。
+    if (snapTimelinePosition(sameTrack, 10.05).snapped) {
+        throw new Error("same-track-only mode must ignore other tracks");
+    }
+
+    // 无锚点轨道：距离恒为 0，所有轨道都在阈值内（t2 的 far 也可吸附）。
+    const noAnchor = { ...makeCtx(), anchorTrackId: null } as TimelineSnapContext;
+    const noAnchorFar = snapTimelinePosition(noAnchor, 20.05);
+    if (!noAnchorFar.snapped || Math.abs(noAnchorFar.sec - 20) > 1e-9) {
+        throw new Error(
+            `null anchor should treat every track as distance 0, got ${noAnchorFar.sec}`,
+        );
+    }
 });

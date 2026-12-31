@@ -1,7 +1,10 @@
 import type { AppDispatch } from "../../../../app/store";
+import { classifyClipEditFailure } from "../../../../features/session/clipEditFailure";
 import type { SessionState } from "../../../../features/session/sessionSlice";
 import { setClipAutoFades } from "../../../../features/session/sessionSlice";
-import { webApi } from "../../../../services/webviewApi";
+import { commitBulkAtGestureEnd } from "../../../../features/session/commitBulkAtGestureEnd";
+import { frontendLog } from "../../../../services/frontendLog";
+import { resolveClipContentKind } from "../../../../utils/clipContentKind";
 
 /**
  * 编辑前某 clip 每侧是否有同轨重叠。
@@ -26,6 +29,14 @@ export interface AutoFadeUpdate {
     autoFadeOutSec: number;
 }
 
+type AutoCrossfadeContentFields = {
+    midiContentKind?: string | null;
+    midiNoteCount?: number | null;
+    midiTakeNoteCount?: number | null;
+    midiNoteData?: readonly unknown[] | null;
+    midiTakeNoteData?: readonly unknown[] | null;
+};
+
 type AutoCrossfadeClipLike = {
     id: string;
     trackId: string;
@@ -33,7 +44,19 @@ type AutoCrossfadeClipLike = {
     lengthSec: number;
     autoFadeInSec?: number;
     autoFadeOutSec?: number;
-};
+} & AutoCrossfadeContentFields;
+
+/**
+ * 自动交叉淡化只服务于**音频**。
+ *
+ * MIDI Take（以及旧音高参考）没有可交叉淡化的 PCM；让它参与计算会在编辑
+ * MIDI Clip 时写出一份毫无意义的 auto fade，而另一条相邻音频 Clip 也会
+ * 因为"对面是 MIDI"被错误地加上淡化。判据走统一的 `resolveClipContentKind`，
+ * 不在本文件另写一套。
+ */
+function isAutoCrossfadeAudio(clip: AutoCrossfadeContentFields): boolean {
+    return resolveClipContentKind(clip) === "audio";
+}
 
 /** 两个同轨剪辑的重叠长度（秒）；不重叠返回 ≤ 0。 */
 function overlapLengthSec(
@@ -87,7 +110,14 @@ function crossfadeOverlapLengthSec(
  * 不会进入结果，从而保证“只服务因编辑而受影响的淡入淡出包络”。
  */
 export function computeInitialCrossfadeSides(
-    clips: Array<{ id: string; trackId: string; startSec: number; lengthSec: number }>,
+    clips: Array<
+        {
+            id: string;
+            trackId: string;
+            startSec: number;
+            lengthSec: number;
+        } & AutoCrossfadeContentFields
+    >,
     editedIds: string[],
 ): Record<string, CrossfadeAffectedClip> {
     const result: Record<string, CrossfadeAffectedClip> = {};
@@ -97,8 +127,9 @@ export function computeInitialCrossfadeSides(
 
     for (const id of editedIds) {
         const a = clips.find((c) => c.id === id);
-        if (!a) continue;
+        if (!a || !isAutoCrossfadeAudio(a)) continue;
         for (const b of clips) {
+            if (!isAutoCrossfadeAudio(b)) continue;
             if (b.trackId !== a.trackId || b.id === a.id) continue;
             if (overlapLengthSec(a, b) <= 0.001) continue;
             if (!result[a.id]) result[a.id] = { fadeIn: false, fadeOut: false };
@@ -134,16 +165,28 @@ export function computeInitialCrossfadeSides(
  * @param mode "full" 用于开关打开：受影响侧 = 重叠量或 0；
  *             "clear-only" 用于开关关闭：仅在受影响侧失去重叠时清 0，不创建/更新。
  */
-function computeAutoCrossfadeCore(
+/** 一次计算里某个 clip 的目标（involved=false 的侧保持原值）。 */
+interface AutoCrossfadeSideTarget {
+    clipId: string;
+    fadeInInvolved: boolean;
+    fadeOutInvolved: boolean;
+    nextAutoIn: number;
+    nextAutoOut: number;
+    currentAutoIn: number;
+    currentAutoOut: number;
+}
+
+function computeAutoCrossfadeTargets(
     clips: AutoCrossfadeClipLike[],
     movedIds: string[],
     affectedSides: Record<string, CrossfadeAffectedClip> | undefined,
     editSides: Record<string, CrossfadeAffectedClip> | undefined,
     mode: "full" | "clear-only",
-): AutoFadeUpdate[] {
-    const clipById = new Map(clips.map((c) => [c.id, c] as const));
-    const movedSet = new Set(movedIds);
-    const affected = new Set<string>(movedIds);
+): AutoCrossfadeSideTarget[] {
+    const audioClips = clips.filter(isAutoCrossfadeAudio);
+    const clipById = new Map(audioClips.map((c) => [c.id, c] as const));
+    const movedSet = new Set(movedIds.filter((id) => clipById.has(id)));
+    const affected = new Set<string>(movedSet);
     if (affectedSides) {
         for (const id of Object.keys(affectedSides)) {
             if (clipById.has(id)) affected.add(id);
@@ -154,7 +197,7 @@ function computeAutoCrossfadeCore(
     for (const id of movedIds) {
         const a = clipById.get(id);
         if (!a) continue;
-        for (const b of clips) {
+        for (const b of audioClips) {
             if (b.trackId !== a.trackId || b.id === a.id) continue;
             if (overlapLengthSec(a, b) > 0.001) {
                 affected.add(b.id);
@@ -162,7 +205,7 @@ function computeAutoCrossfadeCore(
         }
     }
 
-    const updates: AutoFadeUpdate[] = [];
+    const targets: AutoCrossfadeSideTarget[] = [];
     for (const clipId of affected) {
         const clip = clipById.get(clipId);
         if (!clip) continue;
@@ -177,7 +220,7 @@ function computeAutoCrossfadeCore(
         let fadeOutOverlap = 0;
         let rawFadeInOverlap = 0;
         let rawFadeOutOverlap = 0;
-        for (const other of clips) {
+        for (const other of audioClips) {
             if (other.trackId !== clip.trackId || other.id === clipId) continue;
             const overlap = overlapLengthSec(clip, other);
             if (overlap <= 0.001) continue;
@@ -198,7 +241,7 @@ function computeAutoCrossfadeCore(
 
         // 是否有“被编辑 clip”当前在本 clip 的某一侧与之重叠，且它的对应侧被本次编辑触碰。
         const movedCurrentlyTouchesSide = (side: "fadeIn" | "fadeOut"): boolean => {
-            for (const other of clips) {
+            for (const other of audioClips) {
                 if (!movedSet.has(other.id) || other.id === clipId) continue;
                 if (other.trackId !== clip.trackId) continue;
                 if (overlapLengthSec(clip, other) <= 0.001) continue;
@@ -269,14 +312,52 @@ function computeAutoCrossfadeCore(
             ? computeNext(fadeOutOverlap, currentAutoOut)
             : currentAutoOut;
 
-        if (
-            Math.abs(nextAutoIn - currentAutoIn) > 0.001 ||
-            Math.abs(nextAutoOut - currentAutoOut) > 0.001
-        ) {
-            updates.push({ clipId, autoFadeInSec: nextAutoIn, autoFadeOutSec: nextAutoOut });
+        if (fadeInInvolved || fadeOutInvolved) {
+            targets.push({
+                clipId,
+                fadeInInvolved,
+                fadeOutInvolved,
+                nextAutoIn,
+                nextAutoOut,
+                currentAutoIn,
+                currentAutoOut,
+            });
         }
     }
 
+    return targets;
+}
+
+/**
+ * 自动交叉淡化核心（差量形态）：只返回**与当前值不同**的那些。
+ * 预览与旧的写回路径用它。
+ */
+function computeAutoCrossfadeCore(
+    clips: AutoCrossfadeClipLike[],
+    movedIds: string[],
+    affectedSides: Record<string, CrossfadeAffectedClip> | undefined,
+    editSides: Record<string, CrossfadeAffectedClip> | undefined,
+    mode: "full" | "clear-only",
+): AutoFadeUpdate[] {
+    const updates: AutoFadeUpdate[] = [];
+    for (const target of computeAutoCrossfadeTargets(
+        clips,
+        movedIds,
+        affectedSides,
+        editSides,
+        mode,
+    )) {
+        if (
+            Math.abs(target.nextAutoIn - target.currentAutoIn) > 0.001 ||
+            Math.abs(target.nextAutoOut - target.currentAutoOut) > 0.001
+        ) {
+            updates.push({
+                clipId: target.clipId,
+                autoFadeInSec: target.nextAutoIn,
+                autoFadeOutSec: target.nextAutoOut,
+            });
+        }
+    }
     return updates;
 }
 
@@ -288,7 +369,131 @@ function sessionClipsToLike(session: SessionState): AutoCrossfadeClipLike[] {
         lengthSec: Number(c.lengthSec ?? 0),
         autoFadeInSec: c.autoFadeInSec,
         autoFadeOutSec: c.autoFadeOutSec,
+        midiContentKind: c.midiContentKind,
+        midiNoteCount: c.midiNoteCount,
+        midiTakeNoteCount: c.midiTakeNoteCount,
+        midiNoteData: c.midiNoteData,
+        midiTakeNoteData: c.midiTakeNoteData,
     }));
+}
+
+/** 一次自动淡化写回的结局。 */
+export type AutoFadePersistOutcome = "ok" | "transient" | "permanent";
+
+/**
+ * 记下这些 clip **写回之前**的自动淡化值（失败回滚用）。
+ *
+ * 【为什么要显式快照】`setClipAutoFades` 是乐观更新：值一写进本地状态，调用方就再也
+ * 读不到"原来的那个数"。而失败回滚需要的恰恰是它 —— 否则界面上会留下一份宿主根本
+ * 没有的淡化，用户下次打开工程才发现"淡化全没了"。
+ */
+export function autoFadeSnapshot(
+    session: SessionState,
+    clipIds: readonly string[],
+): Map<string, { in: number; out: number }> {
+    const byId = new Map(session.clips.map((clip) => [clip.id, clip] as const));
+    const snapshot = new Map<string, { in: number; out: number }>();
+    for (const id of clipIds) {
+        const clip = byId.get(id);
+        snapshot.set(id, {
+            in: Number(clip?.autoFadeInSec ?? 0),
+            out: Number(clip?.autoFadeOutSec ?? 0),
+        });
+    }
+    return snapshot;
+}
+
+export interface PersistAutoFadeOptions {
+    /** 是否在这一批写入里压一个撤销点。粘贴/复制/导入的收尾都传 false。 */
+    checkpoint?: boolean;
+    /** 写回前的值；缺省时不回滚（调用方本来就没有可回滚的基线）。 */
+    previous?: ReadonlyMap<string, { in: number; out: number }>;
+    /**
+     * 只写**当前会话里确实存在**的 clip。
+     *
+     * 【为什么需要】粘贴/导入回执与本地时间线之间有一个短暂窗口：回执已经给出新
+     * clip 的 id，而整份时间线还没回流。此时对着一个本地不存在的 clip 发写回，
+     * 后端会因为"找不到这条 clip"整批失败 —— 于是**同批里本来能写的那几条**也一起
+     * 被回滚。跳过它们比让整批失败好得多；下一次时间线到达时调用方会重算。
+     */
+    requirePresent?: ReadonlySet<string>;
+    /** 结算核对要读的会话状态；缺省读全局 store（测试 / 独立 store 调用方可注入）。 */
+    readSession?: () => SessionState;
+}
+
+/**
+ * **自动淡化写回的唯一入口**：一次批量、一个撤销点、一个完成门。
+ *
+ * 【为什么必须是批量的】旧实现把自动淡化拆成 N 次 `setClipState`：
+ *   * N 条 Clip 就有 N 个宿主写回请求、N 次完成门、N 个撤销点；
+ *   * 部分成功时一半 Clip 有淡化、一半没有，用户看到的是"自动交叉淡化没执行"；
+ *   * 每次写回都可能撞上"宿主几何还没跟上"，只要有一条失败，整次操作就看起来失败了。
+ * 批量之后，它在宿主里是**一次**编辑：一次成功、一次撤销、一次完成门。
+ *
+ * 【为什么失败要分两类】
+ *   * `permanent`（真的被拒绝）⇒ 回滚本地，否则界面留下一份宿主没有的淡化；
+ *   * `transient`（宿主还在追上几何/媒体，后端自己会收敛）⇒ **保留**乐观值并静默，
+ *     下一次宿主回声会把它对齐 —— 回滚反而会让用户看到"刚出现的淡化闪一下又没了"。
+ */
+export async function persistAutoFadeUpdates(
+    updates: readonly AutoFadeUpdate[],
+    dispatch: AppDispatch,
+    opts?: PersistAutoFadeOptions,
+): Promise<AutoFadePersistOutcome> {
+    const targets = opts?.requirePresent
+        ? updates.filter((u) => opts.requirePresent?.has(u.clipId))
+        : [...updates];
+    if (targets.length === 0) return "ok";
+
+    // ① 乐观更新（一次 dispatch 一个 clip；reducer 是纯赋值，代价可以忽略）。
+    for (const u of targets) {
+        dispatch(
+            setClipAutoFades({
+                clipId: u.clipId,
+                autoFadeInSec: u.autoFadeInSec,
+                autoFadeOutSec: u.autoFadeOutSec,
+            }),
+        );
+    }
+
+    // ② 一次批量写回。
+    try {
+        await commitBulkAtGestureEnd(
+            dispatch,
+            {
+                updates: targets.map((u) => ({
+                    clipId: u.clipId,
+                    autoFadeInSec: u.autoFadeInSec,
+                    autoFadeOutSec: u.autoFadeOutSec,
+                })),
+                checkpoint: Boolean(opts?.checkpoint),
+            },
+            opts?.readSession,
+        );
+        return "ok";
+    } catch (error) {
+        const kind = classifyClipEditFailure(error);
+        if (kind === "permanent" && opts?.previous) {
+            // ③ 永久失败：整批回滚到写前值。
+            for (const u of targets) {
+                const before = opts.previous.get(u.clipId);
+                if (!before) continue;
+                dispatch(
+                    setClipAutoFades({
+                        clipId: u.clipId,
+                        autoFadeInSec: before.in,
+                        autoFadeOutSec: before.out,
+                    }),
+                );
+            }
+        }
+        frontendLog(
+            kind === "permanent" ? "warn" : "debug",
+            `auto crossfade write-back ${kind}`,
+            `${targets.length} clip(s): ${String(error)}`,
+        );
+        return kind;
+    }
 }
 
 /**
@@ -309,6 +514,66 @@ export function computeAutoCrossfadeUpdates(
         editSides,
         "full",
     );
+}
+
+/**
+ * 自动交叉淡化的**目标 patch**：`clipId → 这一侧应写的目标值`。
+ *
+ * 【与 `computeAutoCrossfadeUpdates` 的差别】那个返回「相对当前值的差量」，
+ * 只在 next ≠ current 时才产出条目 —— 而提交时 `sessionRef.current` 已经是
+ * **预览后的状态**（auto 值已经等于目标值），差量会全部消失。这里按「本次编辑
+ * 触碰到的侧」直接给目标值（不比较当前值），供 `set_clips_state_bulk` 的
+ * 同一次提交合并使用。
+ *
+ * @param mode "full"（开关打开）或 "clear-only"（开关关闭时只清失去重叠的侧）。
+ */
+export type AutoCrossfadePatch = {
+    autoFadeInSec?: number;
+    autoFadeOutSec?: number;
+};
+
+export function computeAutoCrossfadePatch(
+    session: SessionState,
+    movedIds: string[],
+    affectedSides?: Record<string, CrossfadeAffectedClip>,
+    editSides?: Record<string, CrossfadeAffectedClip>,
+    mode: "full" | "clear-only" = "full",
+): Map<string, AutoCrossfadePatch> {
+    const patch = new Map<string, AutoCrossfadePatch>();
+    for (const target of computeAutoCrossfadeTargets(
+        sessionClipsToLike(session),
+        movedIds,
+        affectedSides,
+        editSides,
+        mode,
+    )) {
+        const fields: AutoCrossfadePatch = {};
+        if (target.fadeInInvolved) fields.autoFadeInSec = target.nextAutoIn;
+        if (target.fadeOutInvolved) fields.autoFadeOutSec = target.nextAutoOut;
+        patch.set(target.clipId, fields);
+    }
+    return patch;
+}
+
+/**
+ * 把自动淡化的 patch 并进**同一次** `set_clips_state_bulk` 的 updates 数组。
+ *
+ * 已有该 clip 的 update ⇒ 把字段合并进去；没有 ⇒ 追加一条只带 auto fade 的。
+ * 这样一次手势只有**一条命令**：几何与 auto fade 在同一个 checkpoint / 同一个
+ * 宿主 undo 块里落盘，撤销时不会再退回「几何新、auto 旧」的中间态。
+ */
+export function mergeAutoFadePatch<T extends { clipId: string }>(
+    updates: T[],
+    patch: ReadonlyMap<string, AutoCrossfadePatch>,
+): void {
+    for (const [clipId, fields] of patch) {
+        const existing = updates.find((update) => update.clipId === clipId);
+        if (existing) {
+            Object.assign(existing, fields);
+        } else {
+            updates.push({ clipId, ...fields } as T);
+        }
+    }
 }
 
 /**
@@ -333,28 +598,19 @@ export function applyAutoCrossfade(
         editSides?: Record<string, CrossfadeAffectedClip>;
     },
 ): Promise<void> {
-    const checkpoint = Boolean(opts?.checkpoint);
     const updates = computeAutoCrossfadeUpdates(
         session,
         movedIds,
         opts?.affectedSides,
         opts?.editSides,
     );
-
-    if (updates.length === 0) return Promise.resolve();
-
-    for (const u of updates) {
-        dispatch(setClipAutoFades(u));
-    }
-    const remotePromises = updates.map((u) =>
-        webApi.setClipState({
-            clipId: u.clipId,
-            autoFadeInSec: u.autoFadeInSec,
-            autoFadeOutSec: u.autoFadeOutSec,
-            checkpoint,
-        }),
-    );
-    return Promise.allSettled(remotePromises).then(() => undefined);
+    return persistAutoFadeUpdates(updates, dispatch, {
+        checkpoint: Boolean(opts?.checkpoint),
+        previous: autoFadeSnapshot(
+            session,
+            updates.map((u) => u.clipId),
+        ),
+    }).then(() => undefined);
 }
 
 /**
@@ -395,21 +651,13 @@ export function applyDetachedAutoCrossfadeClears(
     editSides?: Record<string, CrossfadeAffectedClip>,
 ): Promise<void> {
     const updates = computeDetachedAutoCrossfadeClears(session, movedIds, affectedSides, editSides);
-
-    if (updates.length === 0) return Promise.resolve();
-
-    for (const u of updates) {
-        dispatch(setClipAutoFades(u));
-    }
-    const remotePromises = updates.map((u) =>
-        webApi.setClipState({
-            clipId: u.clipId,
-            autoFadeInSec: u.autoFadeInSec,
-            autoFadeOutSec: u.autoFadeOutSec,
-            checkpoint: false,
-        }),
-    );
-    return Promise.allSettled(remotePromises).then(() => undefined);
+    return persistAutoFadeUpdates(updates, dispatch, {
+        checkpoint: false,
+        previous: autoFadeSnapshot(
+            session,
+            updates.map((u) => u.clipId),
+        ),
+    }).then(() => undefined);
 }
 
 /**
@@ -441,6 +689,9 @@ export function computeAutoCrossfadeFromPayload(
         length_sec?: number;
         auto_fade_in_sec?: number;
         auto_fade_out_sec?: number;
+        midi_content_kind?: string | null;
+        midi_note_count?: number | null;
+        midi_take_note_count?: number | null;
     }>,
     movedIds: string[],
 ): AutoFadeUpdate[] {
@@ -453,6 +704,9 @@ export function computeAutoCrossfadeFromPayload(
             lengthSec: Number(c.length_sec ?? 0),
             autoFadeInSec: Number(c.auto_fade_in_sec ?? 0),
             autoFadeOutSec: Number(c.auto_fade_out_sec ?? 0),
+            midiContentKind: c.midi_content_kind,
+            midiNoteCount: c.midi_note_count,
+            midiTakeNoteCount: c.midi_take_note_count,
         }));
     return computeAutoCrossfadeCore(clips, movedIds, undefined, undefined, "full");
 }

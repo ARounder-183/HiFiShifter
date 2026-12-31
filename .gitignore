@@ -6,25 +6,40 @@ __pycache__/
 # C extensions
 *.so
 
+# 【外部工具残留】以仓库根为 cwd 的某些工具（已知肇事者：AI CLI 会话，见
+# openai/codex#16997）在环境变量未展开时按相对路径落目录；NVIDIA 驱动的
+# umdlogs 同理。空目录对 git 不可见，但一旦有文件写入就会污染 status ——
+# 每轮 audit 的杂物清单里也要有它们（第 4/5 轮各删过一次）。
+/%SystemDrive%/
+/NVIDIA Corporation/
+backend/NVIDIA Corporation/
+
+# CI frontend artifact handoff (build output, never source)
+/frontend-dist/
+/frontend-dist.zip
+
 # Distribution / packaging
+# 【为什么逐条加根锚点】这一段来自 Python 模板，语义是"忽略仓库根的打包产物"。
+# 不带锚点的 `build/` 会一路命中 `scripts/build/` —— 那里是**源码**（7 个已跟踪
+# 文件曾被它覆盖，新增文件会被 `git add .` 静默跳过）。lib/、dist/ 等同理。
 .Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-share/python-wheels/
+/build/
+/develop-eggs/
+/dist/
+/downloads/
+/eggs/
+/.eggs/
+/lib/
+/lib64/
+/parts/
+/sdist/
+/var/
+/wheels/
+/share/python-wheels/
 *.egg-info/
 .installed.cfg
 *.egg
-MANIFEST
+/MANIFEST
 
 # PyInstaller
 #  Usually these files are written by a python script from a template
@@ -56,6 +71,9 @@ cover/
 *.pot
 
 # Django stuff:
+# 【*.log 是本仓的 dev 杂物闸门】来自 Python 模板，但实际挡住的是构建/门禁的
+# 重定向日志（clippy.log、test-*.log、fmt.log ……）与 NSIS 写进仓库根的日志。
+# scratch 重定向请优先落进已忽略的 .tmp/，别在仓库根留成品。
 *.log
 local_settings.py
 db.sqlite3
@@ -121,13 +139,18 @@ celerybeat.pid
 *.sage.py
 
 # Environments
-.env
-.venv
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
+# 【为什么全部根锚点】这几条来自 Python 模板，不带锚点会命中**任意层级**的同名
+# 目录 —— 本仓自己的 `scripts/env/`（SDK 路径 / MSVC 环境脚本，构建必需件）就
+# 中过招；将来任何子项目里新建 `env/`/`venv/` 同样会被 `git add` 静默跳过。
+# 锚到仓库根只保留模板的本意（根上的临时虚拟环境），并重新纳入 scripts/env/。
+/.env
+/.venv
+/env/
+/venv/
+/ENV/
+/env.bak/
+/venv.bak/
+!scripts/env/
 
 # Spyder project settings
 .spyderproject
@@ -193,9 +216,61 @@ backend/src-tauri/resources/models/nsf_hifigan/pc_nsf_hifigan_coreml.onnx
 # this catches accidental npm install at project root)
 node_modules/
 
+# Git worktrees for isolated feature work (see using-git-worktrees)
+.worktrees/
+
+# Local build scratch created while setting up a worktree (never source)
+.npm-cache/
+.build-tmp/
+.tmp-build/
+frontend/.esbuild-tmp/
+
+# SDD plan workspace for this branch (ledger/briefs; scratch, not source).
+# Committed here rather than on develop so the main working tree stays clean.
+.superpowers/
+
+# AI-assistant tool artifacts and stale generated analysis: kept locally,
+# never source (the authoritative architecture doc is docs/extension-api.md).
+.sisyphus/
+PROJECT_ANALYSIS.md
+vowel_synth.py
+
 # Temporary AppImage extraction directories (created by --appimage-extract)
 squashfs-root/
 
 # AppImage build artifacts (may be generated in CWD by linuxdeploy)
 *.AppImage
 .codebuddy
+
+
+# 插件 SDK 检出（ARA_SDK / vst3sdk）：构建期按 scripts/env/plugin-sdks.json 钉死的
+# revision 拉取，不提交（按 pin 下载以控体积并履行许可声明义务）。位置见 scripts/env/sdk-env.ps1。
+third_party/sdk/
+
+# 本地 SDK 镜像（scripts/setup/export-sdk-mirror.ps1 产物）：离网取源用的可拷贝缓存，同样不提交。
+third_party/sdk-mirror/
+
+# ── 模型权重 ──────────────────────────────────────────────────────────────
+# 权重（151.6 MB / 7 个文件）不再进仓库：它们让一次 checkout 就是 150 MB，而
+# 每个 CI job 都要 checkout 一次。现在只保留清单 models.json（1.5 KB），权重按
+# 内容派生的版本号从 release 资产取（scripts/setup/fetch-models.py，幂等）。
+# 版本号 = models.json 的 version = 所有文件 sha256 的汇总，因此"取错版本"在
+# 解压后的逐文件校验里必然暴露。
+backend/src-tauri/resources/models/*
+!backend/src-tauri/resources/models/models.json
+
+# 运行时模型只认 backend/src-tauri/resources/models/（解析路径从不查 third_party/，
+# 见 vocoder/hnsep_onnx.rs::resolve_model_path）。下面是曾经误入库的死重副本：
+# 本地留存、不再跟踪。来源与校验信息见各目录的 NOTICE / README。
+third_party/vocal-remover/model/hnsep_240512_vr/hnsep.onnx
+third_party/vocal-remover/model/hnsep_240512_vr/model.pt
+third_party/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02/model.ckpt
+third_party/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02/pc_nsf_hifigan.onnx
+
+
+# 本地临时工作目录（构建日志 / 一次性脚本）
+.tmp/
+
+# 本地验证产物（模型权重探针、截图、日志、临时音频）。只供本机实验，
+# 不能跟随源码提交；需要保留的结论写进 docs/ 或测试断言。
+/temp/

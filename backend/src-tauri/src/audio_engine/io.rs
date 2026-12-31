@@ -47,66 +47,14 @@ pub(crate) fn is_audio_path(path: &Path) -> bool {
     crate::media::is_media_extension(path)
 }
 
-fn read_wav_f32_interleaved(path: &Path) -> Option<(u32, u16, Vec<f32>)> {
-    use hound::{SampleFormat, WavReader};
-
-    let mut reader = WavReader::open(path).ok()?;
-    let spec = reader.spec();
-    if spec.sample_rate == 0 || spec.channels == 0 {
-        return None;
-    }
-
-    let channels = spec.channels;
-    let sample_rate = spec.sample_rate;
-
-    let mut out: Vec<f32> = Vec::with_capacity(reader.duration() as usize);
-
-    match (spec.sample_format, spec.bits_per_sample) {
-        (SampleFormat::Int, 16) => {
-            for s in reader.samples::<i16>() {
-                let v = s.ok()? as f32 / i16::MAX as f32;
-                out.push(v);
-            }
-        }
-        (SampleFormat::Int, 24) => {
-            let denom = (1u32 << 23) as f32;
-            for s in reader.samples::<i32>() {
-                let v = s.ok()? as f32 / denom;
-                out.push(v);
-            }
-        }
-        (SampleFormat::Int, 32) => {
-            for s in reader.samples::<i32>() {
-                let v = s.ok()? as f32 / i32::MAX as f32;
-                out.push(v);
-            }
-        }
-        (SampleFormat::Float, 32) => {
-            for s in reader.samples::<f32>() {
-                out.push(s.ok()?);
-            }
-        }
-        _ => return None,
-    }
-
-    Some((sample_rate, channels, out))
-}
-
+/// 解码任意媒体文件为交错 f32 PCM（声道数以 `usize` 返回，音频引擎内部的习惯）。
+///
+/// 【为什么这里只剩一次转发】WAV 的 hound 快路径曾经在这里也有一份。多份转换函数
+/// 的代价是"只修其中一份"——音高分析与波形镜像走的不是这条路，于是它们对着同一个
+/// 文件整条失败。容错现在统一在 `media` 里（见那里关于 RIFF 长度的说明）。
 pub(crate) fn decode_audio_f32_interleaved(path: &Path) -> Result<(u32, usize, Vec<f32>), String> {
-    // Fast-path WAV via hound.
-    if path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case("wav"))
-        .unwrap_or(false)
-    {
-        if let Some((sr, ch, pcm)) = read_wav_f32_interleaved(path) {
-            return Ok((sr, ch as usize, pcm));
-        }
-    }
-
     crate::media::decode_media_audio_f32_interleaved(path, None)
-        .map(|(sr, ch, pcm)| (sr, ch as usize, pcm))
+        .map(|(sample_rate, channels, pcm)| (sample_rate, channels as usize, pcm))
 }
 
 pub(crate) fn decode_resampled_stereo(path: &Path, out_rate: u32) -> Option<ResampledStereo> {
@@ -117,8 +65,8 @@ pub(crate) fn decode_resampled_stereo(path: &Path, out_rate: u32) -> Option<Resa
     let (in_rate, in_channels, pcm) = match decode_audio_f32_interleaved(path) {
         Ok(v) => v,
         Err(e) => {
-            if std::env::var("HIFISHIFTER_DEBUG_COMMANDS").ok().as_deref() == Some("1") {
-                eprintln!(
+            if hifishifter_kernel::log_policy::probes_enabled() {
+                log::error!(
                     "AudioEngine: decode failed: path={} err={} ",
                     path.display(),
                     e
@@ -129,7 +77,14 @@ pub(crate) fn decode_resampled_stereo(path: &Path, out_rate: u32) -> Option<Resa
     };
     let in_channels = in_channels.max(1);
 
-    let resampled = linear_resample_interleaved(&pcm, in_channels, in_rate, out_rate);
+    // 同采样率时**移动**刚解码的缓冲，避免 `linear_resample_interleaved` 的
+    // `input.to_vec()` 整文件再拷一份 —— 长音频（1 小时立体声 ≈ 1.27GB）在解码
+    // 阶段的瞬时内存会因此翻倍。跨采样率仍需输入 + 输出两份，属重采样的固有代价。
+    let resampled = if in_rate == out_rate {
+        pcm
+    } else {
+        linear_resample_interleaved(&pcm, in_channels, in_rate, out_rate)
+    };
 
     let stereo: Vec<f32> = if in_channels == 1 {
         let mut out = Vec::with_capacity(resampled.len() * 2);
@@ -173,31 +128,4 @@ pub(crate) fn get_resampled_stereo_cached(
         }
     }
     None
-}
-
-#[allow(dead_code)]
-pub(crate) fn get_resampled_stereo(
-    path: &Path,
-    out_rate: u32,
-    cache: &Arc<Mutex<DecodeCache>>,
-) -> Option<ResampledStereo> {
-    if !path.exists() {
-        return None;
-    }
-
-    let key = (path.to_path_buf(), out_rate);
-    if let Ok(mut map) = cache.lock() {
-        if let Some(v) = map.get(&key) {
-            return Some(v.clone());
-        }
-    }
-
-    let v = decode_resampled_stereo(path, out_rate)?;
-
-    if let Ok(mut map) = cache.lock() {
-        let pcm_bytes = v.pcm_bytes();
-        map.insert(key, v.clone(), pcm_bytes);
-    }
-
-    Some(v)
 }

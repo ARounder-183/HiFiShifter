@@ -15,16 +15,15 @@
  * 双触发）；未进行长按时，OS 自动重复由各调用方自行决定
  * （如方向键类导航仍在 REPEATABLE_ACTIONS 中走系统重复）。
  *
- * 多监听器安全：全局 keydown 由 App（useKeybindings）与
- * TimelinePanel（useKeyboardShortcuts）两个捕获监听器依次消费，
- * 两者都会调用 `consumeHoldRepeatKeyDown`。因此"非重复按键 = 终止"
- * 的规则只对**异键**生效：同一个 keydown 事件在第二个监听器到达时
- * （同键、非重复）绝不会杀死第一个监听器刚布防的长按；同键真重按
- * 仍由动作路径的 `begin`（内部先 stop 再布防）重建，与粘贴的重启
- * 语义等价。
+ * 多监听器安全：全局 keydown 只由 App（useKeybindings）这一个捕获
+ * 监听器消费并调用 `consumeHoldRepeatKeyDown`（时间轴的独立快捷键
+ * 监听已并入全局路由）。因此"非重复按键 = 终止"的规则只对**异键**
+ * 生效：同键真重按仍由动作路径的 `begin`（内部先 stop 再布防）重建，
+ * 与粘贴的重启语义等价。
  */
 
 import type { Keybinding } from "./types";
+import { physicalKeyFromEvent } from "./keybindingMatch";
 
 export interface HoldRepeatOptions {
     /** 按下后到开始重复的停顿（毫秒）。默认 400。 */
@@ -34,7 +33,8 @@ export interface HoldRepeatOptions {
 }
 
 interface ActiveHold {
-    key: string;
+    /** 触发本动作的**全部**绑定主键（小写）。一个动作可绑多个键，任一个都维持长按。 */
+    keys: string[];
     fire: () => void;
     initialTimer: number | null;
     repeatTimer: number | null;
@@ -48,6 +48,15 @@ function isModifierKey(key: string): boolean {
     return k === "control" || k === "shift" || k === "alt" || k === "meta";
 }
 
+/** 事件主键是否属于长按的主键集合（Shift 上档字符按物理键位归位后比较）。 */
+function isHeldKey(e: Pick<KeyboardEvent, "key" | "code">): boolean {
+    const a = active;
+    if (!a) return false;
+    const key = e.key.toLowerCase();
+    const physical = physicalKeyFromEvent(e);
+    return a.keys.some((candidate) => candidate === key || candidate === physical);
+}
+
 function stop(): void {
     if (!active) return;
     if (active.initialTimer != null) clearTimeout(active.initialTimer);
@@ -56,10 +65,20 @@ function stop(): void {
 }
 
 function onKeyUp(e: KeyboardEvent): void {
+    handleHoldRepeatKeyUp(e);
+}
+
+/**
+ * keyup 终止判定。生产路径由 window keyup 捕获监听调用；单独导出是为了
+ * 让无 DOM 的单测（vitest node 环境）能直接驱动同一逻辑。
+ */
+export function handleHoldRepeatKeyUp(e: KeyboardEvent): void {
     const a = active;
     if (!a) return;
     // 松开主键或任意修饰键都结束长按（与粘贴实现一致）。
-    if (e.key.toLowerCase() === a.key || isModifierKey(e.key)) {
+    // 主键按物理键位比较：Shift 变体（如 Shift+=，事件键为 "+"）松开时
+    // e.key 是上档字符，按 e.code 归位后才能正确终止长按。
+    if (isHeldKey(e) || isModifierKey(e.key)) {
         stop();
     }
 }
@@ -85,11 +104,13 @@ export function isHoldRepeatActive(): boolean {
  * 开始一次长按重复。调用方应先自行执行首次动作，再调用本函数
  * （与粘贴流程一致：先 onPaste()，再 beginHoldRepeat(kb, onPaste)）。
  *
- * @param binding 触发该动作的键位（用于识别同键自动重复与松开）。
- * @param fire    重复执行的回调；调用方需确保它读取最新状态。
+ * @param bindings 触发该动作的**全部**绑定（用于识别同键自动重复与松开）。
+ *   传整个列表而不是单个键：动作绑了多个键时，按住其中任一个都应维持重复，
+ *   松开任一个都应终止 —— 只认第一个会让"用备用键长按"半途失效。
+ * @param fire     重复执行的回调；调用方需确保它读取最新状态。
  */
 export function beginHoldRepeat(
-    binding: Keybinding,
+    bindings: readonly Keybinding[],
     fire: () => void,
     options?: HoldRepeatOptions,
 ): void {
@@ -98,7 +119,9 @@ export function beginHoldRepeat(
     const initialDelayMs = Math.max(0, options?.initialDelayMs ?? 400);
     const repeatIntervalMs = Math.max(1, options?.repeatIntervalMs ?? 50);
     const hold: ActiveHold = {
-        key: binding.key.toLowerCase(),
+        keys: bindings
+            .filter((binding) => binding.key !== "__none__")
+            .map((binding) => binding.key.toLowerCase()),
         fire,
         initialTimer: null,
         repeatTimer: null,
@@ -130,9 +153,10 @@ export function stopHoldRepeat(): void {
  */
 export function consumeHoldRepeatKeyDown(e: KeyboardEvent): boolean {
     if (!active) return false;
-    const key = e.key.toLowerCase();
     if (e.repeat) {
-        if (key === active.key) {
+        // 同键（按物理键位比较，Shift 上档字符归位后命中）→ 吞掉并
+        // preventDefault，节奏交给计时器。
+        if (isHeldKey(e)) {
             e.preventDefault();
         }
         return true;
@@ -140,7 +164,7 @@ export function consumeHoldRepeatKeyDown(e: KeyboardEvent): boolean {
     // 同键非重复事件：放行。同键真重按（松开再按下）由动作路径的
     // beginHoldRepeat（内部先 stop）重建 —— 与「重新按下粘贴键 = 重启
     // 长按」的既有语义等价。
-    if (key !== active.key) {
+    if (!isHeldKey(e)) {
         stop();
     }
     return false;

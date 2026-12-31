@@ -28,7 +28,8 @@ import { useAppDispatch, useAppSelector } from "../../../app/hooks";
 import { setClipFades } from "../../../features/session/sessionSlice";
 import { webApi } from "../../../services/webviewApi";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
-import { defaultFadeDirFor, FADE_PRESETS } from "./reaperFade";
+import { defaultFadeDirFor } from "./reaperFade";
+import { hostFadeDisplayShape } from "./hostFadeDisplay";
 import { FadeContextMenu, type FadeContextSide } from "./FadeContextMenu";
 import { onFadeContextMenuRequest, onFadeCurvatureReset } from "./fadeContextMenuBus";
 import { getBulkEditableClipIds } from "./hooks/bulkClipEdit";
@@ -47,7 +48,7 @@ type MenuState = {
 type PendingEntry = {
     clipId: string;
     isOut: boolean;
-    patch: { shape?: number; dir?: number };
+    patch: { shape?: number; dir?: number; s?: number };
 };
 
 function extractSide(clip: ClipInfo | undefined, ref: SideRef): FadeContextSide | null {
@@ -58,10 +59,22 @@ function extractSide(clip: ClipInfo | undefined, ref: SideRef): FadeContextSide 
             : clip.fadeInShape
         : 0;
     const dir = (ref.isOut ? clip.fadeOutDir : clip.fadeInDir) ?? 0;
+    // S 轴只对 continuous 宿主存在；legacy/独立 App 恒 0。
+    const continuous = clip.hostFades?.curve_mode === "continuous";
+    const s = continuous ? Number((ref.isOut ? clip.fadeOutS : clip.fadeInS) ?? 0) || 0 : 0;
     const autoSec = ref.isOut ? (clip.autoFadeOutSec ?? 0) : (clip.autoFadeInSec ?? 0);
     const manualSec = Math.max(0, ref.isOut ? (clip.fadeOutSec ?? 0) : (clip.fadeInSec ?? 0));
     const lengthSec = autoSec > 0 ? autoSec : manualSec;
-    return { clipId: ref.clipId, isOut: ref.isOut, shape, dir, lengthSec };
+    return {
+        clipId: ref.clipId,
+        isOut: ref.isOut,
+        shape,
+        dir,
+        s,
+        lengthSec,
+        // 宿主读数从 Redux 实时解析（不是打开时的快照）——与 shape/dir 同一条纪律。
+        hostFades: clip.hostFades,
+    };
 }
 
 export const FadeContextMenuHost: React.FC = () => {
@@ -103,7 +116,7 @@ export const FadeContextMenuHost: React.FC = () => {
     /** 首次实际提交时打开会话 undo group；已开则复用。 */
     const ensureSessionGroup = React.useCallback((): Promise<unknown> => {
         if (!sessionGroupRef.current) {
-            sessionGroupRef.current = webApi.beginUndoGroup();
+            sessionGroupRef.current = webApi.beginUndoGroup("edit_clip");
         }
         return sessionGroupRef.current;
     }, []);
@@ -113,6 +126,14 @@ export const FadeContextMenuHost: React.FC = () => {
         const entry = pendingPatchesRef.current.get(key);
         if (!entry) return;
         lastRemoteRef.current[key] = Date.now();
+        // S 只在 continuous 宿主上出现（`handleSChange` 才会填它）。legacy 宿主上
+        // 传 S 会被后端 `validate_fade_axes` 拒绝，所以这里按"有没有值"条件展开。
+        const sPatch =
+            entry.patch.s === undefined
+                ? {}
+                : entry.isOut
+                  ? { fadeOutS: entry.patch.s }
+                  : { fadeInS: entry.patch.s };
         remoteChainRef.current = remoteChainRef.current
             .then(() =>
                 webApi.setClipState({
@@ -120,6 +141,7 @@ export const FadeContextMenuHost: React.FC = () => {
                     ...(entry.isOut
                         ? { fadeOutShape: entry.patch.shape, fadeOutDir: entry.patch.dir }
                         : { fadeInShape: entry.patch.shape, fadeInDir: entry.patch.dir }),
+                    ...sPatch,
                     checkpoint: false,
                 }),
             )
@@ -178,7 +200,7 @@ export const FadeContextMenuHost: React.FC = () => {
                 // 保证"菜单外双击重置"也可单步撤销。
                 const standalone = !sessionGroupRef.current;
                 if (standalone) {
-                    sessionGroupRef.current = webApi.beginUndoGroup();
+                    sessionGroupRef.current = webApi.beginUndoGroup("edit_clip");
                 }
                 try {
                     await sessionGroupRef.current;
@@ -187,20 +209,29 @@ export const FadeContextMenuHost: React.FC = () => {
                         for (const targetId of targets) {
                             const clip = clipsRef.current.find((c) => c.id === targetId);
                             if (!clip) continue;
+                            // 【为什么形状也要一起送】"曲率"落在哪个宿主字段取决于版本，
+                            // 而两套轴**不是同一套参数化**（实测 HFS dir 0.75 ↔ 宿主
+                            // curvature 0.6878）。只送 HFS 的 dir，连续轴宿主会把它当
+                            // curvature 直接写进 `D_FADEINDIR_NEW` —— 那是个别族的数值。
+                            // 连形状一起送，后端就会按实测表写预设自己的
+                            // `(curvature, S)`；旧轴宿主则照旧写 `C_FADE*SHAPE` + dir。
+                            // 这与形状循环走的是同一条规则。
                             const shapeRaw = side.isOut ? clip.fadeOutShape : clip.fadeInShape;
-                            const shape = Number.isFinite(shapeRaw) ? shapeRaw : 0;
-                            const dir = defaultFadeDirFor(shape, side.isOut);
-                            dispatch(
-                                setClipFades({
-                                    clipId: targetId,
-                                    ...(side.isOut ? { fadeOutDir: dir } : { fadeInDir: dir }),
-                                }),
+                            const shape = hostFadeDisplayShape(
+                                clip.hostFades,
+                                side.isOut,
+                                Number.isFinite(shapeRaw) ? shapeRaw : 0,
                             );
+                            const dir = defaultFadeDirFor(shape, side.isOut);
+                            const patch = side.isOut
+                                ? { fadeOutShape: shape, fadeOutDir: dir }
+                                : { fadeInShape: shape, fadeInDir: dir };
+                            dispatch(setClipFades({ clipId: targetId, ...patch }));
                             remoteChainRef.current = remoteChainRef.current
                                 .then(() =>
                                     webApi.setClipState({
                                         clipId: targetId,
-                                        ...(side.isOut ? { fadeOutDir: dir } : { fadeInDir: dir }),
+                                        ...patch,
                                         checkpoint: false,
                                     }),
                                 )
@@ -253,17 +284,24 @@ export const FadeContextMenuHost: React.FC = () => {
      * - 全部写入 checkpoint:false，并入会话 undo group（首次提交时惰性开启）。
      */
     const commit = React.useCallback(
-        (clipId: string, isOut: boolean, patch: { shape?: number; dir?: number }) => {
+        (clipId: string, isOut: boolean, patch: { shape?: number; dir?: number; s?: number }) => {
             void ensureSessionGroup();
             const targets = expandTargets(clipId);
             batch(() => {
                 for (const targetId of targets) {
+                    const sPatch =
+                        patch.s === undefined
+                            ? {}
+                            : isOut
+                              ? { fadeOutS: patch.s }
+                              : { fadeInS: patch.s };
                     dispatch(
                         setClipFades({
                             clipId: targetId,
                             ...(isOut
                                 ? { fadeOutShape: patch.shape, fadeOutDir: patch.dir }
                                 : { fadeInShape: patch.shape, fadeInDir: patch.dir }),
+                            ...sPatch,
                         }),
                     );
                 }
@@ -298,6 +336,15 @@ export const FadeContextMenuHost: React.FC = () => {
         [commit],
     );
 
+    // S 轴滑杆（只有 REAPER ≥7.81 有）。曲率与 S 是同一族曲线的两个分量，
+    // 单独动 S 时不带 shape —— 后端只写 `D_FADE*DIR2_NEW`，曲率保持不变。
+    const handleSChange = React.useCallback(
+        (clipId: string, isOut: boolean, s: number) => {
+            commit(clipId, isOut, { s });
+        },
+        [commit],
+    );
+
     if (!menu || !primary) return null; // 目标 clip 已被删除等情形：直接关闭。
     return (
         <FadeContextMenu
@@ -308,9 +355,9 @@ export const FadeContextMenuHost: React.FC = () => {
             onClose={closeMenu}
             onShapeChange={handleShapeChange}
             onDirChange={handleDirChange}
+            onSChange={handleSChange}
         />
     );
 };
 
 /** 七预设形状 id 列表便捷引用（供循环点击使用）。 */
-export const CYCLE_SHAPES = FADE_PRESETS.map((preset) => preset.shape);

@@ -8,6 +8,7 @@
  * - clock        时:分:秒.毫秒
  */
 import type { TimeUnit, TimeUnitChoice } from "../../../features/session/sessionTypes.ts";
+import { growStepUntilSpacing } from "../../../utils/loopBudget.ts";
 import { gridStepBeats } from "./grid.ts";
 import type { TempoMap, BarBeat } from "../../../utils/tempoMap.ts";
 import {
@@ -15,8 +16,6 @@ import {
     beatsPerBarOf,
     effectiveTimeSignatureAt,
     pointIndexAtSec,
-    secToBeat,
-    tempoMapSegments,
 } from "../../../utils/tempoMap.ts";
 
 export type { TimeUnit, TimeUnitChoice } from "../../../features/session/sessionTypes.ts";
@@ -30,25 +29,32 @@ export const TIME_UNITS: readonly TimeUnit[] = [
 
 export const TIME_UNIT_CHOICES: readonly TimeUnitChoice[] = ["none", ...TIME_UNITS] as const;
 
+/**
+ * 时间单位的本地化标签键。
+ *
+ * 【为什么在这里而不是各调用点】标尺右键菜单、时间读数右键菜单与"时间轴显示设置"
+ * 三处都要把同一个单位翻成同一个词；各写一份 switch 的下场是三处文案迟早分叉
+ * （此前正是两份逐字相同的副本）。
+ */
+export function timeUnitLabelKey(unit: TimeUnit): string {
+    switch (unit) {
+        case "barBeats":
+            return "time_unit_bar_beats";
+        case "barDivisions":
+            return "time_unit_bar_divisions";
+        case "seconds":
+            return "time_unit_seconds";
+        case "clock":
+            return "time_unit_clock";
+    }
+}
+
 export interface TimeFormatContext {
     bpm: number;
     beatsPerBar: number;
     grid: string;
     /** 存在 Tempo Map 数据时，时间标尺/光标时间按 Tempo Map 计算。 */
     tempoMap?: TempoMap | null;
-}
-
-export interface RulerTick {
-    /** 拍数（1 拍 = 四分音符）。 */
-    beat: number;
-    /** 秒数。 */
-    sec: number;
-    /** 主时间单位标签。 */
-    primaryLabel: string;
-    /** 副时间单位标签；副单位为“不使用”或与主单位相同时为 null。 */
-    secondaryLabel: string | null;
-    /** 是否为小节起始位置。 */
-    isBarStart: boolean;
 }
 
 const BEATS_PER_BAR_DEFAULT = 4;
@@ -419,25 +425,145 @@ export function formatDurationUnit(
     }
 }
 
+/**
+ * 解析时长文本 → 秒。宽松面向**用户输入**（拉伸右键菜单 TextBox 等场景）：
+ * 用户不必按展示格式逐字输入，常见拼写尽量转换为合法时长；仅当完全无法
+ * 解读时返回 null（由调用方禁用应用按钮）。
+ *
+ * 硬性保证：{@link formatDurationUnit} 的每个输出都能解析回原值（预填值
+ * 回灌/粘贴光标标签不丢精度）。在此之上每个单位接受：
+ * - seconds：`12.5`、`12,5`（十进制逗号）、`12.`（尾点）、标尺标签的 `..`
+ *   不精确标记；纯数字即秒；
+ * - clock：`分:秒[.小数]` / `时:分:秒[.小数]` / 纯数字（视作秒）。分/秒
+ *   > 60 自动进位（`1:90` = 150s，DAW 惯例），小数位数任意，点/逗号皆可；
+ * - barBeats：`小节.拍[.小单位]`，各段仅数字。小单位按"拍内小数"左对齐
+ *   解读（`.5` = 半拍、`.25` = 四分之一拍；3 位展示形态 `.500`/`.005`
+ *   按字面解读，保持互逆）；拍 > beatsPerBar 自动进位（`1.4.000` =
+ *   下一小节起点）；两段形态视小单位为 0；
+ * - barDivisions：`小节.网格序[/切分数]`。省略切分数按当前网格步长；键入
+ *   切分数时以键入值定义网格（步长 = 每小节拍数 / 切分数，粘贴其他网格
+ *   设置下的标签按其自身网格解读，而非静默套用当前网格）；网格序超出
+ *   自动顺延到下一小节，不拒绝。
+ *
+ * 公共宽松规则：去尾随 `..`（标尺不精确标记）与尾随 `.`（打字中间态）；
+ * 十进制逗号仅在纯数值/时分秒语境生效。无法解读的输入（"abc"、"1.2.3.4"、
+ * 负号、空段等）返回 null —— 时长不可为负，不尝试猜测符号。
+ */
+export function parseDurationUnit(
+    raw: string,
+    unit: TimeUnit,
+    ctx: Pick<TimeFormatContext, "bpm" | "beatsPerBar" | "grid">,
+): number | null {
+    const text = raw.trim().replace(/\.+$/, "");
+    if (text.length === 0) return null;
+    const bpm = Math.max(1, ctx.bpm || 120);
+    const bpb = normalizeBeatsPerBar(ctx.beatsPerBar);
+    switch (unit) {
+        case "seconds": {
+            // 点/逗号皆可为小数分隔符；纯数字即秒。
+            if (!/^\d+(?:[.,]\d+)?$/.test(text)) return null;
+            const value = Number(text.replace(",", "."));
+            return Number.isFinite(value) ? value : null;
+        }
+        case "clock": {
+            // 冒号分隔 1..3 段（时/分/秒），每段数字 + 任意小数（点/逗号）；
+            // 分/秒 > 60 直接按单位加权相加进位。展示格式（毫秒恒 3 位、
+            // 分秒 < 60）是其子集，天然互逆。
+            const parts = text.split(":");
+            if (parts.length > 3) return null;
+            let seconds = 0;
+            let unitScale = 1;
+            for (let i = parts.length - 1; i >= 0; i -= 1) {
+                const segment = parts[i].replace(",", ".");
+                if (!/^\d+(?:\.\d+)?$/.test(segment)) return null;
+                seconds += Number(segment) * unitScale;
+                unitScale *= 60;
+            }
+            return Number.isFinite(seconds) ? seconds : null;
+        }
+        case "barBeats": {
+            // `小节.拍[.小单位]`：各段仅数字。小单位左对齐按拍内小数解读
+            // （Number(段) / 10^位数）："5"→0.5、"25"→0.25；3 位展示形态
+            // 即字面值（"500"→0.5、"005"→0.005），互逆不破。拍 > bpb 的
+            // 进位隐含在求和里，不拒绝。
+            const segments = text.split(".");
+            if (segments.length < 2 || segments.length > 3) return null;
+            if (!segments.every((segment) => /^\d+$/.test(segment))) return null;
+            const bar = Number(segments[0]);
+            const beat = Number(segments[1]);
+            const subText = segments.length === 3 ? segments[2] : "";
+            const sub = subText === "" ? 0 : Number(subText) / 10 ** subText.length;
+            const beatTotal = bar * bpb + beat + sub;
+            return (beatTotal * 60) / bpm;
+        }
+        case "barDivisions": {
+            // `小节.网格序[/切分数]`。键入切分数 → 步长 = 每小节拍数 / 切分数
+            // （展示形态 "16"、"5.3333" 由此互逆）；省略 → 当前网格步长。
+            // 网格序超出单小节范围时隐含顺延到下一小节，不拒绝。
+            const slashIndex = text.indexOf("/");
+            let left = text;
+            let step = Math.max(1e-9, gridStepBeats(ctx.grid));
+            if (slashIndex >= 0) {
+                left = text.slice(0, slashIndex);
+                const denText = text.slice(slashIndex + 1).replace(",", ".");
+                if (!/^\d+(?:\.\d+)?$/.test(denText)) return null;
+                const den = Number(denText);
+                if (!Number.isFinite(den) || den <= 0) return null;
+                step = Math.max(1e-9, bpb / den);
+            }
+            const dotParts = left.split(".");
+            if (dotParts.length !== 2) return null;
+            if (!dotParts.every((segment) => /^\d+$/.test(segment))) return null;
+            const beatTotal = Number(dotParts[0]) * bpb + Number(dotParts[1]) * step;
+            return (beatTotal * 60) / bpm;
+        }
+    }
+}
+
+/**
+ * 解析用户输入的时长：候选单位 = 主时间单位 → 副时间单位（跳过"不使用"
+ * 与重复），首个成功解析的单位即为结果。
+ *
+ * 类别优先级：**"纯时长"语境（seconds / clock）先于"小节.拍"语境
+ * （barBeats / barDivisions）**——两类候选同时存在时，`1.2` 首先读作
+ * 1.2 秒，而不是 1 小节 2 拍。键入普通数值/时分秒远比键入小节.拍常见，
+ * 而小节.拍 类仍有不受影响的可靠键入形态：三段式 `1.2.000`（纯时长无法
+ * 解读两段以上文本）与带切分数的 `1.2/16`（斜杠形态）。
+ * 各类别内部保持 主→副 顺序；只有单一类别候选时顺序不变。
+ */
+export function parseDurationInput(
+    raw: string,
+    primary: TimeUnit,
+    secondary: TimeUnitChoice,
+    ctx: Pick<TimeFormatContext, "bpm" | "beatsPerBar" | "grid">,
+): number | null {
+    const candidates: TimeUnit[] = [primary];
+    if (secondary !== "none" && secondary !== primary) {
+        candidates.push(secondary as TimeUnit);
+    }
+    const isPlainTime = (unit: TimeUnit) => unit === "seconds" || unit === "clock";
+    const plainTime = candidates.filter(isPlainTime);
+    const beatContext = candidates.filter((unit) => !isPlainTime(unit));
+    for (const unit of [...plainTime, ...beatContext]) {
+        const sec = parseDurationUnit(raw, unit, ctx);
+        if (sec != null) return sec;
+    }
+    return null;
+}
+
+/**
+ * **相对时长**（零基点）的格式化上下文：主/副单位 + 计时参数。
+ *
+ * 【为什么没有 `tempoMap`】时长按定义不做 Tempo Map 分段积分（见
+ * {@link formatDurationUnit}）。需要**绝对时刻**的场景请用 `TimeValueFormatContext`
+ * ——它在本接口之上补了 `tempoMap`，两者不可互换。
+ */
 export interface FadeLengthFormatContext {
     primaryTimeUnit: TimeUnit;
     secondaryTimeUnit: TimeUnitChoice;
     bpm: number;
     beatsPerBar: number;
     grid: string;
-}
-
-/**
- * 淡化长度 ToolTips 文本：`{主}/{副}`；副单位为"不使用"或与主单位相同时省略。
- * 主副单位通过 {@link formatDurationUnit} 分别按相对时长规则格式化。
- */
-export function formatFadeLengthTooltip(durationSec: number, ctx: FadeLengthFormatContext): string {
-    const main = formatDurationUnit(ctx.primaryTimeUnit, durationSec, ctx);
-    if (ctx.secondaryTimeUnit !== "none" && ctx.secondaryTimeUnit !== ctx.primaryTimeUnit) {
-        const secondary = formatDurationUnit(ctx.secondaryTimeUnit as TimeUnit, durationSec, ctx);
-        return `${main} / ${secondary}`;
-    }
-    return main;
 }
 
 /**
@@ -512,160 +638,13 @@ export function selectRulerStep(args: {
     // 每 2 个小节、每 4 个小节、每 8 个小节……以此类推，可持续无限放大。
     // 始终以“每小节拍数”为基础倍增，保证标签始终与小节均匀对齐。
     const bpb = normalizeBeatsPerBar(beatsPerBar);
-    let step = bpb;
-    while (step * pxPerBeat < spacing - 1e-9) {
-        step *= 2;
-    }
-    return step;
-}
-
-/**
- * 生成当前可见范围内的标尺刻度（主/副标签），并按拍升序返回。
- * 刻度始终落在网格线上；小节起始位置会额外补入并标记为强刻度。
- * 提供 tempoMap 时按 Tempo Map 分段计算（不等距网格）。
- */
-export function buildRulerTicks(args: {
-    pxPerSec: number;
-    scrollLeft: number;
-    viewportWidth: number;
-    projectSec: number;
-    bpm: number;
-    beatsPerBar: number;
-    grid: string;
-    primaryUnit: TimeUnit;
-    secondaryUnit: TimeUnitChoice;
-    minLabelSpacingPx: number;
-    tempoMap?: TempoMap | null;
-}): RulerTick[] {
-    const {
-        pxPerSec,
-        scrollLeft,
-        viewportWidth,
-        projectSec,
-        bpm,
-        beatsPerBar,
-        grid,
-        primaryUnit,
-        secondaryUnit,
-        minLabelSpacingPx,
-        tempoMap,
-    } = args;
-    // 工程末尾之后不再截断：标尺与网格一样继续按可见范围填充。
-    void projectSec;
-    const bpb = normalizeBeatsPerBar(beatsPerBar);
-    const secPerBeat = 60 / Math.max(1, bpm);
-    const ctx: TimeFormatContext = { bpm, beatsPerBar: bpb, grid, tempoMap };
-    const showSecondary = secondaryUnit !== "none" && secondaryUnit !== primaryUnit;
-    const bufferPx = Math.max(320, Math.max(0, viewportWidth) * 0.5);
-    const leftPx = Math.max(0, scrollLeft - bufferPx);
-    const rightPx = scrollLeft + Math.max(0, viewportWidth) + bufferPx;
-
-    if (!tempoMap || tempoMap.points.length === 0) {
-        const pxPerBeat = Math.max(1e-9, secPerBeat * Math.max(0, pxPerSec));
-        const step = selectRulerStep({
-            pxPerBeat,
-            grid,
-            beatsPerBar: bpb,
-            minLabelSpacingPx,
-        });
-        const leftBeat = leftPx / pxPerBeat;
-        const rightBeat = rightPx / pxPerBeat;
-        const ticks = new Map<number, RulerTick>();
-
-        const addTick = (beat: number) => {
-            if (!Number.isFinite(beat) || beat < -1e-9) return;
-            const key = Math.round(beat * 1e9) / 1e9;
-            const isBarStart = Math.abs(key / bpb - Math.round(key / bpb)) < 1e-9;
-            const existing = ticks.get(key);
-            if (existing) {
-                if (isBarStart) existing.isBarStart = true;
-                return;
-            }
-            ticks.set(key, {
-                beat: key,
-                sec: key * secPerBeat,
-                primaryLabel: formatRulerTick(primaryUnit, key, ctx),
-                secondaryLabel: showSecondary
-                    ? formatRulerTick(secondaryUnit as TimeUnit, key, ctx)
-                    : null,
-                isBarStart,
-            });
-        };
-
-        const firstTickIndex = Math.max(0, Math.floor(leftBeat / step));
-        const lastTickIndex = Math.max(firstTickIndex, Math.ceil(rightBeat / step));
-        for (let index = firstTickIndex; index <= lastTickIndex; index += 1) {
-            addTick(index * step);
-        }
-
-        return [...ticks.values()].sort((a, b) => a.beat - b.beat);
-    }
-
-    // ── Tempo Map 路径：逐段局部对齐生成不等距刻度 ─────────────────────
-    // 每个变化点处重新对齐小节/节拍（与 barBeatAtSec、背景网格、吸附规则一致），
-    // 因此刻度必须在每段内以段起点为原点等距生成（段内拍 = k*step，按该段 BPM 折算秒）。
-    const visStartSec = Math.max(0, leftPx / Math.max(1e-9, pxPerSec));
-    const visEndSec = rightPx / Math.max(1e-9, pxPerSec);
-    const ticks = new Map<number, RulerTick>();
-
-    const pushTick = (sec: number, isBarStart: boolean) => {
-        if (!Number.isFinite(sec) || sec < visStartSec - 1e-6 || sec > visEndSec + 1e-6) return;
-        const beat = secToBeat(tempoMap, sec, bpm);
-        const key = Math.round(beat * 1e6) / 1e6;
-        const existing = ticks.get(key);
-        if (existing) {
-            if (isBarStart) existing.isBarStart = true;
-            return;
-        }
-        ticks.set(key, {
-            beat: key,
-            sec,
-            primaryLabel: formatTempoRulerTick(primaryUnit, sec, ctx),
-            secondaryLabel: showSecondary
-                ? formatTempoRulerTick(secondaryUnit as TimeUnit, sec, ctx)
-                : null,
-            isBarStart,
-        });
-    };
-
-    const segments = tempoMapSegments(tempoMap, visEndSec);
-
-    for (let i = 0; i < segments.length; i += 1) {
-        const segment = segments[i];
-        const segStartSec = segment.startSec;
-        const segEndSec = Math.min(segment.endSec, visEndSec);
-        if (segEndSec < visStartSec - 1e-6 || segStartSec > visEndSec + 1e-6) continue;
-
-        const segBpm = Math.max(1, segment.point.bpm);
-        const segSecPerBeat = 60 / segBpm;
-        const segBpb = Math.max(1, segment.beatsPerBar);
-        const segPxPerBeat = Math.max(1e-9, segSecPerBeat * Math.max(0, pxPerSec));
-        const step = selectRulerStep({
-            pxPerBeat: segPxPerBeat,
-            grid,
-            beatsPerBar: segBpb,
-            minLabelSpacingPx,
-        });
-
-        // 段起始位置（拍号/速度变化处）本身就是小节对齐点。
-        if (i > 0) {
-            pushTick(segStartSec, true);
-        }
-
-        const segLenBeats = (segEndSec - segStartSec) / segSecPerBeat;
-        // 段内局部拍：k*step。
-        const maxK = Math.floor(segLenBeats / step + 1e-9);
-        for (let k = 0; k <= maxK; k += 1) {
-            const localBeat = k * step;
-            const sec = segStartSec + localBeat * segSecPerBeat;
-            // 跳过段右边界：非末段由下一段起始刻度承担；末段的可见范围右边界
-            // 不额外展示刻度（右边界本身通常已超出视口，避免缓冲区边缘标签闪烁）。
-            if (Math.abs(sec - segEndSec) < 1e-6) continue;
-            const rem = (localBeat / segBpb) % 1;
-            const isBarStart = rem < 1e-9 || rem > 1 - 1e-9;
-            pushTick(sec, isBarStart);
-        }
-    }
-
-    return [...ticks.values()].sort((a, b) => a.beat - b.beat);
+    // 【为什么不再裸写 while】`pxPerBeat <= 0` 或 `NaN` 时，`step * pxPerBeat` 永远
+    // 达不到 `spacing`，而 `step` 只会继续翻倍 —— 那是主线程上的死循环，且它就在
+    // **渲染路径**里（见 `utils/loopBudget` 的模块文档）。
+    return growStepUntilSpacing({
+        step: bpb,
+        unit: pxPerBeat,
+        target: spacing - 1e-9,
+        label: "timeFormat.selectRulerStep",
+    });
 }

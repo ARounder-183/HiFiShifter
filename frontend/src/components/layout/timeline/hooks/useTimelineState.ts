@@ -7,44 +7,55 @@
  * - viewport 尺寸监测（ResizeObserver）
  * - syncScrollLeft → DOM 直通 + timelineViewportBus
  * - secFromClientX / trackIdFromClientY / rowTopForTrackId 坐标转换
- * - snapSec / isEditableTarget / isPointerOnNativeScrollbar 工具函数
- * - startPanPointer 中键平移
- * - setPlayheadFromClientX / startDeferredPlayheadSeek 播放头拖拽
- * - altPressed (stretch modifier) 键盘监听
- * - bars / clipsByTrackId / contentWidth/Height 派生计算
+ * - snapSec / isEditableTarget 工具函数
+ * - setPlayheadFromClientX 播放头拖拽落点
+ * - bars / contentWidth/Height 派生计算
  * - Mipmap 预加载
  */
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { registerDragAbort } from "../gestureFocusGuard";
+
 import { useAppDispatch, useAppSelector } from "../../../../app/hooks";
 import { store, type RootState } from "../../../../app/store";
-import { shallowEqual } from "react-redux";
 import { timelineViewportBus } from "../../../../utils/timelineViewportBus";
 import { timelineViewportSync } from "../../../../utils/timelineViewportSync";
-import { IS_MAC, isPrimaryModifierDown } from "../../../../utils/platform";
+import { readUiValue } from "../../../../services/uiStorage";
 
+import { createTickAxis } from "../runtime/tickAxis.js";
+import { rulerLayerTranslatePx } from "../../renderKernel/timelineAxis.js";
+import { readDevicePixelRatio } from "../../../../utils/devicePixelLine";
 import { waveformMipmapStore } from "../../../../utils/waveformMipmapStore";
-import { fileBrowserApi } from "../../../../services/api/fileBrowser";
-import { seekPlayhead, setplayheadSec } from "../../../../features/session/sessionSlice";
+import {
+    MIDI_DROP_PREVIEW_FALLBACK_SEC,
+    probeDropPreviewDuration,
+    readDropPreviewDuration,
+    type DropPreviewDurationKind,
+} from "../../../../features/timeline/dropPreviewDuration";
+import { seekPlayhead, setPlayheadSec } from "../../../../features/session/sessionSlice";
 import { selectKeybinding } from "../../../../features/keybindings/keybindingsSlice";
 import type { Keybinding } from "../../../../features/keybindings/types";
-import { getDynamicProjectSec } from "../../../../features/session/projectBoundary";
+import { resolveScrollableProjectSec } from "../../../../features/session/projectBoundary";
+import { useCaptureScrollExtent } from "../../../../features/capture/captureRange";
 import { applyNativeScrollLeft } from "../runtime/nativeScrollApply";
+import type { TimelineKernelHost } from "../kernel/host/timelineKernelHost";
+import {
+    createTimelineViewportAccess,
+    type TimelineViewportAccess,
+} from "./timelineViewportAccess";
 import {
     DEFAULT_PX_PER_SEC,
     DEFAULT_ROW_HEIGHT,
-    MAX_PX_PER_SEC,
     MAX_ROW_HEIGHT,
-    MIN_PX_PER_SEC,
+    MIN_SAFE_PX_PER_SEC,
     MIN_ROW_HEIGHT,
     TRACK_ADD_ROW_HEIGHT,
 } from "../";
 import type { TimelineTick } from "../runtime/buildTimelineTicks.js";
 import { buildTimelineTicks } from "../runtime/buildTimelineTicks.js";
-import { createTimelineAxis } from "../runtime/timelineAxis.js";
+import { REACT_SCROLL_STEP_PX } from "../runtime/timelineRenderModel.js";
 import {
     snapTimelinePosition,
     snapTimelineClipMove,
+    type SnapCandidate,
     type SnapObjectKind,
     type SnapResult,
 } from "../../../../utils/timelineSnapping";
@@ -64,6 +75,13 @@ export interface SnapTimelineOpts {
     anchorTrackId?: string | null;
     excludeClipIds?: ReadonlySet<string>;
     /**
+     * 调用方补充的**冻结候选**（坐标按拖动起点算好，见 `TimelineSnapContext`）。
+     *
+     * 交叉点抓手用它给出两侧 clip 在**拖动前**的边界：这两个 clip 自己会随拖动
+     * 移动，作为实时候选会让吸附追着自己的尾巴跑。
+     */
+    extraCandidates?: readonly SnapCandidate[];
+    /**
      * 拖拽移动 Clip 的长度：提供时启用**多源吸附** —— 前缘、后缘（结束
      * 位置）与自身吸附偏移点（moveSnapOffsetSec）同时作为被吸附对象参与
      * 匹配，取更近者。返回 sec 为调整后的起点，竖线高亮的被吸附标记自动
@@ -72,6 +90,14 @@ export interface SnapTimelineOpts {
     moveLengthSec?: number;
     /** 拖拽锚 Clip 的吸附偏移（秒）：与 moveLengthSec 搭配使用。 */
     moveSnapOffsetSec?: number;
+    /**
+     * 只允许吸附到该区间内的候选（秒，顺序无关）。
+     *
+     * 【为什么需要】被吸附对象可能有**活动范围**：Clip 的吸附偏移手柄必须留在
+     * Clip 内部，范围外的候选会让高亮线画在 Clip 外、而手柄被钳回边界 ——
+     * 看起来像"范围外也产生吸附"。见 `TimelineSnapContext.candidateRangeSec`。
+     */
+    candidateRangeSec?: { readonly lo: number; readonly hi: number };
     /**
      * 吸附竖线高亮管理：
      * - 字段存在（含 null）→ 本次调用负责高亮：命中吸附则发布目标+被吸附
@@ -92,10 +118,11 @@ export type SnapTimelineFn = (
 ) => number;
 
 // ── 返回类型 ─────────────────────────────────────────────────────
-type TimelineSessionSlice = Pick<
+export type TimelineSessionSlice = Pick<
     RootState["session"],
     | "autoCrossfadeEnabled"
     | "autoScrollEnabled"
+    | "autoScrollMode"
     | "beats"
     | "bpm"
     | "clips"
@@ -111,18 +138,27 @@ type TimelineSessionSlice = Pick<
     | "pendingPlayheadRevealSec"
     | "primaryTimeUnit"
     | "project"
+    | "projectSec"
     | "secondaryTimeUnit"
     | "rulerLabelSpacingPx"
     | "showPlayheadTimeInTrackHeader"
     | "playheadZoomEnabled"
     | "selectedClipId"
     | "selectedTrackId"
+    | "multiSelectionIntentional"
     | "showAllTakes"
     | "tempoMap"
     | "tempoMapVisible"
-    | "trackMeters"
     | "tracks"
 >;
+
+/**
+ * 本面板在共享视口中的来源标识。
+ *
+ * 时间轴既发布又订阅同一份视口，订阅回调必须据此跳过自己造成的广播，
+ * 否则会形成回退型反馈环（见 `timelineViewportSync` 的 `origin` 说明）。
+ */
+const TIMELINE_SYNC_ORIGIN = "timeline";
 
 export interface TimelineStateResult {
     // Redux
@@ -133,38 +169,25 @@ export interface TimelineStateResult {
     // DOM refs
     scrollRef: React.MutableRefObject<HTMLDivElement | null>;
     trackListScrollRef: React.MutableRefObject<HTMLDivElement | null>;
-    trackGridOverlayLayerRef: React.MutableRefObject<HTMLDivElement | null>;
     rulerContentRef: React.MutableRefObject<HTMLDivElement | null>;
     rulerPlayheadLineRef: React.MutableRefObject<HTMLDivElement | null>;
     rulerPlayheadHeadRef: React.MutableRefObject<HTMLDivElement | null>;
-    playheadRef: React.MutableRefObject<HTMLDivElement | null>;
     dropPreviewRef: React.MutableRefObject<HTMLDivElement | null>;
-    playheadDragRef: React.MutableRefObject<{
-        pointerId: number;
-        lastBeat: number;
-    } | null>;
     lastClickedClipIdRef: React.MutableRefObject<string | null>;
     scrollLeftRef: React.MutableRefObject<number>;
     pxPerSecRef: React.MutableRefObject<number>;
     viewportWidthRef: React.MutableRefObject<number>;
     rowHeightRef: React.MutableRefObject<number>;
-    panRef: React.MutableRefObject<{
-        pointerId: number | null;
-        startX: number;
-        startY: number;
-        scrollLeft: number;
-        scrollTop: number;
-    } | null>;
 
     // State values
     scrollLeft: number;
-    nativeScrollLeft: number;
+    /** 绘制视口的实时滚动位置（标尺 ToolTip / 点击定位的唯一来源）。 */
+    getScrollLeftLive: () => number;
     pxPerSec: number;
     setPxPerSec: React.Dispatch<React.SetStateAction<number>>;
     viewportWidth: number;
     rowHeight: number;
     setRowHeight: React.Dispatch<React.SetStateAction<number>>;
-    altPressed: boolean;
     trackVolumeUi: Record<string, number>;
     setTrackVolumeUi: React.Dispatch<React.SetStateAction<Record<string, number>>>;
     sameSourceConfirmOpen: boolean;
@@ -179,7 +202,19 @@ export interface TimelineStateResult {
     dynamicProjectSec: number;
     /** 统一刻度源：标尺刻度与背景网格线共用（由 buildTimelineTicks 生成）。 */
     timelineTicks: TimelineTick[];
-    clipsByTrackId: Map<string, RootState["session"]["clips"]>;
+    /**
+     * 供标尺消费的**量化**滚动位置。
+     *
+     * `timelineTicks` 与 `TimeRulerMarks` 都按内容坐标自行做可见范围二分，
+     * 并各自留有缓冲（标尺缓冲为 `max(320, viewportWidth * 0.5)`）。因此喂给
+     * 它们一个量化后的滚动位置是安全的：只要量化步长不超过缓冲，渲染窗口
+     * 始终是视口的超集。
+     *
+     * 用它替代原始 `scrollLeft`，可以让刻度与标尺子树在滚动期间**不重算也
+     * 不重渲染**——此前每帧都重算 tick 数组并产生新引用，连带 TimeRuler 的
+     * 全部刻度 DOM 与 BackgroundGrid 的 SVG 路径每帧重建。
+     */
+    rulerScrollLeft: number;
     viewportStartSec: number;
     viewportEndSec: number;
 
@@ -187,6 +222,7 @@ export interface TimelineStateResult {
     stretchKbRef: React.MutableRefObject<Keybinding>;
     scrollHorizontalKb: Keybinding;
     scrollVerticalKb: Keybinding;
+    scrollbarZoomKb: Keybinding;
     horizontalZoomKb: Keybinding;
     verticalZoomKb: Keybinding;
     paramFineAdjustKb: Keybinding;
@@ -194,12 +230,20 @@ export interface TimelineStateResult {
     pitchDragKb: Keybinding;
     noSnapKb: Keybinding;
     copyDragKb: Keybinding;
+    /**
+     * 多选切换修饰键（`modifier.clipMultiSelectToggle`，默认 Ctrl/⌘）。
+     *
+     * 拖拽起手的陈旧选区收敛判定需要它：该键同时是复制拖拽键，按住时要把**整组**
+     * 复制出去，因此不得收敛选区（见 `interaction/primeSelection`）。
+     */
+    clipMultiSelectToggleKb: Keybinding;
     crossfadeGripKb: Keybinding;
     fadeCurvatureKb: Keybinding;
 
     // Drop preview
     dropPreview: {
         path: string;
+        token?: string;
         fileName: string;
         trackId: string | null;
         startSec: number;
@@ -208,6 +252,7 @@ export interface TimelineStateResult {
     setDropPreview: React.Dispatch<
         React.SetStateAction<{
             path: string;
+            token?: string;
             fileName: string;
             trackId: string | null;
             startSec: number;
@@ -215,23 +260,42 @@ export interface TimelineStateResult {
         } | null>
     >;
     dropExtraRows: number;
-    clipDropNewTrack: boolean;
-    setClipDropNewTrack: React.Dispatch<React.SetStateAction<boolean>>;
     pendingDropDurationPathRef: React.MutableRefObject<string | null>;
 
     // Functions
     setScrollLeftState: React.Dispatch<React.SetStateAction<number>>;
+    /** 视口宽度写入（内核模式下由内核回写，见 `setViewportWidth` 的说明）。 */
+    setViewportWidth: React.Dispatch<React.SetStateAction<number>>;
     syncScrollLeft: (next: number) => void;
-    /** 竖直轴同帧提交：更新 scrollTopPxRef 并同步广播视口总线。 */
-    syncScrollTop: (next: number) => void;
-    scrollTopPxRef: React.MutableRefObject<number>;
-    setScrollLeftAction: React.Dispatch<React.SetStateAction<number>>;
+    /** 逐帧水平同步（内核每帧通知）：只做跨面板同步，不做 React 对齐。 */
+    syncScrollLeftFrame: (next: number) => void;
+    /**
+     * 模式无关的视口访问器（本 hook 创建的唯一实例）。
+     *
+     * 【为什么要随本结果外泄】下游（视口控制器 / 面板）全部复用这一份，
+     * 不再各自 `createTimelineViewportAccess`——访问器只包同一对 ref，
+     * 第二份实例没有任何额外语义。
+     */
+    viewportAccess: TimelineViewportAccess;
     secFromClientX: (clientX: number, bounds: DOMRect, xScroll: number) => number;
     beatFromClientX: (clientX: number, bounds: DOMRect, xScroll: number) => number;
     trackIdFromClientY: (clientY: number) => string | null;
+    /**
+     * 指针落在全部轨道之下时的轨道 id。
+     *
+     * `trackIdFromClientY` 对「轨道下方空白」返回 null，但素材拖入需要区分
+     * 「落到第一轨」与「落到新建轨道行」。这里单独给一个只用于拖放的解析器：
+     * 轨道区内返回真实 id，轨道之下返回 null，轨道上方返回第一轨。
+     */
+    dropTrackIdFromClientY: (clientY: number) => string | null;
+    /** 拖放落点：指针下方的轨道下标；`tracks.length` 表示新建轨道哨兵行。 */
+    dropTrackIndexFromClientY: (clientY: number) => number;
+    /** 拖放落点：目标行内纵向比例（末行下半行判新轨用）。 */
+    dropRowFractionFromClientY: (clientY: number) => number;
     rowTopForTrackId: (trackId: string | null) => number;
     ensureDropPreviewDuration: (path: string) => void;
     getDropPreviewWidthPx: (durationSec: number) => number;
+    initialDropPreviewDurationSec: (path: string, kind: DropPreviewDurationKind) => number;
     /** 完整吸附引擎入口（返回完整结果，含候选信息；负责发布吸附竖线高亮）。 */
     snapTimelineDetailed: (
         sec: number,
@@ -240,24 +304,12 @@ export interface TimelineStateResult {
     ) => SnapResult;
     snapTimeline: SnapTimelineFn;
     isEditableTarget: (target: EventTarget | null) => boolean;
-    isPointerOnNativeScrollbar: (
-        scroller: HTMLDivElement,
-        clientX: number,
-        clientY: number,
-    ) => boolean;
-    startPanPointer: (e: React.PointerEvent) => void;
     setPlayheadFromClientX: (
         clientX: number,
         bounds: DOMRect,
         xScroll: number,
         commit: boolean,
     ) => number;
-    startDeferredPlayheadSeek: (args: {
-        startClientX: number;
-        startClientY: number;
-        getBounds: () => DOMRect | null;
-        getScrollLeft: () => number;
-    }) => void;
 
     // Keyboard zoom pending ref (needed in useLayoutEffect)
     keyboardZoomPendingRef: React.MutableRefObject<{
@@ -267,43 +319,89 @@ export interface TimelineStateResult {
 }
 
 // ── Hook 实现 ────────────────────────────────────────────────────
-export function useTimelineState(): TimelineStateResult {
+/**
+ * `useTimelineState` 的可选入参。
+ *
+ * 【为什么需要 kernelHostRef】
+ * 「参数编辑器视图同步」需要把共享视口的写入**落地到时间轴视口**。旧实现直接写
+ * 原生 scroller；渲染内核模式下没有原生 scroller（视口真值在 `ScrollKernel`），
+ * 若不注入宿主句柄，同步的落地分支会在第一步 return——表现为「开启同步后
+ * 内核不跟随参数编辑器」。
+ */
+export interface UseTimelineStateArgs {
+    /** 内核宿主句柄引用（仅内核模式下非空）。 */
+    readonly kernelHostRef?: React.MutableRefObject<TimelineKernelHost | null>;
+}
+
+/** 面板级会话选集：字段与 [`selectTimelineSession`] 一一对应。 */
+export type TimelineSessionSelection = ReturnType<typeof selectTimelineSession>;
+
+/**
+ * 面板的会话选集。字段清单与参数编辑器的整会话订阅
+ * （`pianoRoll/panel/panelSessionSubscription.ts`）各自维护，剔除口径见
+ * [`timelineSessionEqual`]。
+ */
+const selectTimelineSession = (state: RootState) => ({
+    autoCrossfadeEnabled: state.session.autoCrossfadeEnabled,
+    showAllTakes: state.session.showAllTakes,
+    autoScrollEnabled: state.session.autoScrollEnabled,
+    autoScrollMode: state.session.autoScrollMode,
+    beats: state.session.beats,
+    bpm: state.session.bpm,
+    clips: state.session.clips,
+    clipFormantStatus: state.session.clipFormantStatus,
+    clipFormantToolWindow: state.session.clipFormantToolWindow,
+    customScalePresets: state.session.customScalePresets,
+    grid: state.session.grid,
+    snapEnabled: state.session.snapEnabled,
+    timelineSnap: state.session.timelineSnap,
+    playheadSec: state.session.playheadSec,
+    pendingPlayheadRevealSec: state.session.pendingPlayheadRevealSec,
+    playheadZoomEnabled: state.session.playheadZoomEnabled,
+    paramEditorSyncTimeline: state.session.paramEditorSyncTimeline,
+    projectSec: state.session.projectSec,
+    paramEditorTimelineClickSelectTrackEnabled:
+        state.session.paramEditorTimelineClickSelectTrackEnabled,
+    primaryTimeUnit: state.session.primaryTimeUnit,
+    playbackRateVersion: state.session.playbackRateVersion,
+    project: state.session.project,
+    rulerLabelSpacingPx: state.session.rulerLabelSpacingPx,
+    secondaryTimeUnit: state.session.secondaryTimeUnit,
+    selectedClipId: state.session.selectedClipId,
+    selectedTrackId: state.session.selectedTrackId,
+    multiSelectionIntentional: state.session.multiSelectionIntentional,
+    showPlayheadTimeInTrackHeader: state.session.showPlayheadTimeInTrackHeader,
+    tempoMap: state.session.tempoMap,
+    tempoMapVisible: state.session.tempoMapVisible,
+    tracks: state.session.tracks,
+});
+
+/**
+ * 高频会话字段的剔除口径：`playheadSec` 在播放时约 30Hz 更新（轮询 / 插件形态的
+ * `transportPushed`），面板有数百个 hook 与子树，若随它重渲染，60Hz 的光标与自动
+ * 滚屏会被 React 提交拖慢 —— 与参数编辑器面板（`panelSessionSubscription.ts`）
+ * 同一条纪律。
+ *
+ * 【为什么 `playheadSec` 仍留在选集里】面板对它的消费只接受"提交值"：标尺的
+ * 播放头位置由内核逐帧命令式驱动（`positionPlayheadFromProps={false}`），右键菜单
+ * 的"播放头是否在片段内"在菜单打开的那次渲染里读取（store 触发的更新被这里
+ * 剔除后，菜单打开本身触发的重渲染仍会拿到打开时刻的值）。电平表同理不在这里：
+ * `trackMeters` 由 `TrackList` 自行订阅 —— 电平条是唯一消费方，整面板不必陪跑。
+ */
+const TIMELINE_VOLATILE_SESSION_KEYS = new Set<keyof TimelineSessionSelection>(["playheadSec"]);
+
+const timelineSessionEqual = (left: TimelineSessionSelection, right: TimelineSessionSelection) => {
+    if (left === right) return true;
+    for (const key of Object.keys(left) as Array<keyof TimelineSessionSelection>) {
+        if (TIMELINE_VOLATILE_SESSION_KEYS.has(key)) continue;
+        if (left[key] !== right[key]) return false;
+    }
+    return true;
+};
+
+export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineStateResult {
     const dispatch = useAppDispatch();
-    const s = useAppSelector(
-        (state: RootState) => ({
-            autoCrossfadeEnabled: state.session.autoCrossfadeEnabled,
-            showAllTakes: state.session.showAllTakes,
-            autoScrollEnabled: state.session.autoScrollEnabled,
-            beats: state.session.beats,
-            bpm: state.session.bpm,
-            clips: state.session.clips,
-            clipFormantStatus: state.session.clipFormantStatus,
-            clipFormantToolWindow: state.session.clipFormantToolWindow,
-            customScalePresets: state.session.customScalePresets,
-            grid: state.session.grid,
-            snapEnabled: state.session.snapEnabled,
-            timelineSnap: state.session.timelineSnap,
-            playheadSec: state.session.playheadSec,
-            pendingPlayheadRevealSec: state.session.pendingPlayheadRevealSec,
-            playheadZoomEnabled: state.session.playheadZoomEnabled,
-            paramEditorSyncTimeline: state.session.paramEditorSyncTimeline,
-            paramEditorTimelineClickSelectTrackEnabled:
-                state.session.paramEditorTimelineClickSelectTrackEnabled,
-            primaryTimeUnit: state.session.primaryTimeUnit,
-            playbackRateVersion: state.session.playbackRateVersion,
-            project: state.session.project,
-            rulerLabelSpacingPx: state.session.rulerLabelSpacingPx,
-            secondaryTimeUnit: state.session.secondaryTimeUnit,
-            selectedClipId: state.session.selectedClipId,
-            selectedTrackId: state.session.selectedTrackId,
-            showPlayheadTimeInTrackHeader: state.session.showPlayheadTimeInTrackHeader,
-            tempoMap: state.session.tempoMap,
-            tempoMapVisible: state.session.tempoMapVisible,
-            trackMeters: state.session.trackMeters,
-            tracks: state.session.tracks,
-        }),
-        shallowEqual,
-    );
+    const s = useAppSelector(selectTimelineSession, timelineSessionEqual);
     const sessionRef = useRef(store.getState().session);
     useEffect(() => {
         sessionRef.current = store.getState().session;
@@ -315,13 +413,39 @@ export function useTimelineState(): TimelineStateResult {
     // ── DOM refs ──────────────────────────────────────────────
     const scrollRef = useRef<HTMLDivElement | null>(null);
     const trackListScrollRef = useRef<HTMLDivElement | null>(null);
-    // Sticky 网格层的命令式重绘句柄：滚动事件内同步刷新（与画布/波形同帧）。
-    const trackGridOverlayLayerRef = useRef<HTMLDivElement | null>(null);
     const rulerContentRef = useRef<HTMLDivElement | null>(null);
     const rulerPlayheadLineRef = useRef<HTMLDivElement | null>(null);
     const rulerPlayheadHeadRef = useRef<HTMLDivElement | null>(null);
     const scrollLeftRef = useRef(0);
+
+    /**
+     * 模式无关的视口访问器（参数编辑器同步的落地入口）。
+     *
+     * 内核模式下 `scrollRef.current` 为 null，视口真值在注入的宿主里；访问器让
+     * 「写视口」这件事不必在本模块里再判断一次模式。
+     *
+     * 特殊说明：`kernelHostRef` 缺省时用一个内部空 ref 占位（测试环境等宿主尚未注入
+     * 的场景），此时访问器取不到视口、返回空值。注意**旧的原生 scroller 实现已随
+     * "渲染内核唯一路径"改造删除**，`scrollRef` 已无 JSX 挂载点，因此不存在"退回原生
+     * scroller"这一条路。
+     */
+    const fallbackKernelHostRef = useRef<TimelineKernelHost | null>(null);
+    const kernelHostRef = args.kernelHostRef ?? fallbackKernelHostRef;
+    const viewportAccess = useMemo(
+        () => createTimelineViewportAccess({ scrollRef, kernelHostRef }),
+        [kernelHostRef],
+    );
+    /** 最近一次真正提交给 React 的 scrollLeft（量化基准）。 */
+    const reactCommittedScrollLeftRef = useRef(0);
     const scrollStateRafRef = useRef<number | null>(null);
+    /**
+     * 量化残差的收尾定时器。
+     *
+     * 内核每跨过 256px 才提交一次 React state；最后一次不足一步的位移若没有收尾，
+     * state 会永久停在上一个 256px 边界。滚动停止 120ms 后把实时 ref 原样提交一次，
+     * 只影响低频几何（刻度窗口/浮动标签），热路径仍保持量化。
+     */
+    const scrollCommitTimerRef = useRef<number | null>(null);
     const paramEditorSyncTimelineRef = useRef(s.paramEditorSyncTimeline);
     paramEditorSyncTimelineRef.current = s.paramEditorSyncTimeline;
     const timelineSyncApplyingRef = useRef(false);
@@ -329,23 +453,17 @@ export function useTimelineState(): TimelineStateResult {
         scrollLeft: number;
         pxPerSec: number;
     } | null>(null);
-    const playheadDragRef = useRef<{
-        pointerId: number;
-        lastBeat: number;
-    } | null>(null);
     const lastClickedClipIdRef = useRef<string | null>(null);
-    const playheadRef = useRef<HTMLDivElement | null>(null);
     const dropPreviewRef = useRef<HTMLDivElement | null>(null);
     const pendingDropDurationPathRef = useRef<string | null>(null);
 
     // ── State 声明 ────────────────────────────────────────────
     const [scrollLeft, setScrollLeft] = useState(0);
-    const [nativeScrollLeft, setNativeScrollLeft] = useState(0);
     const setScrollLeftState = setScrollLeft;
     const [pxPerSec, setPxPerSec] = useState(() => {
-        const stored = Number(localStorage.getItem("hifishifter.pxPerSec"));
+        const stored = Number(readUiValue("hifishifter.pxPerSec"));
         return Number.isFinite(stored) && stored > 0
-            ? Math.min(MAX_PX_PER_SEC, Math.max(MIN_PX_PER_SEC, stored))
+            ? Math.max(MIN_SAFE_PX_PER_SEC, stored)
             : DEFAULT_PX_PER_SEC;
     });
     const pxPerSecRef = useRef(pxPerSec);
@@ -358,9 +476,6 @@ export function useTimelineState(): TimelineStateResult {
 
     const [viewportWidth, setViewportWidth] = useState(0);
     const viewportWidthRef = useRef(0);
-    // 竖直视口的帧紧来源：sticky 画布层从这里取 scrollTop（经总线），
-    // React state 仅驱动窗口化等非视觉更新。
-    const scrollTopPxRef = useRef(0);
     useEffect(() => {
         viewportWidthRef.current = viewportWidth;
     }, [viewportWidth]);
@@ -370,7 +485,6 @@ export function useTimelineState(): TimelineStateResult {
 
     useEffect(() => {
         scrollLeftRef.current = scrollLeft;
-        setNativeScrollLeft(scrollLeft);
     }, [scrollLeft]);
 
     useEffect(() => {
@@ -379,178 +493,264 @@ export function useTimelineState(): TimelineStateResult {
                 cancelAnimationFrame(scrollStateRafRef.current);
                 scrollStateRafRef.current = null;
             }
+            if (scrollCommitTimerRef.current != null) {
+                window.clearTimeout(scrollCommitTimerRef.current);
+                scrollCommitTimerRef.current = null;
+            }
         };
     }, []);
 
-    // ── ResizeObserver → viewportWidth ────────────────────────
+    // ── rowHeight ────────────────────────────────────────────
+    const [rowHeight, setRowHeight] = useState(() => {
+        const stored = Number(readUiValue("hifishifter.rowHeight"));
+        return Number.isFinite(stored)
+            ? Math.min(MAX_ROW_HEIGHT, Math.max(MIN_ROW_HEIGHT, stored))
+            : DEFAULT_ROW_HEIGHT;
+    });
+    const rowHeightRef = useRef(rowHeight);
     useEffect(() => {
-        const scroller = scrollRef.current;
-        if (!scroller) return;
-
-        const updateViewportWidth = () => {
-            const width = scroller.clientWidth || 0;
-            setViewportWidth(width);
-            // 视口宽度（含首次测量）必须立即同步到总线：总线初始窗口是
-            // 1px 占位，而波形面/画布按总线 axis 裁剪（sceneBuilder 对
-            // 窗口外的 clip 直接跳过、不发起取数）——fresh 应用在首次
-            // 滚动/缩放之前总线永远不会被 emit，波形因此无法加载显示。
-            // 此处把真实窗口提交给总线，波形在无任何用户操作时也能出现。
-            timelineViewportBus.emit(
-                scroller.scrollLeft,
-                pxPerSecRef.current,
-                width,
-                scroller.scrollTop,
-                rowHeightRef.current,
-            );
-        };
-
-        updateViewportWidth();
-        // 挂载/重挂载时对齐竖直基准（浏览器可能恢复了滚动位置），
-        // 保证 sticky 画布在首个滚动事件前就以正确偏移绘制。
-        if (Math.abs(scrollTopPxRef.current - scroller.scrollTop) > 1e-6) {
-            scrollTopPxRef.current = scroller.scrollTop;
-            timelineViewportBus.emit(
-                scroller.scrollLeft,
-                pxPerSecRef.current,
-                scroller.clientWidth || 0,
-                scroller.scrollTop,
-                rowHeightRef.current,
-            );
-        }
-
-        if (typeof ResizeObserver !== "undefined") {
-            const observer = new ResizeObserver(() => {
-                updateViewportWidth();
-            });
-            observer.observe(scroller);
-            return () => {
-                observer.disconnect();
-            };
-        }
-
-        window.addEventListener("resize", updateViewportWidth);
-        return () => {
-            window.removeEventListener("resize", updateViewportWidth);
-        };
-    }, []);
+        rowHeightRef.current = rowHeight;
+    }, [rowHeight]);
 
     // ── syncScrollLeft → DOM 直通 + bus ───────────────────────
     // 函数体只读 ref/bus，不依赖任何渲染期值：必须稳定引用，
     // 否则每个依赖它的 effect/prop 每次渲染都会失效重跑。
-    const syncScrollLeft = React.useCallback(function syncScrollLeft(next: number) {
-        scrollLeftRef.current = next;
-        if (paramEditorSyncTimelineRef.current && !timelineSyncApplyingRef.current) {
-            timelineViewportSync.setViewport({
-                scrollLeft: next,
-                pxPerSec: pxPerSecRef.current,
-            });
-        }
-        if (rulerContentRef.current) {
-            rulerContentRef.current.style.transform = `translateX(${-next}px)`;
-        }
-        const playheadLeftPx =
-            (Number(sessionRef.current.playheadSec ?? 0) || 0) * pxPerSecRef.current;
-        if (playheadRef.current) {
-            playheadRef.current.style.left = `${playheadLeftPx - next}px`;
-        }
-        if (rulerPlayheadLineRef.current) {
-            rulerPlayheadLineRef.current.style.left = `${playheadLeftPx}px`;
-        }
-        if (rulerPlayheadHeadRef.current) {
-            rulerPlayheadHeadRef.current.style.left = `${playheadLeftPx}px`;
-        }
-        setNativeScrollLeft(next);
-        // ★ 立即广播视口变化 → sticky 画布层同步重绘（绕过 React）
-        timelineViewportBus.emit(
-            next,
-            pxPerSecRef.current,
-            viewportWidthRef.current,
-            scrollTopPxRef.current,
-            rowHeightRef.current,
-        );
-        // 背景网格无需在这里单独通知：它已注册为统一帧提交的图层，上面的
-        // emit 会由提交器按固定顺序调用（携带 scrollTop，供 sticky 网格裁剪
-        // 轨道区底边）。提交入口唯一，可避免新增视口变更路径时漏通知网格。
-        // 用 rAF 合并状态更新，保证自动滚屏可达 60Hz 且避免同步抖动
-        if (scrollStateRafRef.current == null) {
-            scrollStateRafRef.current = requestAnimationFrame(() => {
-                scrollStateRafRef.current = null;
-                setScrollLeft(scrollLeftRef.current);
-            });
-        }
-    }, []);
-
-    // ── syncScrollTop：竖直轴的同帧提交 ──────────────────────────
-    // sticky 画布层（clip 体 / 波形面）不随滚动容器原生移动，竖直滚动时
-    // 必须与 DOM 内容层在同一帧内拿到新 scrollTop。滚动事件在绘制前触发，
-    // 这里同步 emit，任何经 React state 的延迟都会造成画布与 Clip 分层。
-    const syncScrollTop = React.useCallback((next: number) => {
-        if (Math.abs(scrollTopPxRef.current - next) <= 1e-6) return;
-        scrollTopPxRef.current = next;
-        timelineViewportBus.emit(
-            scrollLeftRef.current,
-            pxPerSecRef.current,
-            viewportWidthRef.current,
-            next,
-            rowHeightRef.current,
-        );
-    }, []);
-
-    const setScrollLeftAction: React.Dispatch<React.SetStateAction<number>> = React.useCallback(
-        (action: React.SetStateAction<number>) => {
-            const next =
-                typeof action === "function"
-                    ? (action as (prev: number) => number)(scrollLeftRef.current)
-                    : action;
-            syncScrollLeft(next);
+    /**
+     * 发布到共享视口的**缩放**：与同一帧发布的位置**同源**。
+     *
+     * 【为什么不能直接用 `pxPerSecRef.current`】该 ref 在**渲染期**就被同步成 React
+     * state 的新值（为让别处的 emit 读到最新值）。而并发渲染允许"渲染但尚未提交"，
+     * 此时内核与 DOM（标尺）都还是旧缩放——若一次逐帧发布拿"帧里报来的旧位置"配上
+     * "刚渲染出的新缩放"，推给参数编辑器的就是一对**自相矛盾**的视口（新缩放 + 旧
+     * 位置），它会先按新缩放跳到错误位置、下一帧再被纠正：正是"启用同步后缩放抽动"。
+     *
+     * 内核模式取内核真值（位置与缩放同一次 `scroll.get()`，天然一致，且与已提交的
+     * DOM 一致）；无内核（旧 DOM 分支）时才退回 ref。
+     */
+    // 以 useCallback 稳定引用（依赖仅含稳定 ref）：供只注册一次的订阅回调 /
+    // useCallback 化的同步入口长期持有，引用抖动会连带放大（与 `syncScrollLeft`
+    // 同一口径）。
+    const liveReadersRef = React.useRef({
+        pxPerSec: (): number => {
+            const host = kernelHostRef.current;
+            return host !== null ? host.getViewport().pxPerSec : pxPerSecRef.current;
         },
-        [syncScrollLeft],
+        scrollLeft: (): number =>
+            kernelHostRef.current?.getViewport().scrollLeft ?? scrollLeftRef.current,
+        scrollTop: (): number => kernelHostRef.current?.getViewport().scrollTop ?? 0,
+    });
+    const livePxPerSec = React.useCallback(() => liveReadersRef.current.pxPerSec(), []);
+    // 总线 emit 的竖直轴读数：内核模式下竖直滚动由内核自绘（原生 scroller 已删），
+    // scrollTop 只存在于内核视口里。此前这里读一个从未被写入的 ref，总线永远
+    // 广播 scrollTopPx=0 —— 今天的 sticky 图层恰好都不消费它，但总线契约承诺
+    // 该字段是活的（timelineViewportBus 的数据流文档），晚挂载的 sticky 层一旦
+    // 订阅就会画在内容顶端。
+    const liveScrollTopPx = React.useCallback(() => liveReadersRef.current.scrollTop(), []);
+
+    /**
+     * 立刻把实时滚动值提交给 React（只用于手势结束/静默收尾）。
+     *
+     * 与 `syncScrollLeft` 内部的量化提交分开：后者在滚动热路径上按 256px 跳步，
+     * 本函数在停止后补一次精确值。缩放进行中不提交（由缩放落地路径成对写入）。
+     */
+    const commitScrollLeftNow = React.useCallback(
+        function commitScrollLeftNow() {
+            if (Math.abs(livePxPerSec() - pxPerSecRef.current) > 1e-9) return;
+            const next = scrollLeftRef.current;
+            if (Math.abs(next - reactCommittedScrollLeftRef.current) < 0.5) return;
+            reactCommittedScrollLeftRef.current = next;
+            setScrollLeft(next);
+        },
+        [livePxPerSec],
     );
 
-    // ── 视口自愈对账（每帧）─────────────────────────────────────
-    // 原生 scroller 是滚动/缩放视口的唯一事实源；sticky 画布层（Clip 体/波形）
-    // 经视口总线跟随同步出去的值。任何代码路径只要漏发或迟发了总线（写入被
-    // 浏览器钳制/量化/锚定修正、异常中断的缩放事务……），画布就会与原生 DOM
-    // 内容层错位，表现为 Clip 偏离其选中框。这里每帧以原生值对账一次，发现
-    // 失步立即重发总线——绝大多数帧只是两次数值比较，空闲时开销可忽略。
-    useEffect(() => {
-        let raf = 0;
-        const reconcile = () => {
-            raf = requestAnimationFrame(reconcile);
-            const scroller = scrollRef.current;
-            if (!scroller) return;
-            const snap = timelineViewportBus.getSnapshot();
-            const scrollLeft = scroller.scrollLeft;
-            const scrollTop = scroller.scrollTop;
-            const pxPerSec = pxPerSecRef.current;
-            const viewportWidth = scroller.clientWidth;
-            if (
-                Math.abs(snap.scrollLeft - scrollLeft) <= 0.25 &&
-                Math.abs(snap.scrollTopPx - scrollTop) <= 0.25 &&
-                Math.abs(snap.pxPerSec - pxPerSec) <= 1e-9 &&
-                // 窗口宽度也纳入对账：纯窗口 resize（无滚动/缩放）时总线
-                // 窗口若失配，波形面按旧窗口裁剪会少画/漏取数，必须自愈。
-                Math.abs(snap.viewportWidth - viewportWidth) <= 0.5
-            ) {
-                return;
+    const syncScrollLeft = React.useCallback(
+        function syncScrollLeft(next: number) {
+            scrollLeftRef.current = next;
+            if (paramEditorSyncTimelineRef.current && !timelineSyncApplyingRef.current) {
+                timelineViewportSync.setViewport(
+                    {
+                        scrollLeft: next,
+                        pxPerSec: livePxPerSec(),
+                    },
+                    TIMELINE_SYNC_ORIGIN,
+                );
             }
-            scrollTopPxRef.current = scrollTop;
-            syncScrollLeft(scrollLeft);
-        };
-        raf = requestAnimationFrame(reconcile);
-        return () => cancelAnimationFrame(raf);
-    }, [syncScrollLeft]);
+            if (rulerContentRef.current) {
+                // 平移量吸附到设备像素（见 `rulerLayerTranslatePx`）：与内核同一约定，
+                // 否则层内标尺竖线在系统缩放率 > 1 时粗细不一。
+                rulerContentRef.current.style.transform = `translateX(${-rulerLayerTranslatePx(next, readDevicePixelRatio())}px)`;
+            }
+            // 标尺播放头线**不在这里写**：它由内核在 draw() 内与轨道区播放头一起写
+            // （同一次帧提交、同一份内核视口、同一个 `playheadLineLeftPx`）。
+            //
+            // 【为什么必须收走】这里曾用 `playheadSec × pxPerSec`（**内容坐标**）写同一条
+            // 线；而线现在位于内容平移层之外（视口坐标），两者差一个 scrollLeft。同一条
+            // 线一度有四个写者、两套坐标，内核的去重逻辑还会因此跳过自己的正确写入 ——
+            // 这正是"标尺线与主体线不像同一条线"的根因之一。
+            // ★ 立即广播视口变化 → sticky 画布层同步重绘（绕过 React）
+            timelineViewportBus.emit(
+                next,
+                // 与位置**同源**：取内核真值（旧 DOM 分支回退到 ref）。若用
+                // `pxPerSecRef.current`，渲染期尚未提交的新缩放会与帧里报来的位置配成
+                // "新位置 + 旧缩放"这一对自相矛盾的视口，GL 网格按旧缩放绘制、与按
+                // 新缩放排版的标尺错位。
+                livePxPerSec(),
+                viewportWidthRef.current,
+                liveScrollTopPx(),
+                rowHeightRef.current,
+            );
+            // 背景网格无需在这里单独通知：它已注册为统一帧提交的图层，上面的
+            // emit 会由提交器按固定顺序调用（携带 scrollTop，供 sticky 网格裁剪
+            // 轨道区底边）。提交入口唯一，可避免新增视口变更路径时漏通知网格。
+            // 用 rAF 合并状态更新，保证自动滚屏可达 60Hz 且避免同步抖动
+            if (scrollStateRafRef.current == null) {
+                scrollStateRafRef.current = requestAnimationFrame(() => {
+                    scrollStateRafRef.current = null;
+                    // 【不要拿"缩放进行中"的旧位置覆盖 React】内核与 React 的 pxPerSec
+                    // 不一致 ⇒ 一次缩放正在落地：此刻 `scrollLeftRef` 仍是**旧视口**的
+                    // 位置，用它 `setScrollLeft` 会把 React 打回旧位置，制造
+                    // "新缩放 + 旧位置"的错配（标尺某段既没有刻度线也没有文本）。
+                    // 缩放的落地路径会自己把**成对**的视口提交给 React。
+                    if (Math.abs(livePxPerSec() - pxPerSecRef.current) > 1e-9) return;
+                    const next = scrollLeftRef.current;
+                    if (
+                        Math.abs(next - reactCommittedScrollLeftRef.current) < REACT_SCROLL_STEP_PX
+                    ) {
+                        return;
+                    }
+                    reactCommittedScrollLeftRef.current = next;
+                    setScrollLeft(next);
+                });
+            }
+            // 停止滚动 120ms 后补一次精确提交：覆盖最后一次不足 256px 的残差。
+            if (scrollCommitTimerRef.current != null) {
+                window.clearTimeout(scrollCommitTimerRef.current);
+            }
+            scrollCommitTimerRef.current = window.setTimeout(() => {
+                scrollCommitTimerRef.current = null;
+                commitScrollLeftNow();
+            }, 120);
+        },
+        [livePxPerSec, liveScrollTopPx, commitScrollLeftNow],
+    );
+
+    /**
+     * 水平滚动位置的**逐帧**同步（内核模式下由宿主每帧通知）。
+     *
+     * 【为什么需要它，以及为什么不复用 `syncScrollLeft`】
+     * `syncScrollLeft` 是"全量同步"入口，它顺带用 rAF 量化提交 React state
+     * （`REACT_SCROLL_STEP_PX`）以免滚动帧进 React。内核模式下驱动它的
+     * `onScrollLeftCommit` 又被量化到 256px（`SCROLL_COMMIT_STEP_PX`）——
+     * 那是为**标尺刻度范围**做的取舍，刻度晚 256px 更新肉眼无感。
+     *
+     * 但"推给参数编辑器"经不起这个精度：参数编辑器是独立滚动视图，滞后 256px
+     * 会表现为**先不动、然后突然跳一大段**（用户报告的"阶梯感/被吸附感"）。
+     * 实测拖时间轴 480px：内核 49 步平滑，参数编辑器只有 2 步、单次跳 260px。
+     *
+     * 因此把两件事拆开：本函数只做"写 ref + 广播共享视口"（几个赋值 + 一次
+     * emit，不进 React），可以安全逐帧调用；React 对齐仍走量化路径。
+     */
+    const syncScrollLeftFrame = React.useCallback(
+        function syncScrollLeftFrame(next: number) {
+            scrollLeftRef.current = next;
+            timelineViewportBus.emit(
+                next,
+                // 同上：与位置同源（内核真值）。
+                livePxPerSec(),
+                viewportWidthRef.current,
+                liveScrollTopPx(),
+                rowHeightRef.current,
+            );
+            if (paramEditorSyncTimelineRef.current && !timelineSyncApplyingRef.current) {
+                timelineViewportSync.setViewport(
+                    {
+                        scrollLeft: next,
+                        pxPerSec: livePxPerSec(),
+                    },
+                    TIMELINE_SYNC_ORIGIN,
+                );
+            }
+        },
+        [livePxPerSec, liveScrollTopPx],
+    );
+
+    /**
+     * 绘制视口的实时滚动位置（标尺交互换算的唯一来源）。
+     *
+     * 优先读内核真值：标尺内容层的 `translateX` 就是它；未挂载内核时退回逐帧 ref。
+     * **不要**在鼠标交互里用 `scrollLeft` state —— 它按 256px 量化，残差会让
+     * ToolTip/点击落点稳定偏移。
+     */
+    const getScrollLeftLive = React.useCallback(() => liveReadersRef.current.scrollLeft(), []);
 
     // 同步开关（双向交互）：订阅共享视口，并把参数编辑器写入的值应用到轨道视图。
     useEffect(() => {
         if (!s.paramEditorSyncTimeline) return;
         const apply = () => {
+            // 【关键】跳过自己发布的广播：时间轴既发布又订阅，不判定来源时会把
+            // 自己刚写进去的值再应用一遍，且应用读到的常是**上一次**的值 →
+            // 位置回退（实测 10→20→10）。这是"拖拽阶梯感"的根因，详见
+            // `timelineViewportSync` 中 `origin` 的说明。
+            if (timelineViewportSync.getOrigin() === TIMELINE_SYNC_ORIGIN) return;
             const store = timelineViewportSync.get();
             const scroller = scrollRef.current;
+            const kernelHost = kernelHostRef.current;
+            // ★ 纯滚动（pxPerSec 未变）+ 内核模式：**同帧同步落地**。
+            //
+            // 【为什么可以绕过"先 React 再 layout effect"】那条路径是为**缩放**
+            // 设计的：缩放改变刻度窗口的换算，必须让 React 先按新 pxPerSec 重排
+            //（见下方内核分支的说明）。纯滚动不改 pxPerSec，刻度窗口不随
+            // scrollLeft 的 256px 量化而错位 —— 窗口本就带 buffer（见
+            // `REACT_SCROLL_STEP_PX` 的设计），唯一会变的是它落在工程的哪一段，
+            // 而那由内核真值直接给出即可。
+            //
+            // 【修的是什么】"参数编辑器 → 时间轴"方向的滞后。参数编辑器对纯滚动是
+            // **同帧**落地（`commitViewportNow`），本侧却要等一次 React 提交 + layout
+            // effect 的精确相等判定（差 0.5 就放弃）。连续滚动时这两帧的差距累积成
+            // 明显的拖尾感 —— 而反向正常，正是因为反向走的是这条同帧路径。
+            if (kernelHost !== null && Math.abs(store.pxPerSec - livePxPerSec()) <= 1e-9) {
+                timelineSyncApplyingRef.current = true;
+                kernelHost.setScrollLeft(store.scrollLeft);
+                // 读回生效值：内核可能按自己的上限钳制（两个面板视口宽不同）。
+                const applied = kernelHost.getViewport().scrollLeft;
+                // 同任务提交各图层（DOM / Canvas2D / GL），否则比原生滚动慢一帧。
+                kernelHost.paintNow();
+                // 推送标尺 / bus / 共享视口回写（回写被 applying 标志抑制）。
+                syncScrollLeft(applied);
+                timelineSyncApplyingRef.current = false;
+                return;
+            }
             // 纯滚动（pxPerSec 未变）：在同一个事件帧内同步落地——先写原生
             // scroller（DOM 内容层随之移动），再走完整同步链（标尺/bus/共享
             // 视口回写被 applying 标志抑制），两个面板严丝合缝。任何经
             // state/layoutEffect 的延迟都会让时间轴比参数编辑器慢一帧以上。
+            if (kernelHostRef.current !== null) {
+                // 内核模式：没有原生 scroller 可写，视口真值在 ScrollKernel。
+                //
+                // 【为什么不在这里直接改内核】内核视口是"屏幕位置"的真值（标尺内容层
+                // 的 transform 与 GL 都按它画），而"有哪些刻度"由 React 的
+                // `(pxPerSec, scrollLeft)` 生成（见本文件的 `tickAxis`）。若这里直接
+                // `setZoomAndScroll`，就会有一帧是"内核已是新视口、React 还是旧
+                // `(pxPerSec, scrollLeft)`"——刻度窗口按**新缩放**换算**旧像素位置**，
+                // 锚点对应的时间完全错位，标尺某段既没有刻度线也没有文本。缩小
+                // （zoom out）时 React 的 scrollLeft 偏大 ⇒ 窗口偏右 ⇒ **视口左半段
+                // 露白**，与用户截图完全一致；缩放连续进行时每帧都错 ⇒ 持续闪烁。
+                //
+                // 因此把视口**成对**交给 React，再由下面的 layout effect 在同一帧内
+                // 把同一对视口原子应用到内核并立即重绘 —— 与滚轮缩放
+                // （`handleKernelZoomRequest` + `TimelinePanel` 的 layout effect）
+                // 完全同构。applying 标志抑制回灌，避免两个面板形成反馈环。
+                timelineSyncApplyingRef.current = true;
+                pendingTimelineSyncViewportRef.current = {
+                    scrollLeft: store.scrollLeft,
+                    pxPerSec: store.pxPerSec,
+                };
+                setPxPerSec(store.pxPerSec);
+                setScrollLeft(store.scrollLeft);
+                timelineSyncApplyingRef.current = false;
+                return;
+            }
             if (scroller && Math.abs(store.pxPerSec - pxPerSecRef.current) <= 1e-9) {
                 timelineSyncApplyingRef.current = true;
                 const applied = applyNativeScrollLeft(scroller, store.scrollLeft);
@@ -575,7 +775,16 @@ export function useTimelineState(): TimelineStateResult {
             unsubscribe();
             pendingTimelineSyncViewportRef.current = null;
         };
-    }, [s.paramEditorSyncTimeline, syncScrollLeft]);
+    }, [
+        s.paramEditorSyncTimeline,
+        syncScrollLeft,
+        // 纯滚动快路径用它判定"缩放是否变化"，必须与位置同源（见 `livePxPerSec`
+        // 的说明）。它是 useCallback 稳定引用，加入不会引发重订阅。
+        livePxPerSec,
+        // 两者均为稳定引用（ref 对象 / useMemo 一次创建），加入不会引发重订阅。
+        kernelHostRef,
+        viewportAccess,
+    ]);
 
     // 启用同步时，立即把轨道视图当前的水平位置与缩放写入共享视口作为基准。
     // 必须用 layout effect（而非被动 effect）：挂载/切换都要在**首帧绘制前**
@@ -583,12 +792,17 @@ export function useTimelineState(): TimelineStateResult {
     // 参数编辑器会先画出一帧未同步内容（"一闪"）再被纠正。
     useLayoutEffect(() => {
         if (s.paramEditorSyncTimeline) {
-            timelineViewportSync.setViewport({
-                scrollLeft: scrollLeftRef.current,
-                pxPerSec: pxPerSecRef.current,
-            });
+            timelineViewportSync.setViewport(
+                {
+                    scrollLeft: scrollLeftRef.current,
+                    // 与逐帧发布同一口径（见 `livePxPerSec`）：配对的两项必须同源，
+                    // 否则会把"新缩放 + 旧位置"这种自相矛盾的视口推给参数编辑器。
+                    pxPerSec: livePxPerSec(),
+                },
+                TIMELINE_SYNC_ORIGIN,
+            );
         }
-    }, [s.paramEditorSyncTimeline]);
+    }, [livePxPerSec, s.paramEditorSyncTimeline]);
 
     // 同步视口必须等内容宽度按新 pxPerSec 更新后再落到 DOM。
     // 否则设置 scroller.scrollLeft 时会被浏览器钳回旧的最大滚动位置，
@@ -596,6 +810,30 @@ export function useTimelineState(): TimelineStateResult {
     useLayoutEffect(() => {
         const pending = pendingTimelineSyncViewportRef.current;
         if (!pending || !s.paramEditorSyncTimeline) return;
+        // 内核模式：等 React 真正拿到这一对 `(pxPerSec, scrollLeft)` 之后，在**同一帧**
+        // 内把同一对视口写给内核并立即重绘。此刻 DOM（标尺刻度）已按这一对值排好，
+        // 两层落在同一个投影上，不存在"新缩放 + 旧位置"的那一帧（见同步分支的说明）。
+        if (kernelHostRef.current !== null) {
+            if (Math.abs(pxPerSec - pending.pxPerSec) > 1e-9) return;
+            if (Math.abs(scrollLeft - pending.scrollLeft) > 0.5) return;
+            pendingTimelineSyncViewportRef.current = null;
+            const host = kernelHostRef.current;
+            timelineSyncApplyingRef.current = true;
+            const applied = viewportAccess.setZoomAndScroll(pending.pxPerSec, pending.scrollLeft);
+            host.paintNow();
+            syncScrollLeft(applied.scrollLeft);
+            timelineSyncApplyingRef.current = false;
+            // 内核可能把请求钳到自己的上下限（两个面板的视口宽不同 ⇒ 最小缩放可能
+            // 不同）。把**生效值**回灌 React，避免 React 停在请求值而与内核分叉 ——
+            // 分叉会让刻度窗口按错误缩放换算（正是本文件要消除的那类错配）。
+            if (Math.abs(applied.pxPerSec - pending.pxPerSec) > 1e-9) {
+                setPxPerSec(applied.pxPerSec);
+            }
+            if (Math.abs(applied.scrollLeft - pending.scrollLeft) > 0.5) {
+                setScrollLeft(applied.scrollLeft);
+            }
+            return;
+        }
         if (Math.abs(pxPerSec - pending.pxPerSec) > 1e-9) return;
         if (Math.abs(scrollLeft - pending.scrollLeft) > 0.5) return;
 
@@ -607,9 +845,20 @@ export function useTimelineState(): TimelineStateResult {
         const applied = applyNativeScrollLeft(scroller, pending.scrollLeft);
         syncScrollLeft(applied);
         timelineSyncApplyingRef.current = false;
-    }, [pxPerSec, scrollLeft, s.paramEditorSyncTimeline, syncScrollLeft]);
+    }, [
+        pxPerSec,
+        scrollLeft,
+        s.paramEditorSyncTimeline,
+        syncScrollLeft,
+        kernelHostRef,
+        viewportAccess,
+    ]);
 
     // ── keyboard zoom layout effect ──────────────────────────
+    // `scrollRef` 没有 JSX 挂载点，内核模式下这两个 effect 会在 !scroller 处早退；
+    // 保留它们是挂载期 / 内核尚未创建时（含组件测试）的兜底，不是可删的死代码。
+    // 内核就绪后的键盘缩放走 `viewport.setZoomAndScroll` 原子提交。
+    // tests/timelineViewportGates.test.ts 钉住"scrollRef 不得重新挂到 JSX"这一约束。
     useLayoutEffect(() => {
         const pending = keyboardZoomPendingRef.current;
         if (!pending) return;
@@ -628,42 +877,18 @@ export function useTimelineState(): TimelineStateResult {
     const secPerBeat = 60 / Math.max(1, s.bpm);
     const pxPerBeat = pxPerSec * secPerBeat;
 
-    // ── rowHeight ────────────────────────────────────────────
-    const [rowHeight, setRowHeight] = useState(() => {
-        const stored = Number(localStorage.getItem("hifishifter.rowHeight"));
-        return Number.isFinite(stored)
-            ? Math.min(MAX_ROW_HEIGHT, Math.max(MIN_ROW_HEIGHT, stored))
-            : DEFAULT_ROW_HEIGHT;
-    });
-    const rowHeightRef = useRef(rowHeight);
-    useEffect(() => {
-        rowHeightRef.current = rowHeight;
-    }, [rowHeight]);
-
-    // ── pan ref ──────────────────────────────────────────────
-    const panRef = useRef<{
-        pointerId: number | null;
-        startX: number;
-        startY: number;
-        scrollLeft: number;
-        scrollTop: number;
-    } | null>(null);
-
     // ── trackVolumeUi ────────────────────────────────────────
     const [trackVolumeUi, setTrackVolumeUi] = useState<Record<string, number>>({});
 
     // ── dropPreview ──────────────────────────────────────────
     const [dropPreview, setDropPreview] = useState<{
         path: string;
+        token?: string;
         fileName: string;
         trackId: string | null;
         startSec: number;
         durationSec: number;
     } | null>(null);
-    const [clipDropNewTrack, setClipDropNewTrack] = useState(false);
-
-    // ── altPressed (stretch modifier key) ────────────────────
-    const [altPressed, setAltPressed] = useState(false);
 
     // ── Keybindings ──────────────────────────────────────────
     const stretchKb = useAppSelector((state) => selectKeybinding(state, "modifier.clipStretch"));
@@ -673,6 +898,9 @@ export function useTimelineState(): TimelineStateResult {
     );
     const noSnapKb = useAppSelector((state) => selectKeybinding(state, "modifier.clipNoSnap"));
     const copyDragKb = useAppSelector((state) => selectKeybinding(state, "modifier.clipCopyDrag"));
+    const clipMultiSelectToggleKb = useAppSelector((state) =>
+        selectKeybinding(state, "modifier.clipMultiSelectToggle"),
+    );
     const crossfadeGripKb = useAppSelector((state) =>
         selectKeybinding(state, "modifier.clipCrossfadeGrip"),
     );
@@ -685,6 +913,9 @@ export function useTimelineState(): TimelineStateResult {
     const scrollVerticalKb = useAppSelector((state) =>
         selectKeybinding(state, "modifier.scrollVertical"),
     );
+    const scrollbarZoomKb = useAppSelector((state) =>
+        selectKeybinding(state, "modifier.scrollbarZoom"),
+    );
     const horizontalZoomKb = useAppSelector((state) =>
         selectKeybinding(state, "modifier.horizontalZoom"),
     );
@@ -694,72 +925,64 @@ export function useTimelineState(): TimelineStateResult {
     const paramFineAdjustKb = useAppSelector((state) =>
         selectKeybinding(state, "modifier.paramFineAdjust"),
     );
+    /**
+     * 拉伸修饰键的 ref 镜像。
+     *
+     * 内核裁切手势在 **pointerdown 那一刻**读取它（`isModifierActive(stretchKbRef.current, …)`），
+     * 而 keybinding 可能在两次手势之间被用户改掉；ref 保证回调链不因配置变化而重建。
+     * （此前这里还挂着一对 `altPressed` 键盘监听，只为给光标形状用；内核改为从
+     * 指针事件现读修饰键后已无消费者，已删除 —— 它们曾让每次按修饰键都重渲整个面板。）
+     */
     const stretchKbRef = useRef<Keybinding>(stretchKb);
     useEffect(() => {
         stretchKbRef.current = stretchKb;
     }, [stretchKb]);
 
-    // ── altPressed key listeners ─────────────────────────────
-    useEffect(() => {
-        function isStretchModifier(e: KeyboardEvent): boolean {
-            const kb = stretchKbRef.current;
-            if (kb.ctrl && (e.key === (IS_MAC ? "Meta" : "Control") || isPrimaryModifierDown(e)))
-                return true;
-            if (kb.alt && (e.key === "Alt" || e.altKey)) return true;
-            if (kb.shift && (e.key === "Shift" || e.shiftKey)) return true;
-            return false;
-        }
-        function checkStretchState(e: KeyboardEvent): boolean {
-            const kb = stretchKbRef.current;
-            if (kb.ctrl) return isPrimaryModifierDown(e);
-            if (kb.alt) return e.altKey;
-            if (kb.shift) return e.shiftKey;
-            return false;
-        }
-        function onKeyDown(e: KeyboardEvent) {
-            if (isStretchModifier(e)) setAltPressed(true);
-        }
-        function onKeyUp(e: KeyboardEvent) {
-            if (!checkStretchState(e)) setAltPressed(false);
-        }
-        function onBlur() {
-            setAltPressed(false);
-        }
-        window.addEventListener("keydown", onKeyDown, true);
-        window.addEventListener("keyup", onKeyUp, true);
-        window.addEventListener("blur", onBlur);
-        return () => {
-            window.removeEventListener("keydown", onKeyDown, true);
-            window.removeEventListener("keyup", onKeyUp, true);
-            window.removeEventListener("blur", onBlur);
-        };
-    }, []);
-
     // ── dynamicProjectSec / contentWidth / contentHeight ─────
-    const dynamicProjectSec = useMemo(() => getDynamicProjectSec(s.clips), [s.clips]);
+    //
+    // 与参数编辑器、内核**同源**（见 `resolveScrollableProjectSec`）：标尺的可见
+    // 刻度范围、拖拽上限与内容宽都由此推出。此前只用 clip 末端，比后端权威的
+    // `projectSec` 短（实测 59.5s vs 120s），会让标尺刻度范围与内核实际可滚范围
+    // 不一致（缺陷 7 的同一根因）。
+    const captureExtentSec = useCaptureScrollExtent(s.projectSec);
+    const dynamicProjectSec = useMemo(
+        () => resolveScrollableProjectSec(s.projectSec, s.clips, captureExtentSec),
+        [s.projectSec, s.clips, captureExtentSec],
+    );
 
     const contentWidth = useMemo(
         () => Math.max(1, Math.ceil(dynamicProjectSec * pxPerSec)),
         [dynamicProjectSec, pxPerSec],
     );
 
-    const dropExtraRows =
-        (dropPreview && !dropPreview.trackId ? 1 : 0) + (clipDropNewTrack ? 1 : 0);
+    const dropExtraRows = dropPreview && !dropPreview.trackId ? 1 : 0;
     const contentHeight = (s.tracks.length + dropExtraRows) * rowHeight + TRACK_ADD_ROW_HEIGHT;
 
     // ── 统一刻度源（标尺刻度 + 背景网格线）────────────────────────
     // 网格与标尺消费同一份 tick，标尺只渲染其中 showLabel 的部分，因此标尺
-    // 刻度天然是网格线的子集，两者不可能错位（此前两者各用一套步长选择：
-    // 网格走 resolveGridLineSamplingPlan、标尺走 buildRulerTicks，Tempo Map
-    // 下 beat 与像素非线性，必然分叉）。
+    // 刻度天然是网格线的子集，两者不可能错位。
+    // 刻度窗口量化：见 `rulerScrollLeft` 的注释。
+    // 步长必须**小于**下游消费者的窗口缓冲（共享公式见
+    // `tickWindow.ts` 的 `tickWindowBufferPx`），
+    // 这样即使按量化的位置生成刻度，视口也始终被完整覆盖。
+    // 从量化锚点起、按「视口 + 一个步长」取刻度：锚点 ≤ scrollLeft <
+    // 锚点 + 步长，因此覆盖区间必然包含真实视口 [scrollLeft, scrollLeft +
+    // viewportWidth]，多出来的只有步长那么宽的一部分。
+    //
+    // 轴与锚点统一经 `createTickAxis` 构造（与参数编辑器同一条约定），返回的
+    // `anchorPx` 必须原样作为标尺的 `scrollLeft`，否则标尺切片的窗口与刻度生成的
+    // 窗口不一致（历史上参数编辑器就是这样漏掉宽度补偿的）。
+    const tickAxis = useMemo(
+        () =>
+            createTickAxis({ pxPerSec, scrollLeftPx: scrollLeft, viewportWidthPx: viewportWidth }),
+        [pxPerSec, scrollLeft, viewportWidth],
+    );
+    const tickAnchorPx = tickAxis.anchorPx;
+
     const timelineTicks = useMemo(() => {
         const beatsPerBar = Math.max(1, Math.round(s.beats || 4));
         return buildTimelineTicks({
-            axis: createTimelineAxis({
-                pxPerSec,
-                scrollLeftPx: scrollLeft,
-                viewportWidthPx: Number.isFinite(viewportWidth) ? viewportWidth : 0,
-            }),
+            axis: tickAxis.axis,
             bpm: s.bpm,
             beatsPerBar,
             grid: s.grid,
@@ -779,34 +1002,8 @@ export function useTimelineState(): TimelineStateResult {
         s.rulerLabelSpacingPx,
         s.timelineSnap,
         s.tempoMap,
-        viewportWidth,
-        pxPerSec,
-        scrollLeft,
+        tickAxis,
     ]);
-
-    // ── clipsByTrackId ───────────────────────────────────────
-    const clipsByTrackId = useMemo(() => {
-        const map = new Map<string, typeof s.clips>();
-        for (const clip of s.clips) {
-            const arr = map.get(clip.trackId);
-            if (arr) {
-                arr.push(clip);
-            } else {
-                map.set(clip.trackId, [clip]);
-            }
-        }
-
-        for (const arr of map.values()) {
-            arr.sort((a, b) => {
-                const d = (a.startSec ?? 0) - (b.startSec ?? 0);
-                if (Math.abs(d) > 1e-9) return d;
-                return String(a.id).localeCompare(String(b.id));
-            });
-        }
-
-        return map;
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- s 为 shallowEqual 每次渲染重建引用的 session 派生对象，加入依赖会让 clipsByTrackId 每次渲染重算（既有 memo 语义）
-    }, [s.clips]);
 
     // ── Mipmap 预加载 ────────────────────────────────────────
     const preloadedPathsRef = useRef(new Set<string>());
@@ -853,6 +1050,43 @@ export function useTimelineState(): TimelineStateResult {
         return tracks[idx]?.id ?? null;
     }
 
+    /**
+     * 拖放专用：解析「指针所在的轨道下标」。
+     *
+     * 与 `trackIdFromClientY` 的差别只在越界语义：
+     * - 轨道下方 → `tracks.length`（哨兵行，导入时新建轨道）；
+     * - 轨道上方 → `0`（拖过标尺时不要凭空落到"第 -1 行"）。
+     *
+     * 这样落点预览、导入目标与右键框选共用同一套下标，不再靠"返回 null
+     * 然后调用方各自猜"。`scrollRef` 在内核模式下不存在，返回 0 表示
+     * 「无法量测」；面板侧的 `resolveTrackIdAtClientY` 会走宿主分支。
+     */
+    function dropTrackIndexFromClientY(clientY: number): number {
+        const scroller = scrollRef.current;
+        if (!scroller) return 0;
+        const bounds = scroller.getBoundingClientRect();
+        const y = clientY - bounds.top + scroller.scrollTop;
+        const tracks = sessionRef.current.tracks;
+        const idx = Math.floor(y / Math.max(1, rowHeightRef.current));
+        return Math.max(0, Math.min(tracks.length, idx));
+    }
+
+    function dropRowFractionFromClientY(clientY: number): number {
+        const scroller = scrollRef.current;
+        if (!scroller) return 0;
+        const bounds = scroller.getBoundingClientRect();
+        const rowHeightPx = Math.max(1, rowHeightRef.current);
+        const y = Math.max(0, clientY - bounds.top + scroller.scrollTop);
+        return Math.min(1, Math.max(0, (y % rowHeightPx) / rowHeightPx));
+    }
+
+    /** 拖放专用：轨道区内返回 id，轨道下方返回 null（新建轨道）。 */
+    function dropTrackIdFromClientY(clientY: number): string | null {
+        const tracks = sessionRef.current.tracks;
+        const idx = dropTrackIndexFromClientY(clientY);
+        return idx >= 0 && idx < tracks.length ? (tracks[idx]?.id ?? null) : null;
+    }
+
     function rowTopForTrackId(trackId: string | null) {
         const tracks = sessionRef.current.tracks;
         const rowHeightPx = rowHeightRef.current;
@@ -867,22 +1101,33 @@ export function useTimelineState(): TimelineStateResult {
     }
 
     // ── Drop preview helpers ─────────────────────────────────
-    function ensureDropPreviewDuration(path: string) {
-        if (!path || pendingDropDurationPathRef.current === path) return;
+    /**
+     * 探测伪影宽度（音频走媒体探针，MIDI 走摘要命令），探到之后改预览对象。
+     *
+     * 【为什么 MIDI 也要探】伪影宽度此前对 MIDI 是一个字面量 2 秒：拖入一段 8 秒的
+     * 素材，用户看到两秒、松手变八秒 —— 而拖放的全部意义就是"先看看它有多长"。
+     */
+    function ensureDropPreviewDuration(
+        path: string,
+        kind: DropPreviewDurationKind = "importAudio",
+    ) {
+        if (!path) return;
+        const known = initialDropPreviewDurationSec(path, kind);
+        if (readDropPreviewDuration(path) !== undefined) {
+            setDropPreview((prev) =>
+                prev && prev.path === path && prev.durationSec !== known
+                    ? { ...prev, durationSec: known }
+                    : prev,
+            );
+            return;
+        }
+        if (pendingDropDurationPathRef.current === path) return;
         pendingDropDurationPathRef.current = path;
-        void fileBrowserApi
-            .getAudioFileInfo(path)
-            .then((info) => {
-                setDropPreview((prev) => {
-                    if (!prev || prev.path !== path) return prev;
-                    return {
-                        ...prev,
-                        durationSec: Math.max(
-                            0,
-                            Number(info?.durationSec ?? prev.durationSec) || 0,
-                        ),
-                    };
-                });
+        void probeDropPreviewDuration(path, kind)
+            .then((duration) => {
+                setDropPreview((prev) =>
+                    prev && prev.path === path ? { ...prev, durationSec: duration } : prev,
+                );
             })
             .catch(() => undefined)
             .finally(() => {
@@ -894,6 +1139,22 @@ export function useTimelineState(): TimelineStateResult {
 
     function getDropPreviewWidthPx(durationSec: number) {
         return durationSec > 0 ? Math.max(1, pxPerSecRef.current * durationSec) : 80;
+    }
+
+    /**
+     * 拖放预览创建时的初始时长：已经探到就用真实值，否则给"还不知道"的 0。
+     *
+     * 【为什么要统一】三条拖放通道此前各写了一份 `readDropPreviewDuration(path) ?? …`，
+     * 而原生通道在创建预览时甚至完全不读缓存（只继承 `prev.durationSec`）。
+     * 预览对象一旦以 0 落进 state，而同路径的探针又因缓存命中不再发结果，
+     * 用户看到的就是 1s / 80px 占位。初始时长与异步回填都从这一处取，
+     * 才能对"第一次"和"之后每一次"给出同一个答案。
+     */
+    function initialDropPreviewDurationSec(path: string, kind: DropPreviewDurationKind) {
+        return (
+            readDropPreviewDuration(path) ??
+            (kind === "importMidi" ? MIDI_DROP_PREVIEW_FALLBACK_SEC : 0)
+        );
     }
 
     // ── snapTimeline ─────────────────────────────────────────
@@ -923,6 +1184,8 @@ export function useTimelineState(): TimelineStateResult {
                 originSec: opts?.originSec,
                 anchorTrackId: opts?.anchorTrackId ?? session.selectedTrackId,
                 excludeClipIds: opts?.excludeClipIds,
+                extraCandidates: opts?.extraCandidates,
+                candidateRangeSec: opts?.candidateRangeSec,
             };
             // 多源吸附：拖拽移动 Clip 时前缘/后缘/自身吸附偏移点同时作为
             // 被吸附对象。
@@ -991,90 +1254,18 @@ export function useTimelineState(): TimelineStateResult {
             ).sec;
 
             if (commit) {
-                dispatch(setplayheadSec(beat));
+                dispatch(setPlayheadSec(beat));
                 void dispatch(seekPlayhead(beat));
                 clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
             } else {
-                // 更新 Redux state 使三角形头部（TimeRulerPlayhead）与竖线同步
-                dispatch(setplayheadSec(beat));
-                // 同时直接操作 DOM 确保竖线无延迟跟随
-                if (playheadRef.current) {
-                    playheadRef.current.style.left = `${
-                        beat * pxPerSecRef.current - scrollLeftRef.current
-                    }px`;
-                }
+                // 更新 Redux state 使三角形头部（TimeRulerPlayhead）与竖线同步。
+                // 轨道区播放头（内核自绘）无需在此直写 DOM：位置变化经数据镜像 +
+                // 视觉插值 ref 流入内核，由桥接的每帧重绘请求驱动。
+                dispatch(setPlayheadSec(beat));
             }
             return beat;
         },
         [beatFromClientX, dispatch, snapTimelineDetailed],
-    );
-
-    const startDeferredPlayheadSeek = React.useCallback(
-        (args: {
-            startClientX: number;
-            startClientY: number;
-            getBounds: () => DOMRect | null;
-            getScrollLeft: () => number;
-        }) => {
-            const { startClientX, startClientY, getBounds, getScrollLeft } = args;
-            let moved = false;
-            let lastClientX = startClientX;
-            let lastSec = 0;
-
-            const updateAt = (clientX: number, commit: boolean) => {
-                const bounds = getBounds();
-                if (!bounds) return null;
-                const sec = setPlayheadFromClientX(clientX, bounds, getScrollLeft(), commit);
-                return sec;
-            };
-
-            const onMove = (ev: MouseEvent) => {
-                const dx = ev.clientX - startClientX;
-                const dy = ev.clientY - startClientY;
-                if (!moved && dx * dx + dy * dy >= 9) {
-                    moved = true;
-                }
-                if (!moved) return;
-                lastClientX = ev.clientX;
-                const sec = updateAt(ev.clientX, false);
-                if (sec != null) lastSec = sec;
-            };
-
-            // 失焦取消：切屏期间 mouseup 不送达本窗口。blur 时以最后一次
-            // 已知指针位置收尾（提交 seek + 清除吸附高亮），防止播放头
-            // 拖拽状态与高亮冻结。
-            const finish = () => {
-                unregisterAbort();
-                window.removeEventListener("mousemove", onMove, true);
-                window.removeEventListener("mouseup", onEnd, true);
-                window.removeEventListener("mouseleave", onEnd, true);
-
-                if (!moved) {
-                    updateAt(lastClientX, true);
-                    // 单击跳转不走高亮通道；兜底清理一次。
-                    clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
-                    return;
-                }
-
-                const sec = updateAt(lastClientX, false);
-                const finalSec = sec == null ? lastSec : sec;
-                void dispatch(seekPlayhead(finalSec));
-                // 拖拽结束：最后一次 update 会发布高亮，必须在其后清除。
-                clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
-            };
-
-            const onEnd = (ev: MouseEvent) => {
-                lastClientX = ev.clientX;
-                finish();
-            };
-
-            const unregisterAbort = registerDragAbort(finish);
-
-            window.addEventListener("mousemove", onMove, true);
-            window.addEventListener("mouseup", onEnd, true);
-            window.addEventListener("mouseleave", onEnd, true);
-        },
-        [dispatch, setPlayheadFromClientX],
     );
 
     // ── isEditableTarget ─────────────────────────────────────
@@ -1092,88 +1283,6 @@ export function useTimelineState(): TimelineStateResult {
         return false;
     }
 
-    // ── isPointerOnNativeScrollbar ───────────────────────────
-    function isPointerOnNativeScrollbar(
-        scroller: HTMLDivElement,
-        clientX: number,
-        clientY: number,
-    ): boolean {
-        const bounds = scroller.getBoundingClientRect();
-        const horizontalScrollbarHeight = scroller.offsetHeight - scroller.clientHeight;
-        if (horizontalScrollbarHeight > 0 && clientY > bounds.bottom - horizontalScrollbarHeight) {
-            return true;
-        }
-        const verticalScrollbarWidth = scroller.offsetWidth - scroller.clientWidth;
-        if (verticalScrollbarWidth > 0 && clientX > bounds.right - verticalScrollbarWidth) {
-            return true;
-        }
-        return false;
-    }
-
-    // ── startPanPointer (中键平移) ───────────────────────────
-    function startPanPointer(e: React.PointerEvent) {
-        const scroller = scrollRef.current;
-        if (!scroller) return;
-        if (e.pointerType !== "mouse") return;
-        panRef.current = {
-            pointerId: e.pointerId,
-            startX: e.clientX,
-            startY: e.clientY,
-            scrollLeft: scroller.scrollLeft,
-            scrollTop: scroller.scrollTop,
-        };
-
-        const prevCursor = document.body.style.cursor;
-        const prevSelect = document.body.style.userSelect;
-        document.body.style.cursor = "grabbing";
-        document.body.style.userSelect = "none";
-
-        try {
-            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-        } catch {
-            // ignore
-        }
-
-        function onMove(ev: PointerEvent) {
-            const pan = panRef.current;
-            const el = scrollRef.current;
-            if (!pan || !el) return;
-            if (pan.pointerId != null && ev.pointerId !== pan.pointerId) return;
-            el.scrollLeft = pan.scrollLeft - (ev.clientX - pan.startX);
-            el.scrollTop = pan.scrollTop - (ev.clientY - pan.startY);
-            syncScrollLeft(el.scrollLeft);
-            syncScrollTop(el.scrollTop);
-        }
-
-        function finish() {
-            const pan = panRef.current;
-            if (!pan) return;
-            panRef.current = null;
-            unregisterAbort(); // 收尾第一步注销失焦守卫（幂等防双触发）
-            document.body.style.cursor = prevCursor;
-            document.body.style.userSelect = prevSelect;
-            window.removeEventListener("pointermove", onMove);
-            window.removeEventListener("pointerup", end);
-            window.removeEventListener("pointercancel", end);
-        }
-
-        function end(ev: PointerEvent) {
-            const pan = panRef.current;
-            if (!pan) return;
-            if (pan.pointerId != null && ev.pointerId !== pan.pointerId) return;
-            finish();
-        }
-
-        // 失焦取消：切屏期间 pointerup/pointercancel 不送达本窗口，blur 时
-        // 走与 end 相同的收尾 —— 关键：必须复位 body 的 grabbing 光标与
-        // userSelect，否则切回后鼠标呈"抓取"态且无法选中文本。
-        const unregisterAbort = registerDragAbort(finish);
-
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", end);
-        window.addEventListener("pointercancel", end);
-    }
-
     // ── viewport start/end ───────────────────────────────────
     const viewportStartSec = scrollLeft / Math.max(1e-9, pxPerSec);
     const viewportEndSec = (scrollLeft + viewportWidth) / Math.max(1e-9, pxPerSec);
@@ -1183,31 +1292,44 @@ export function useTimelineState(): TimelineStateResult {
         dispatch,
         s,
         sessionRef,
+        viewportAccess,
 
         scrollRef,
         trackListScrollRef,
-        trackGridOverlayLayerRef,
         rulerContentRef,
         rulerPlayheadLineRef,
         rulerPlayheadHeadRef,
-        playheadRef,
         dropPreviewRef,
-        playheadDragRef,
+
         lastClickedClipIdRef,
         scrollLeftRef,
         pxPerSecRef,
         viewportWidthRef,
         rowHeightRef,
-        panRef,
 
         scrollLeft,
-        nativeScrollLeft,
+        /**
+         * 绘制视口的实时滚动位置（标尺交互用；见 `getScrollLeftLive` 的说明）。
+         */
+        getScrollLeftLive,
         pxPerSec,
         setPxPerSec,
         viewportWidth,
+        /**
+         * 视口宽度写入。
+         *
+         * 旧实现由滚动容器的 ResizeObserver 驱动；内核模式下滚动容器不存在，
+         * 需要由内核把它测量到的宽度写回来（否则 `timelineTicks` 的窗口宽度
+         * 停留在初始值，标尺只画得出前一段刻度）。
+         */
+        setViewportWidth,
+        /**
+         * 逐帧水平同步（内核每帧通知）：只做跨面板同步，不做 React 对齐。
+         * 与 `syncScrollLeft` 的区别见其定义处说明。
+         */
+        syncScrollLeftFrame,
         rowHeight,
         setRowHeight,
-        altPressed,
         trackVolumeUi,
         setTrackVolumeUi,
         sameSourceConfirmOpen,
@@ -1220,13 +1342,14 @@ export function useTimelineState(): TimelineStateResult {
         contentHeight,
         dynamicProjectSec,
         timelineTicks,
-        clipsByTrackId,
+        rulerScrollLeft: tickAnchorPx,
         viewportStartSec,
         viewportEndSec,
 
         stretchKbRef,
         scrollHorizontalKb,
         scrollVerticalKb,
+        scrollbarZoomKb,
         horizontalZoomKb,
         verticalZoomKb,
         paramFineAdjustKb,
@@ -1234,34 +1357,31 @@ export function useTimelineState(): TimelineStateResult {
         pitchDragKb,
         noSnapKb,
         copyDragKb,
+        clipMultiSelectToggleKb,
         crossfadeGripKb,
         fadeCurvatureKb,
 
         dropPreview,
         setDropPreview,
         dropExtraRows,
-        clipDropNewTrack,
-        setClipDropNewTrack,
         pendingDropDurationPathRef,
 
         syncScrollLeft,
-        syncScrollTop,
-        scrollTopPxRef,
-        setScrollLeftAction,
         setScrollLeftState,
         secFromClientX,
         beatFromClientX,
         trackIdFromClientY,
+        dropTrackIdFromClientY,
+        dropTrackIndexFromClientY,
+        dropRowFractionFromClientY,
         rowTopForTrackId,
         ensureDropPreviewDuration,
         getDropPreviewWidthPx,
+        initialDropPreviewDurationSec,
         snapTimelineDetailed,
         snapTimeline,
         isEditableTarget,
-        isPointerOnNativeScrollbar,
-        startPanPointer,
         setPlayheadFromClientX,
-        startDeferredPlayheadSeek,
 
         keyboardZoomPendingRef,
     };

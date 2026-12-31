@@ -6,7 +6,10 @@
  * - 根据 gain / playbackRate / 名称等数据生成显示文本与字号宽度。
  *
  * 与其他模块的关系：
- * - 被 ClipHeader.tsx、timelineCanvasRenderer.ts 调用消费。
+ * - 被 `TrackList` / `TimelinePanel` / `ClipRateEditorDialog`（`measureTextWidth` /
+ *   `normalizedTrackColorCss` / `parsePlaybackRateInput`）、`kernel/scene/clipInstances`
+ *   （`buildTimelineClipVisualStyle`）与基准脚本调用消费。
+ *   旧消费者 `ClipHeader.tsx` 与 `timelineCanvasRenderer.ts` 已随旧渲染路径删除。
  * - 依赖 timelineClipHeaderVisibility.ts 决定哪些元素在当前宽度下可见。
  *
  * 维护说明：
@@ -15,8 +18,13 @@
  *   避免出现 "x1.50" 这种带冗余尾零或 "x1.0" 让用户误以为没拉伸的情况
  *   （Bug 修复，2026-06-30）。
  */
-import { gainToDb } from "../math.js";
-import { resolveTimelineClipHeaderVisibility } from "./timelineClipHeaderVisibility.js";
+import { formatGainDbLabel, gainKnobAngleDeg } from "../../../../utils/gainDb";
+import { canEditItemGainOrigin } from "../../../../services/hostCapabilities";
+import {
+    resolveTimelineClipHeaderVisibility,
+    type TimelineClipHeaderContentKind,
+    type TimelineClipIdentityKind,
+} from "./timelineClipHeaderVisibility.js";
 
 // ── Font helpers ─────────────────────────────────────────────────────────
 //
@@ -77,20 +85,140 @@ export function measureTextWidth(text: string, fontStyle: string, fontFamily: st
     return text.length * sizePx * 0.55;
 }
 
-/** Read the current font-family from the --qt-font-family CSS custom property. */
+/** 按可用像素宽度截断名称并补省略号；供 header 布局复用。 */
+export function ellipsizeClipNameToWidth(
+    text: string,
+    availableWidthPx: number,
+    fontFamily: string,
+): string {
+    if (!(availableWidthPx > 0)) return "";
+    if (measureTextWidth(text, NAME_FONT_STYLE, fontFamily) <= availableWidthPx) return text;
+    const suffix = "...";
+    if (measureTextWidth(suffix, NAME_FONT_STYLE, fontFamily) > availableWidthPx) return "";
+    let lo = 0;
+    let hi = text.length;
+    while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        const candidate = `${text.slice(0, mid)}${suffix}`;
+        if (measureTextWidth(candidate, NAME_FONT_STYLE, fontFamily) <= availableWidthPx) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return lo > 0 ? `${text.slice(0, lo)}${suffix}` : "";
+}
+
+/**
+ * 读取当前字体族（`--qt-font-family`）。
+ *
+ * 流程：
+ * 1. **优先读内联样式**——`AppThemeProvider` 挂载后总是把当前字体写到
+ *    `documentElement.style`（`AppThemeProvider.tsx:182`），直接读内联值既
+ *    拿得到最新结果，又不会触发强制样式重算；
+ * 2. 内联缺失时（首帧早于 provider effect）才回落到 `getComputedStyle`。
+ *
+ * 特殊说明：本函数在绘制热路径上每帧可能被调用多次（内核模式下由
+ * `kernel/scene/clipInstances` 逐 clip 取色）。改前一律走 `getComputedStyle`，把浏览器
+ * 的样式重算拖进了每一帧。改后稳态零重算，且因为是现读内联值，不需要任何失效机制。
+ * （原文提到 `drawTimelineCanvas` 与 `TimelineCanvasViewport` 各一次——两者均已随旧渲染
+ * 路径删除。）
+ */
 export function resolveFontFamily(): string {
     if (typeof document === "undefined") return "sans-serif";
-    const font = getComputedStyle(document.documentElement)
+    const inline = document.documentElement.style.getPropertyValue("--qt-font-family").trim();
+    if (inline) return inline;
+    const computed = getComputedStyle(document.documentElement)
         .getPropertyValue("--qt-font-family")
         .trim();
-    return font || "sans-serif";
+    return computed || "sans-serif";
+}
+
+// ── 主题色读取（进程级缓存 + 主题切换失效）─────────────────────────────
+// 绘制热路径每帧都要读 `--qt-border` 之类的主题变量，而 `getComputedStyle`
+// 会触发**强制样式重算**：在 clip 密集的帧里反复调用，等于把浏览器的样式
+// 流水线拖进渲染关键路径。这里做一层进程级缓存，并在 documentElement 的
+// 主题相关属性变化时整体失效——主题变量的唯一变更入口就是 data-theme 切换
+// 与 provider 写内联样式（见 index.css 与 AppThemeProvider）。
+
+const themeColorCache = new Map<string, string>();
+let themeObserverInstalled = false;
+
+/** 安装主题变更监听：任何主题相关属性变化都清空缓存（极低频）。 */
+function installThemeInvalidation(): void {
+    if (themeObserverInstalled || typeof MutationObserver === "undefined") return;
+    themeObserverInstalled = true;
+    new MutationObserver(() => {
+        themeColorCache.clear();
+    }).observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-theme", "style"],
+    });
+}
+
+/**
+ * 读取主题 CSS 变量（带缓存）。
+ *
+ * 缓存键包含当前 `data-theme`：主题切换由 provider 在 render 期同步写入
+ * data-theme，而 MutationObserver 的清缓存回调是异步微任务 —— 若只靠观察
+ * 器失效，切主题当帧的重绘（layout effect）仍会命中旧色，轨道分界线等
+ * 画布元素要等下一次交互才变色。键含主题后，同帧重绘必然未命中并读取
+ * 新值；内联样式变化（自定义颜色等）仍由观察器整体失效。
+ *
+ * @param name 变量名，形如 `"--qt-border"`。
+ * @param fallback 读取不到时的兜底值。
+ * @returns 变量值（已 trim）。
+ */
+export function resolveThemeColor(name: string, fallback: string): string {
+    if (typeof document === "undefined") return fallback;
+    installThemeInvalidation();
+    // dataset 读取是纯属性访问，不触发样式重算。
+    const cacheKey = `${document.documentElement.dataset.theme ?? ""}\u0000${name}`;
+    const cached = themeColorCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    const resolved = value || fallback;
+    themeColorCache.set(cacheKey, resolved);
+    return resolved;
 }
 
 const NAME_FONT_STYLE = "12px";
-const LABEL_FONT_STYLE = "10px";
+/**
+ * 头部尾部标签（倍率 / 增益 / MIDI 事实读数）的字体。
+ *
+ * 【为什么导出】绘制端要用**同一个**字号画，而宽度是用它量出来的。两处各写一个
+ * 字面量时，改字号会让"量出来的宽度"与"画出来的宽度"分叉 —— 表现为文字压到
+ * 名字上，或者明明放得下却提前隐藏。
+ */
+export const CLIP_HEADER_LABEL_FONT_STYLE = "10px";
+const LABEL_FONT_STYLE = CLIP_HEADER_LABEL_FONT_STYLE;
 
 /** A representative character set for estimating average char width. */
 const CHAR_SAMPLE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/** 字符样本宽度的缓存键（字体族 + 字号样式），字体切换即换键。 */
+let charSampleCacheKey = "";
+let charSampleCacheWidth = 0;
+
+/**
+ * 取字符样本在给定字体下的像素宽度（带缓存）。
+ *
+ * 流程：以 `NAME_FONT_STYLE + fontFamily` 为键缓存 `measureText` 结果；
+ * 键变化（字体/字号切换）时重测一次。
+ *
+ * 特殊说明：这是**每个 clip 每帧**都会走的路径，测量本身必须移出循环——
+ * 缓存是这里唯一必要的优化，不能靠调用方保证。
+ *
+ * @param fontFamily CSS font-family。
+ * @returns 样本字符串宽度（像素）。
+ */
+function charSampleWidth(fontFamily: string): number {
+    const key = `${NAME_FONT_STYLE}|${fontFamily}`;
+    if (key === charSampleCacheKey) return charSampleCacheWidth;
+    charSampleCacheWidth = measureTextWidth(CHAR_SAMPLE, NAME_FONT_STYLE, fontFamily);
+    charSampleCacheKey = key;
+    return charSampleCacheWidth;
+}
 
 function clamp(value: number, min: number, max: number): number {
     return Math.min(max, Math.max(min, value));
@@ -114,6 +242,29 @@ export function formatPlaybackRateLabel(rate: number): string {
     // toFixed(2) → "1.00" / "1.50" / "1.23"，再去除末尾的 0 和孤立小数点
     const trimmed = rate.toFixed(2).replace(/\.?0+$/, "");
     return `x${trimmed.length > 0 ? trimmed : "1"}`;
+}
+
+/**
+ * 解析用户输入的播放速率：接受 `1.5`、`x1.5`、`×1.5`、`1.5x`、`150%` 等形式
+ * （% 按百分比换算）。返回 null 表示无法解析或数值非法（非有限 / ≤0）。
+ * 是否钳制到速率上下限由调用方决定。
+ */
+export function parsePlaybackRateInput(raw: string): number | null {
+    let text = raw.trim().toLowerCase();
+    if (text.length === 0) return null;
+    let percent = false;
+    if (text.endsWith("%")) {
+        percent = true;
+        text = text.slice(0, -1).trim();
+    }
+    // 允许 "x1.5" / "×1.5" / "1.5x"（与角标展示格式一致）
+    text = text.replace(/^[×x*]/, "").trim();
+    text = text.replace(/[×x*]$/, "").trim();
+    const value = Number(text);
+    if (!Number.isFinite(value) || value <= 0) return null;
+    const rate = percent ? value / 100 : value;
+    if (!Number.isFinite(rate) || rate <= 0) return null;
+    return rate;
 }
 
 function parseHexColor(color: string): { r: number; g: number; b: number } | null {
@@ -198,6 +349,29 @@ function perceivedLuminance(rgb: { r: number; g: number; b: number }): number {
     return (rgb.r * 0.299 + rgb.g * 0.587 + rgb.b * 0.114) / 255;
 }
 
+/**
+ * 把 RGB 的整体感知亮度平移 `delta`（-1..1）。
+ *
+ * 三通道同加同减：`perceivedLuminance` 是通道的加权和（权重和为 1），因此三通道
+ * 同加 `d` 恰好让感知亮度加 `d` —— 步长与轨道色**无关**，是定值。通道按 [0,255]
+ * 夹取，所以极暗/极亮的色块上实际步长会略小于请求值。
+ *
+ * 【为什么不用 HSL 明度位移】HSL 的 l 与感知亮度不成比例（蓝紫色在 l=0.48 时
+ * 感知亮度远低于黄色），同一档明度位移在不同色相上得到明显不同的可见步长——
+ * 视觉门禁因此会在某些轨道色上莫名变红。这里直接在感知亮度上做加法。
+ */
+function shiftLuminance(
+    rgb: { r: number; g: number; b: number },
+    delta: number,
+): { r: number; g: number; b: number } {
+    const offset = Math.round(delta * 255);
+    return {
+        r: clamp(Math.round(rgb.r + offset), 0, 255),
+        g: clamp(Math.round(rgb.g + offset), 0, 255),
+        b: clamp(Math.round(rgb.b + offset), 0, 255),
+    };
+}
+
 /** 默认轨道色：中性灰（偏深）。未设色/异常色的轨道呈现安静的灰块。 */
 export const DEFAULT_TRACK_COLOR = "#74787e";
 
@@ -214,6 +388,34 @@ const CLIP_LUMINANCE_BAND = {
 /** 轨道色饱和度带：块面大、常驻视野，高饱和会喧宾夺主（"糖果感"）。
  * 两主题共用同一低饱和带 —— 靠明度和前景色方向区分主题。 */
 const CLIP_SATURATION_BAND = { min: 0.12, max: 0.22 } as const;
+
+/**
+ * 泳道底色的 RGB 分量（clip 背后的轨道区背景）。
+ *
+ * 半透明色块最终都要与它合成，所以"顶部控件条与音频体分不分得开"必须在
+ * 合成之后判断；渲染端的相邻 clip 分隔缝画的也是同一个色。
+ */
+const LANE_BACKGROUND_RGB = {
+    light: { r: 237, g: 240, b: 245 },
+    dark: { r: 31, g: 31, b: 31 },
+} as const;
+
+/**
+ * 顶部控件条相对音频主体的感知亮度步长（正数；方向按主题取）。
+ *
+ * 【为什么是"背离文字色"而不是"提亮/压深一档"】旧实现按主题给 header 一档 HSL
+ * 明度位移（深色 +0.06 / 浅色 −0.05），两个问题：
+ * 1. 位移方向**指向文字色** —— 深色主题配浅色文字却把 header 提亮、浅色主题配
+ *    深色文字却把 header 压深，文字对比不升反降。现在反过来：深色主题把 header
+ *    压深、浅色主题把 header 提亮，两个主题的文字对比都变好（深色主题约 4.4:1
+ *    → 12:1，浅色主题约 4.1:1 → 8:1）；
+ * 2. 合成后的明度差只有 0.047–0.064，读起来像"同一块表面的高光"而不是"另一块
+ *    UI 区域"，于是用户以为顶部也能拉渐变（实际不能）——Issue 141 的第二点。
+ *
+ * 0.16 由视觉门禁（`timelineCanvasStyle.test.ts`）的合成明度差下限钉住：门禁要求
+ * 步长 ≥0.09，实测最坏组合（浅色主题 + 纯黑轨道色）约 0.10。
+ */
+const HEADER_LUMINANCE_STEP = 0.16;
 
 /**
  * 轨道色 → 归一化 HSL。
@@ -279,6 +481,20 @@ function shadeHsl(base: Hsl, lightnessDelta: number, saturationDelta = 0): Hsl {
 }
 
 /**
+ * 泳道底色（clip 背后的轨道区背景）。
+ *
+ * 【为什么由样式模块给出】色块是半透明的（深色 ~18% / 浅色 ~24% 透明），最终
+ * 呈现的颜色是它与泳道底色的**合成结果**。因此"顶部控件条与音频体分不分得开"
+ * 只能在合成之后判断，视觉门禁（`timelineCanvasStyle.test.ts`）需要这个底色做
+ * 合成。渲染端的相邻 clip 分隔缝画的也是同一个色（见 `timelineCanvasRenderer`），
+ * 两处共用一个来源，而不是各写一份字面量——两份常量迟早漂移。
+ */
+export function timelineLaneBackgroundCss(darkMode: boolean): string {
+    const { r, g, b } = LANE_BACKGROUND_RGB[darkMode ? "dark" : "light"];
+    return `rgb(${r}, ${g}, ${b})`;
+}
+
+/**
  * Clip 圆角半径（px）。
  *
  * 参考 Ableton Live / REAPER：Clip 近乎直角 —— 边界即命中边界，用户对
@@ -318,6 +534,20 @@ export function buildTimelineClipVisualStyle(args: {
     playbackRate: number;
     name: string;
     fontFamily?: string;
+    /**
+     * 片段内容类型。缺省 audio；isPitchAdjustment 仅保留给旧调用点。
+     */
+    contentKind?: TimelineClipHeaderContentKind;
+    origin?: "host_audio" | "host_midi" | "local_audio" | "local_midi";
+    /**
+     * 预览身份（与 contentKind 正交）：决定是否挂 `SRC` / `MIDI` 徽标。
+     *
+     * 缺省 `null` = 不挂徽标（旧调用点 / 基准脚本不需要它）。
+     */
+    identityKind?: TimelineClipIdentityKind | null;
+    /** 监听开（preview.enabled）：MIDI chip 右上角的小圆点。 */
+    midiPreviewEnabled?: boolean;
+    /** @deprecated 使用 contentKind。true 等价于 pitch_reference。 */
     isPitchAdjustment?: boolean;
     groupId?: string;
     isGroupActive?: boolean;
@@ -370,15 +600,46 @@ export function buildTimelineClipVisualStyle(args: {
     mutedAlpha: number;
     leadingControlsWidth: number;
     trailingReservePx: number;
+    /**
+     * 增益标签（如 `+0.0dB`）的像素宽度。
+     *
+     * 【为什么必须由样式解析给出】绘制端要它做右对齐，命中端（`clipHeaderControls`）
+     * 要它划标签命中区。若命中端自己再测一次，字体或测量环境变化时两份宽度会分叉
+     * ——「看到的」与「可点的」就不再一致。
+     */
+    gainLabelWidth: number;
+    /** 速率标签（如 `x1`）的像素宽度；标签不可见时为 0。 */
+    rateLabelWidth: number;
     showMuteBadge: boolean;
     showChainBadge: boolean;
     showFormantBadge: boolean;
+    /**
+     * MIDI 身份 chip：**控件**（左键打开编辑器、右键出菜单），不是状态文字。
+     *
+     * 【为什么不再是 MIDI / SRC 文字】它们是同一条信息的两种取值，而文字既不可点、
+     * 又占掉 26–30px 的头部空间。一个 16×14 的图标 chip 同时解决了「太长」与
+     * 「不像按钮」两件事。
+     */
+    showIdentityBadge: boolean;
+    identityBadgeKind: "audio" | "midiNotes" | "midiPitchSource" | "midiPitchReference" | "";
+    /** 监听开（preview.enabled）—— chip 右上角的小圆点。 */
+    identityBadgeMonitor: boolean;
+    identityBadgeFill: string;
+    identityBadgeStroke: string;
+    identityBadgeGlyph: string;
+    identityBadgeWidth: number;
+    identityBadgeHeight: number;
+    identityBadgeRadius: number;
+    identityBadgeOffsetX: number;
+    identityBadgeOffsetY: number;
     showGainKnob: boolean;
     showGainLabel: boolean;
     showName: boolean;
     borderLineWidth: number;
     snapOffsetTriFill: string;
     snapOffsetTriStroke: string;
+    fadeHandleFill: string;
+    fadeHandleStroke: string;
 } {
     const fontFamily = args.fontFamily || resolveFontFamily();
     const trackColor = args.trackColor ?? DEFAULT_TRACK_COLOR;
@@ -400,28 +661,40 @@ export function buildTimelineClipVisualStyle(args: {
           ? shadeHsl(baseHsl, 0.04)
           : baseHsl;
     const bodyRgb = hslToRgb(clipHsl);
-    // header 条带：浅色主题压深、深色主题提亮（光源方向与主题一致）。
-    const headerRgb = hslToRgb(shadeHsl(clipHsl, darkMode ? 0.06 : -0.05));
+    // header 条带：整体亮度**背离文字色**一档，读作独立的控件条（chrome），
+    // 而不是色块上的一道高光。见 HEADER_LUMINANCE_STEP 的推导。
+    const headerRgb = shiftLuminance(
+        bodyRgb,
+        darkMode ? -HEADER_LUMINANCE_STEP : HEADER_LUMINANCE_STEP,
+    );
 
-    const isPitchAdj = args.isPitchAdjustment === true;
+    const contentKind: TimelineClipHeaderContentKind =
+        args.contentKind ?? (args.isPitchAdjustment === true ? "pitch_reference" : "audio");
     const {
         showChain,
         showMute,
         showFormant,
-        showGainKnob,
+        showGainKnob: gainKnobAllowed,
         showPlaybackRate,
         showGainLabel,
         showName,
-    } = resolveTimelineClipHeaderVisibility(args.widthPx, isPitchAdj);
+        showSourceBadge,
+        showMidiBadge,
+    } = resolveTimelineClipHeaderVisibility(args.widthPx, contentKind, args.identityKind ?? null);
+    // ARA-only 宿主读不到 item D_VOL：旋钮不显示（读数由 gainEditable 兜底）。
+    const gainEditable = args.origin
+        ? canEditItemGainOrigin(args.origin)
+        : canEditItemGainOrigin("host_audio");
+    const showGainKnob = gainKnobAllowed && gainEditable;
     const showChainBadge = showChain && args.groupId != null;
 
     // Compute labels early so we can measure their widths with the correct font
-    const gainDb = gainToDb(args.gain);
-    const clampedGainDb = clamp(gainDb, -12, 12);
     const playbackRate =
         Number.isFinite(args.playbackRate) && args.playbackRate > 0 ? args.playbackRate : 1;
     const playbackRateLabel = formatPlaybackRateLabel(playbackRate);
-    const gainLabel = `${gainDb >= 0 ? "+" : ""}${gainDb.toFixed(1)}dB`;
+    // 唯一格式化入口：含单位、含 -inf、含正号；不要在调用点拼 "dB"。
+    // ARA-only 宿主读不到 item D_VOL：不要显示一个假的 0 dB。
+    const gainLabel = gainEditable ? formatGainDbLabel(args.gain) : "—";
 
     // Font-aware trailing reserve: measure actual label widths
     const gainLabelWidth = showGainLabel
@@ -470,7 +743,32 @@ export function buildTimelineClipVisualStyle(args: {
             : showGainKnob
               ? gainKnobCenterOffsetX + gainKnobRadius + 2
               : 8;
-    const leadingControlsWidth = controlsRightEdge + 10;
+    /*
+     * 身份徽标：`SRC`（音高来源）/ `MIDI`（普通 MIDI 内容）。两者互斥 ——
+     * 一条片段在预览上只有一种身份 —— 因此**一个槽位**就够了，不需要两套
+     * 偏移量。它排在控件条的最右端：控件是"能点的"，身份是"读的"。
+     */
+    /*
+     * chip 的可见性沿用绘制端原有的三档宽度阈值（它们保证"放得下"），
+     * 但宽度从 26/30 收到 16 —— 省下的 10–14px 直接还给名称区。
+     */
+    const identityBadgeKind = (args.identityKind ?? "") as
+        "audio" | "midiNotes" | "midiPitchSource" | "midiPitchReference" | "";
+    const showIdentityBadge =
+        identityBadgeKind === "midiPitchSource"
+            ? showSourceBadge
+            : identityBadgeKind === "midiNotes"
+              ? showMidiBadge
+              : identityBadgeKind === "midiPitchReference";
+    const identityBadgeWidth = showIdentityBadge ? 16 : 0;
+    const identityBadgeHeight = 14;
+    const identityBadgeRadius = 4;
+    const identityBadgeOffsetX = controlsRightEdge + 2;
+    const identityBadgeOffsetY = 3;
+    const controlsRightEdgeWithBadge = showIdentityBadge
+        ? identityBadgeOffsetX + identityBadgeWidth
+        : controlsRightEdge;
+    const leadingControlsWidth = controlsRightEdgeWithBadge + 10;
 
     // Chain badge：禁用=红（白字）、激活=金（深字）、中性=随主题的半透明底。
     const chainBadgeFill = args.isGroupDisabled
@@ -495,27 +793,27 @@ export function buildTimelineClipVisualStyle(args: {
             ? "rgba(235, 240, 248, 0.95)"
             : "rgba(28, 32, 40, 0.92)";
 
-    const textStartPx = controlsRightEdge + 6;
+    const textStartPx = controlsRightEdgeWithBadge + 6;
 
-    // Font-aware average char width for name truncation
-    const avgCharWidth = Math.max(
-        1,
-        measureTextWidth(CHAR_SAMPLE, NAME_FONT_STYLE, fontFamily) / CHAR_SAMPLE.length,
-    );
+    // Font-aware average char width for name truncation.
+    // 平均字宽只依赖 (fontStyle, fontFamily) 这一个组合，而它此前**每个 clip
+    // 每帧都要重新测一次**（400 clip 即 400 次 measureText）。缓存后整帧只
+    // 在字体真正变化时测一次。
+    const avgCharWidth = Math.max(1, charSampleWidth(fontFamily) / CHAR_SAMPLE.length);
     const maxChars = Math.max(
         1,
         Math.floor((args.widthPx - textStartPx - trailingReservePx) / avgCharWidth),
     );
 
-    // 吸附偏移三角（clip 左下角）：填充取与色块相反的深/浅，保证任意轨道
-    // 色上都可辨（写死的黄色在绿/黄轨道色块上会隐身）。深色主题一律浅色；
+    // 角标手柄（吸附偏移三角 / 渐变角三角）：填充取与色块相反的深/浅，保证任意
+    // 轨道色上都可辨（写死的黄色在绿/黄轨道色块上会隐身）。深色主题一律浅色；
     // 浅色主题按体感亮度切换（阈值 0.35 覆盖默认灰轨道）。
-    const snapOffsetTriFill = darkMode
+    const handleFill = darkMode
         ? "rgba(255, 255, 255, 0.92)"
         : perceivedLuminance(bodyRgb) >= 0.35
           ? "rgba(22, 26, 34, 0.88)"
           : "rgba(255, 255, 255, 0.92)";
-    const snapOffsetTriStroke = darkMode
+    const handleStroke = darkMode
         ? "rgba(0, 0, 0, 0.40)"
         : perceivedLuminance(bodyRgb) >= 0.35
           ? "rgba(255, 255, 255, 0.55)"
@@ -536,8 +834,10 @@ export function buildTimelineClipVisualStyle(args: {
               ? "rgba(235, 240, 248, 0.50)"
               : "rgba(22, 26, 34, 0.55)",
         borderLineWidth: args.selected ? 2 : 1,
-        snapOffsetTriFill,
-        snapOffsetTriStroke,
+        snapOffsetTriFill: handleFill,
+        snapOffsetTriStroke: handleStroke,
+        fadeHandleFill: handleFill,
+        fadeHandleStroke: handleStroke,
         textFill: darkMode ? "rgba(235, 240, 248, 0.95)" : "rgba(28, 32, 40, 0.92)",
         muteBadgeFill: args.muted
             ? "rgba(189, 54, 54, 0.95)"
@@ -577,11 +877,59 @@ export function buildTimelineClipVisualStyle(args: {
         formantBadgeRadius,
         formantBadgeOffsetX,
         formantBadgeOffsetY,
+        /*
+         * 来源徽标用**固定的青**，不是片段颜色：音高来源是一个身份，不是一种
+         * 素材色。同一条来源放在任何轨道色上都该长得一样，而且要与卷帘里的
+         * 派生线同色 —— 否则"这两个东西是一回事"只能靠记忆。
+         */
+        showIdentityBadge,
+        identityBadgeKind,
+        identityBadgeMonitor: args.midiPreviewEnabled === true,
+        /*
+         * 徽标颜色一律走主题 token（N-06）。
+         *
+         * 【为什么不能再写死 rgba】这三笔是时间轴上**唯一**还硬编码颜色的控件：
+         * 换主题、换强调色之后，其它所有控件都跟着变，只有 MIDI chip 还是那抹青 ——
+         * 而它恰好是"这条片段是什么"的第一眼信息。token 的兜底值保留旧观感，
+         * 只用于没有 CSS 变量的环境（单测、离屏渲染）。
+         */
+        identityBadgeFill: showSourceBadge
+            ? resolveThemeColor(
+                  "--qt-accent-subtle",
+                  darkMode ? "rgba(34, 211, 238, 0.20)" : "rgba(8, 145, 178, 0.18)",
+              )
+            : resolveThemeColor(
+                  "--qt-subtle-3",
+                  darkMode ? "rgba(255, 255, 255, 0.14)" : "rgba(0, 0, 0, 0.16)",
+              ),
+        identityBadgeStroke: showSourceBadge
+            ? resolveThemeColor(
+                  "--qt-accent",
+                  darkMode ? "rgba(34, 211, 238, 0.55)" : "rgba(8, 145, 178, 0.50)",
+              )
+            : resolveThemeColor(
+                  "--qt-border",
+                  darkMode ? "rgba(255, 255, 255, 0.25)" : "rgba(0, 0, 0, 0.28)",
+              ),
+        identityBadgeGlyph: showSourceBadge
+            ? resolveThemeColor(
+                  "--qt-accent-text",
+                  darkMode ? "rgba(34, 211, 238, 0.95)" : "rgba(8, 145, 178, 0.95)",
+              )
+            : resolveThemeColor(
+                  "--qt-text",
+                  darkMode ? "rgba(235, 240, 248, 0.95)" : "rgba(28, 32, 40, 0.92)",
+              ),
+        identityBadgeWidth,
+        identityBadgeHeight,
+        identityBadgeRadius,
+        identityBadgeOffsetX,
+        identityBadgeOffsetY,
         gainKnobFill: darkMode ? "rgba(255, 255, 255, 0.16)" : "rgba(0, 0, 0, 0.2)",
         gainKnobStroke: darkMode ? "rgba(255, 255, 255, 0.32)" : "rgba(0, 0, 0, 0.38)",
         gainKnobIndicator: darkMode ? "rgba(235, 240, 248, 0.95)" : "rgba(28, 32, 40, 0.95)",
         gainKnobCoreFill: darkMode ? "rgba(0, 0, 0, 0.35)" : "rgba(255, 255, 255, 0.4)",
-        gainKnobAngleDeg: (clampedGainDb / 12) * 135,
+        gainKnobAngleDeg: gainKnobAngleDeg(args.gain),
         gainKnobRadius,
         gainKnobCenterOffsetX,
         gainKnobCenterOffsetY,
@@ -593,6 +941,8 @@ export function buildTimelineClipVisualStyle(args: {
         mutedAlpha: 1,
         leadingControlsWidth,
         trailingReservePx,
+        gainLabelWidth,
+        rateLabelWidth,
         showMuteBadge: showMute,
         showChainBadge,
         showFormantBadge: showFormant,

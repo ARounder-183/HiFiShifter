@@ -24,12 +24,14 @@ import {
     resolveLoopMediaDurationSec,
     resolvePlaybackWindowSec,
 } from "../utils/loopRender.ts";
+import { resolveLoopMarkerSpecs } from "../utils/loopMarkers.ts";
 import {
     secToViewportPx,
     viewportEndSec as axisViewportEndSec,
     viewportStartSec as axisViewportStartSec,
     type TimelineAxis,
-} from "../components/layout/timeline/runtime/timelineAxis.ts";
+} from "../components/layout/renderKernel/timelineAxis.ts";
+import type { HostFadeMetadata } from "../types/api";
 
 export interface WaveformSceneClip {
     id: string;
@@ -44,10 +46,13 @@ export interface WaveformSceneClip {
     playbackRate: number;
     reversed: boolean;
     loopEnabled: boolean;
-    gain: number;
+    /** 波形幅度（非负）：已含 item × take，调用方不要再乘任何增益。 */
+    amplitudeGain?: number;
     muted: boolean;
     fadeInSec: number;
     fadeOutSec: number;
+    /** 仅UI使用，曲线描边和波形使用同一HiFiShifter示意包络。 */
+    hostFades?: HostFadeMetadata;
     autoFadeInSec?: number;
     autoFadeOutSec?: number;
     /** REAPER 风格淡入形状 id（同 ClipInfo.fadeInShape，见 reaperFade.ts）。 */
@@ -56,6 +61,10 @@ export interface WaveformSceneClip {
     /** REAPER 风格淡出形状 id（语义同 fadeInShape）。 */
     fadeOutShape: number;
     fadeOutDir: number;
+    /** Take 声道模式（0..=4，对齐 REAPER CHANMODE）；缺省 0（正常/按源）。 */
+    channelMode?: number;
+    /** 源文件声道数（未知时缺省 0，由峰值数据自身的 channels 兜底）。 */
+    sourceChannels?: number;
     /** 多 Take 展开：该 lane 相对行波形带（body）顶部的竖直偏移；未设置时用行波形带。 */
     laneTopPx?: number;
     /** 多 Take 展开：该 lane 的高度；未设置时用行波形带高度。 */
@@ -78,20 +87,33 @@ export interface WaveformSceneSegment {
     sourceSampleRate: number;
     sourceStartSec: number;
     sourceEndSec: number;
+    /**
+     * 该 Clip 在**时间轴**上的起点（秒）。
+     *
+     * 作用：几何层据此把像素列换算成时间轴绝对时间（`clipStartSec + clipLocal…`），
+     * `amplitudeMap` 需要它来按时间取逐帧参数（例如动态增益）。缺省 0。
+     */
+    clipStartSec?: number;
     clipLocalStartSec: number;
     clipLocalEndSec: number;
     clipTotalDurationSec: number;
     screenRect: { x: number; y: number; width: number; height: number };
     reversed: boolean;
-    gain: number;
+    /** 波形幅度（非负）：已含 item × take；几何层只再乘淡化。 */
+    amplitudeGain: number;
     fadeInSec: number;
     fadeOutSec: number;
+    hostFades?: HostFadeMetadata;
     /** REAPER 风格淡入形状 id（同 WaveformSceneClip，见 reaperFade.ts）。 */
     fadeInShape: number;
     fadeInDir: number;
     fadeOutShape: number;
     fadeOutDir: number;
     alpha: number;
+    /** Take 声道模式（0..=4，对齐 REAPER CHANMODE）。 */
+    channelMode: number;
+    /** 源文件声道数（未知时 0）。 */
+    sourceChannels: number;
     /** inactive take lane：几何层据此压暗顶点颜色。 */
     inactive?: boolean;
 }
@@ -103,6 +125,15 @@ export interface WaveformSceneMarker {
     yPx: number;
     heightPx: number;
     kind: "loop" | "media-boundary";
+    /**
+     * 所属 Clip 本体的水平边界（视口 CSS 像素，与 `xPx` 同一坐标系）。
+     *
+     * 【为什么需要】标记画成实心 ▽，半宽固定（≈ 4px），因此**贴着 Clip 边缘**
+     * 的标记会有一半探出 Clip 之外。几何层据此把每一扫描行裁到本体范围内，
+     * 让超出部分被边缘切断（而不是悬空画在外面）。
+     */
+    clipLeftPx: number;
+    clipRightPx: number;
     /** inactive take lane：几何层据此压暗标记颜色。 */
     inactive?: boolean;
 }
@@ -133,11 +164,70 @@ function finitePositive(value: number, fallback: number): number {
     return Number.isFinite(value) && value > 1e-6 ? value : fallback;
 }
 
+/**
+ * 时间区间复用的 scratch（模块级一次分配）。
+ *
+ * 【为什么需要】`validLocalInterval` / `sourceRangeForLocal` 每个 clip、每个
+ * tile 都要调用，若各自返回一个 `[start, end]` 元组数组，400 clip 的全览重建
+ * 会产生约 1200 次短命数组分配 —— 全部是年轻代垃圾，落在渲染关键路径上。
+ * 改为「返回布尔 / 无返回 + 把结果写进调用方给的 out」后稳态零分配，
+ * 语义逐值不变。`buildWaveformScene` 同步执行，无重入风险。
+ */
+const validIntervalScratch = new Float64Array(2);
+const sourceRangeScratch = new Float64Array(2);
+/** 段边界（最多 3 个：有效区间两端 + 可选的前导重叠点）。 */
+const boundaryScratch = new Float64Array(3);
+
+/**
+ * source tile 复用 scratch（模块级一次分配，配合 `tileScratchCount` 计数使用）。
+ *
+ * 【为什么需要】loop 展开使每个 clip 每次重建都产出 tiles 数组与一批 tile
+ * 对象（细缩放下可达数千个）。此前的 `const tiles: SourceTile[] = []` 在
+ * 400 clip 的全览重建里是每 clip 两次分配（数组 + 逐 tile 对象），全部落在
+ * 渲染关键路径上。池化后稳态零分配：容量按需增长（tile 对象按槽复用），
+ * 总量受展开上限（4096 周期 + 2）约束、不会无界。`buildWaveformScene`
+ * 同步执行、无重入，与上方 Float64Array scratch 同一纪律——调用方不得在
+ * 函数返回后持有 tile 引用。
+ */
+const tileScratch: SourceTile[] = [];
+let tileScratchCount = 0;
+
+/** 开始收集新一批 tile（复用底层槽位，计数归零）。 */
+function beginTileScratch(): void {
+    tileScratchCount = 0;
+}
+
+function pushTileScratch(
+    localStartSec: number,
+    durationSec: number,
+    sourceStartSec: number,
+    sourceEndSec: number,
+): void {
+    let tile = tileScratch[tileScratchCount];
+    if (tile === undefined) {
+        tile = { localStartSec: 0, durationSec: 0, sourceStartSec: 0, sourceEndSec: 0 };
+        tileScratch[tileScratchCount] = tile;
+    }
+    tile.localStartSec = localStartSec;
+    tile.durationSec = durationSec;
+    tile.sourceStartSec = sourceStartSec;
+    tile.sourceEndSec = sourceEndSec;
+    tileScratchCount += 1;
+}
+
 function effectiveFade(auto: number | undefined, manual: number): number {
     const automatic = Number(auto ?? 0);
     return automatic > 0 ? automatic : Math.max(0, Number(manual) || 0);
 }
 
+/**
+ * 求 tile 在给定本地区间内的**有效**子区间（落在源数据域内的那一段）。
+ *
+ * 结果写入 `out`（长度 ≥ 2），返回是否有效。
+ *
+ * @param out 结果写入目标：`out[0] = start`、`out[1] = end`。
+ * @returns 有效区间存在时为 true；false 时 `out` 未被写入。
+ */
 function validLocalInterval(
     tile: SourceTile,
     reversed: boolean,
@@ -145,8 +235,9 @@ function validLocalInterval(
     mediaDurationSec: number,
     localStartSec: number,
     localEndSec: number,
-): [number, number] | null {
-    if (!(mediaDurationSec > 0)) return null;
+    out: Float64Array,
+): boolean {
+    if (!(mediaDurationSec > 0)) return false;
 
     const domainStart = reversed
         ? tile.localStartSec + (tile.sourceEndSec - mediaDurationSec) / playbackRate
@@ -156,26 +247,32 @@ function validLocalInterval(
         : tile.localStartSec + (mediaDurationSec - tile.sourceStartSec) / playbackRate;
     const start = Math.max(localStartSec, Math.min(domainStart, domainEnd));
     const end = Math.min(localEndSec, Math.max(domainStart, domainEnd));
-    return end > start + 1e-9 ? [start, end] : null;
+    if (!(end > start + 1e-9)) return false;
+    out[0] = start;
+    out[1] = end;
+    return true;
 }
 
+/**
+ * 把 tile 内的本地区间投影回**源文件**区间。
+ *
+ * 结果写入 `out`（长度 ≥ 2）：`out[0] = sourceStart`、`out[1] = sourceEnd`。
+ */
 function sourceRangeForLocal(
     tile: SourceTile,
     reversed: boolean,
     playbackRate: number,
     localStartSec: number,
     localEndSec: number,
-): [number, number] {
+    out: Float64Array,
+): void {
     if (reversed) {
-        return [
-            tile.sourceEndSec - (localEndSec - tile.localStartSec) * playbackRate,
-            tile.sourceEndSec - (localStartSec - tile.localStartSec) * playbackRate,
-        ];
+        out[0] = tile.sourceEndSec - (localEndSec - tile.localStartSec) * playbackRate;
+        out[1] = tile.sourceEndSec - (localStartSec - tile.localStartSec) * playbackRate;
+        return;
     }
-    return [
-        tile.sourceStartSec + (localStartSec - tile.localStartSec) * playbackRate,
-        tile.sourceStartSec + (localEndSec - tile.localStartSec) * playbackRate,
-    ];
+    out[0] = tile.sourceStartSec + (localStartSec - tile.localStartSec) * playbackRate;
+    out[1] = tile.sourceStartSec + (localEndSec - tile.localStartSec) * playbackRate;
 }
 
 /**
@@ -250,15 +347,10 @@ export function buildWaveformScene(args: {
             // clip 两个覆盖都缺省，正好退回行波形带。
             const bandTopPx = row.waveformTopPx + (clip.laneTopPx ?? 0);
             const bandHeightPx = Math.max(1, clip.laneHeightPx ?? row.waveformHeightPx);
-            const tiles: SourceTile[] = [];
+            beginTileScratch();
 
             if (!loopEnabled) {
-                tiles.push({
-                    localStartSec: 0,
-                    durationSec: clip.lengthSec,
-                    sourceStartSec: window.winStartSec,
-                    sourceEndSec: window.winEndSec,
-                });
+                pushTileScratch(0, clip.lengthSec, window.winStartSec, window.winEndSec);
             } else {
                 const anchorForward = modEuclid(sourceStartSec, mediaDurationSec);
                 const anchorReverse = modEuclid(sourceEndSec, mediaDurationSec);
@@ -267,12 +359,12 @@ export function buildWaveformScene(args: {
                 const periodSec = mediaDurationSec / playbackRate;
 
                 if (headDurationSec > 1e-9 && visibleLocalStartSec < headDurationSec) {
-                    tiles.push({
-                        localStartSec: 0,
-                        durationSec: headDurationSec,
-                        sourceStartSec: reversed ? 0 : anchorForward,
-                        sourceEndSec: reversed ? anchorReverse : mediaDurationSec,
-                    });
+                    pushTileScratch(
+                        0,
+                        headDurationSec,
+                        reversed ? 0 : anchorForward,
+                        reversed ? anchorReverse : mediaDurationSec,
+                    );
                 }
 
                 const firstPeriod = Math.max(
@@ -284,34 +376,19 @@ export function buildWaveformScene(args: {
                     localStartSec < visibleLocalEndSec - 1e-9 && guard < 4096;
                     localStartSec += periodSec, guard += 1
                 ) {
-                    tiles.push({
-                        localStartSec,
-                        durationSec: periodSec,
-                        sourceStartSec: 0,
-                        sourceEndSec: mediaDurationSec,
-                    });
-                }
-
-                const firstMarker = Math.max(
-                    0,
-                    Math.ceil((visibleLocalStartSec - headDurationSec - 1e-9) / periodSec),
-                );
-                for (
-                    let markerLocalSec = headDurationSec + firstMarker * periodSec, guard = 0;
-                    markerLocalSec < Math.min(clip.lengthSec, visibleLocalEndSec) - 1e-9 &&
-                    guard < 4096;
-                    markerLocalSec += periodSec, guard += 1
-                ) {
-                    if (markerLocalSec <= 1e-9) continue;
-                    markers.push({
-                        clipId: clip.id,
-                        timelineSec: clip.startSec + markerLocalSec,
-                        xPx: secToViewportPx(axis, clip.startSec + markerLocalSec),
-                        yPx: rowTopCanvasPx + bandTopPx,
-                        heightPx: bandHeightPx,
-                        kind: "loop",
-                        inactive: Boolean(clip.inactive),
-                    });
+                    pushTileScratch(localStartSec, periodSec, 0, mediaDurationSec);
+                    if (guard === 4095 && localStartSec + periodSec < visibleLocalEndSec - 1e-9) {
+                        // 超短周期 × 长循环 × 极缩放可能超出 4096 个周期的上限。
+                        // 简单截断会让剩余范围整段空白（旧实现有退化兜底）；
+                        // 剩余周期都已亚像素级，退化为覆盖余下区间的单片近似，
+                        // 视觉上是一段致密块，好过整段空白。
+                        pushTileScratch(
+                            localStartSec + periodSec,
+                            visibleLocalEndSec - (localStartSec + periodSec),
+                            0,
+                            mediaDurationSec,
+                        );
+                    }
                 }
             }
 
@@ -327,41 +404,76 @@ export function buildWaveformScene(args: {
             const fadeInSec = effectiveFade(clip.autoFadeInSec, clip.fadeInSec);
             const fadeOutSec = effectiveFade(clip.autoFadeOutSec, clip.fadeOutSec);
 
-            for (const tile of tiles) {
+            for (let tileIndex = 0; tileIndex < tileScratchCount; tileIndex += 1) {
+                const tile = tileScratch[tileIndex];
                 const tileEndSec = tile.localStartSec + tile.durationSec;
                 const clippedLocalStart = Math.max(tile.localStartSec, visibleLocalStartSec);
                 const clippedLocalEnd = Math.min(tileEndSec, visibleLocalEndSec);
-                const valid = validLocalInterval(
-                    tile,
-                    reversed,
-                    playbackRate,
-                    mediaDurationSec,
-                    clippedLocalStart,
-                    clippedLocalEnd,
-                );
-                if (!valid) continue;
-
-                const boundaries = [valid[0]];
-                if (leadingOverlapSec > valid[0] + 1e-9 && leadingOverlapSec < valid[1] - 1e-9) {
-                    boundaries.push(leadingOverlapSec);
-                }
-                boundaries.push(valid[1]);
-
-                for (let index = 0; index + 1 < boundaries.length; index += 1) {
-                    const localStartSec = boundaries[index];
-                    const localEndSec = boundaries[index + 1];
-                    const [pieceSourceStartSec, pieceSourceEndSec] = sourceRangeForLocal(
+                if (
+                    !validLocalInterval(
                         tile,
                         reversed,
                         playbackRate,
-                        localStartSec,
-                        localEndSec,
-                    );
+                        mediaDurationSec,
+                        clippedLocalStart,
+                        clippedLocalEnd,
+                        validIntervalScratch,
+                    )
+                ) {
+                    continue;
+                }
+                const validLo = validIntervalScratch[0];
+                const validHi = validIntervalScratch[1];
+
+                // 边界最多 3 个：有效区间左端、可选的前导重叠点、有效区间右端。
+                // 用 scratch 而非数组字面量 + push（每个 tile 一次分配）。
+                const hasLeadingOverlap =
+                    leadingOverlapSec > validLo + 1e-9 && leadingOverlapSec < validHi - 1e-9;
+                boundaryScratch[0] = validLo;
+                if (hasLeadingOverlap) {
+                    boundaryScratch[1] = leadingOverlapSec;
+                    boundaryScratch[2] = validHi;
+                } else {
+                    boundaryScratch[1] = validHi;
+                }
+                const boundaryCount = hasLeadingOverlap ? 3 : 2;
+
+                for (let index = 0; index + 1 < boundaryCount; index += 1) {
+                    const localStartSec = boundaryScratch[index];
+                    const localEndSec = boundaryScratch[index + 1];
                     const x = secToViewportPx(axis, clip.startSec + localStartSec);
                     const right = secToViewportPx(axis, clip.startSec + localEndSec);
                     const clippedX = Math.max(0, x);
                     const clippedRight = Math.min(widthPx, right);
                     if (clippedRight <= clippedX) continue;
+
+                    const localSpan = localEndSec - localStartSec;
+                    let drawnLocalStartSec = localStartSec;
+                    let drawnLocalEndSec = localEndSec;
+                    if (localSpan > 1e-9 && (clippedX > x + 1e-9 || clippedRight < right - 1e-9)) {
+                        // 屏幕矩形被视口裁剪：本地区间必须按同一比例裁剪。
+                        // 几何层的像素↔源时间映射（sourceSecondsPerPixel =
+                        // 源时长 / screenRect.width）与淡化包络映射（clipLocal
+                        // 区间 / t）都基于裁剪后的宽度 —— 不一致裁剪会把波形
+                        // 拉伸（相对音频平移/错缩）且包络位置漂移。上游的
+                        // sec 级可见性裁剪通常已覆盖，本分支是浮点误差与未来
+                        // 放宽裁剪时的守护。
+                        const pxPerLocalSec = (right - x) / localSpan;
+                        drawnLocalStartSec =
+                            localStartSec + (clippedX - x) / Math.max(1e-9, pxPerLocalSec);
+                        drawnLocalEndSec =
+                            localEndSec - (right - clippedRight) / Math.max(1e-9, pxPerLocalSec);
+                    }
+                    sourceRangeForLocal(
+                        tile,
+                        reversed,
+                        playbackRate,
+                        drawnLocalStartSec,
+                        drawnLocalEndSec,
+                        sourceRangeScratch,
+                    );
+                    const pieceSourceStartSec = sourceRangeScratch[0];
+                    const pieceSourceEndSec = sourceRangeScratch[1];
 
                     segments.push({
                         clipId: clip.id,
@@ -369,8 +481,11 @@ export function buildWaveformScene(args: {
                         sourceSampleRate: finitePositive(clip.sourceSampleRate ?? 44100, 44100),
                         sourceStartSec: Math.max(0, pieceSourceStartSec),
                         sourceEndSec: Math.min(mediaDurationSec, pieceSourceEndSec),
-                        clipLocalStartSec: localStartSec,
-                        clipLocalEndSec: localEndSec,
+                        // 时间轴起点：几何层据此把像素列还原成绝对时间，
+                        // 供逐帧参数（动态增益）采样使用。
+                        clipStartSec: clip.startSec,
+                        clipLocalStartSec: drawnLocalStartSec,
+                        clipLocalEndSec: drawnLocalEndSec,
                         clipTotalDurationSec: clip.lengthSec,
                         screenRect: {
                             x: clippedX,
@@ -379,43 +494,61 @@ export function buildWaveformScene(args: {
                             height: bandHeightPx,
                         },
                         reversed,
-                        gain: Number.isFinite(clip.gain) ? Math.max(0, clip.gain) : 1,
+                        amplitudeGain: (() => {
+                            const amplitude = clip.amplitudeGain ?? 1;
+                            return Number.isFinite(amplitude) ? Math.max(0, amplitude) : 1;
+                        })(),
                         fadeInSec,
                         fadeOutSec,
+                        hostFades: clip.hostFades,
                         fadeInShape: Number.isFinite(clip.fadeInShape) ? clip.fadeInShape : 0,
                         fadeInDir: clip.fadeInDir ?? 0,
                         fadeOutShape: Number.isFinite(clip.fadeOutShape) ? clip.fadeOutShape : 0,
                         fadeOutDir: clip.fadeOutDir ?? 0,
                         alpha:
                             localStartSec < leadingOverlapSec - 1e-9 ? baseAlpha * 0.5 : baseAlpha,
+                        channelMode: clip.channelMode ?? 0,
+                        sourceChannels: clip.sourceChannels ?? 0,
                         inactive: Boolean(clip.inactive),
                     });
                 }
             }
 
-            if (!loopEnabled) {
-                for (const boundarySec of [0, mediaDurationSec]) {
-                    const localSec = reversed
-                        ? (window.winEndSec - boundarySec) / playbackRate
-                        : (boundarySec - window.winStartSec) / playbackRate;
-                    if (
-                        localSec <= visibleLocalStartSec + 1e-9 ||
-                        localSec >= visibleLocalEndSec - 1e-9 ||
-                        localSec <= 1e-9 ||
-                        localSec >= clip.lengthSec - 1e-9
-                    ) {
-                        continue;
-                    }
-                    markers.push({
-                        clipId: clip.id,
-                        timelineSec: clip.startSec + localSec,
-                        xPx: secToViewportPx(axis, clip.startSec + localSec),
-                        yPx: rowTopCanvasPx + bandTopPx,
-                        heightPx: bandHeightPx,
-                        kind: "media-boundary",
-                        inactive: Boolean(clip.inactive),
-                    });
-                }
+            /*
+             * 回绕 / 媒体边界标记：**与细节层同一份数学**
+             * （`utils/loopMarkers.resolveLoopMarkerSpecs`）。
+             *
+             * 【为什么必须共用】此前这里自己算"头部进入段 + k 个周期"，
+             * 而 MIDI 侧另有一份 `resolveClipLoopMarkerOffsetsSec`。两份**恰好**
+             * 相等，但没有任何门禁保证 —— 一边改了锚点语义（倒放 / slip / 宿主
+             * loop period），另一边的三角就整体错位一个周期。
+             */
+            for (const spec of resolveLoopMarkerSpecs({
+                loopEnabled,
+                reversed,
+                lengthSec: clip.lengthSec,
+                playbackRate,
+                sourceStartSec,
+                sourceEndSec,
+                sourcePath: clip.sourcePath,
+                durationFrames: clip.durationFrames,
+                sourceSampleRate: clip.sourceSampleRate,
+                durationSec: clip.durationSec,
+                fromLocalSec: visibleLocalStartSec,
+                toLocalSec: visibleLocalEndSec,
+            })) {
+                const localSec = spec.localSec;
+                markers.push({
+                    clipId: clip.id,
+                    timelineSec: clip.startSec + localSec,
+                    xPx: secToViewportPx(axis, clip.startSec + localSec),
+                    yPx: rowTopCanvasPx + bandTopPx,
+                    heightPx: bandHeightPx,
+                    kind: spec.kind,
+                    clipLeftPx: secToViewportPx(axis, clip.startSec),
+                    clipRightPx: secToViewportPx(axis, clipEndSec),
+                    inactive: Boolean(clip.inactive),
+                });
             }
         }
     }

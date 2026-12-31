@@ -1,9 +1,17 @@
+// hs-interaction-exempt: 标尺行内的内联控件（尺寸与行高耦合、随标尺滚动重建），已有正确的原生非被动滚轮接线；表单尺寸的原语不适用。
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { registerDragAbort } from "./gestureFocusGuard";
-import { Button, Checkbox, Dialog, Flex, Select, Text, TextField } from "@radix-ui/themes";
+import { registerDragAbort } from "../../../utils/gestureFocusGuard";
+import { Checkbox, Flex, Select, TextField } from "@radix-ui/themes";
+import { shallowEqual } from "react-redux";
 import type { GridSize, TimelineSnapSettings } from "../../../features/session/sessionTypes";
 import type { ScaleLike } from "../../../utils/musicalScales";
 import { SCALE_KEYS, SCALE_LABELS } from "../../../utils/musicalScales";
+import { shouldSuppressHoverSideEffects } from "../../../utils/penInput";
+import { resolveTempoDragOffsetPx } from "./tempoPointDragOffset";
+import { anchoredDeltaSec } from "./runtime/dragAnchor";
+import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
+import { wheelPolicyAllows } from "../../../utils/wheelPolicy";
+import { canEditTempoMapTempo, capabilityReasonText } from "../../../services/hostCapabilities";
 import type { CustomScalePreset } from "../../../utils/customScales";
 import {
     clampBpm,
@@ -18,6 +26,7 @@ import {
     normalizeScaleData,
     parseTempoPointText,
     previousScaleAtSec,
+    applyWheelToTempoText,
     removeTempoPoint,
     TEMPO_DENOMINATORS,
     tempoMapSegments,
@@ -27,24 +36,27 @@ import {
     updateTempoPoint,
 } from "../../../utils/tempoMap";
 import type { TempoMap, TempoPoint, TempoMapScaleData } from "../../../utils/tempoMap";
+import { formatTemplate } from "../../../i18n/format";
 import type { TimeFormatContext, TimeUnit, TimeUnitChoice } from "./timeFormat";
-import { formatCursorTime } from "./timeFormat";
+import { formatPositionText, type TimeValueFormatContext } from "./timeValueText";
 import {
     snapTimelinePosition,
     computeEffectiveSnap,
     beginSnapGesture,
     endSnapGesture,
+    type SnapCandidate,
 } from "../../../utils/timelineSnapping";
+import { publishFadeRichTooltip } from "./fadeTooltipText";
 import {
     SNAP_HIGHLIGHT_GROUP,
-    buildCandidateHighlightEntry,
     clearSnapHighlights,
-    publishSnapHighlights,
-    snapHighlightKindFromCandidate,
+    publishSingleTargetSnapHighlight,
 } from "../../../utils/snapHighlight";
-import { useAppSelector } from "../../../app/hooks";
+import { useAppSelector, useAppStore } from "../../../app/hooks";
 import { isModifierActive, selectKeybinding } from "../../../features/keybindings/keybindingsSlice";
 import { applySelectWheelChange } from "../../../utils/selectWheel";
+import { AppDialog } from "../../../ui/Dialog";
+import { AppField, AppForm } from "../../../ui/Field";
 
 /** Tempo Map 行高度（不含分隔线）。 */
 export const TEMPO_ROW_HEIGHT_PX = 17;
@@ -112,6 +124,21 @@ interface TempoMapRulerRowProps {
      * 双击画面内的固定标签进入编辑时为 false —— 悬浮标签保持显示。
      */
     onFloatingInlineEditChange?: (overlaying: boolean) => void;
+    /**
+     * 变化点交互（悬停或拖拽）状态通知：为 true 时时间标尺应抑制自己的悬浮时间
+     * 提示 —— 此时已经有一个内容更丰富的变化点提示，两个气泡叠在一起既看不清也
+     * 互相遮挡。
+     */
+    onTempoInteractionChange?: (active: boolean) => void;
+    /**
+     * 本面板的视口总线订阅（`timelineViewportBus` / `pianoRollViewportBus`）。
+     *
+     * 【为什么必须由面板注入而不是直接用模块单例】标尺被时间轴与参数编辑器**共用**，
+     * 而两个面板各持一条总线（互不干扰，见 `createViewportBus` 的说明）。拖拽期间的
+     * 视口重放必须跟着**本面板**的视口走（见下方 replay effect），订阅错总线等于
+     * 永远收不到通知。
+     */
+    subscribeViewport?: (listener: (scrollLeft: number, pxPerSec: number) => void) => () => void;
 }
 
 /** ScaleLike → 显示文本（键音阶显示 "C / Am"，自定义音阶显示名称）。 */
@@ -165,6 +192,15 @@ function TempoPointDialog({
 }: TempoPointDialogProps) {
     // 对话框通过 key 重挂载来复位表单状态（打开新点时由父组件更换 key）。
     const [bpmText, setBpmText] = useState(() => (point ? formatTempoBpm(point.bpm) : "120"));
+    /**
+     * BPM / 拍号是**宿主权威**（插件里只读）：两者经 VST3 进程上下文读入，
+     * 插件不写。音阶字段不受影响 —— 那一轴是 HiFiShifter 自有的。
+     */
+    const tempoEditable = canEditTempoMapTempo();
+    // 【为什么用能力矩阵的文案而不是通用文案】BPM / 拍号在插件里不能改的**具体原因**是
+    // 「宿主权威」；通用文案讲的是文件、片段几何、速度、拍号与播放全都归宿主，对这一个
+    // 输入框来说太长也太笼统。
+    const tempoReadOnlyReason = tempoEditable ? undefined : capabilityReasonText("tempo.bpm");
     // 拍号：跟随之前的拍号时，输入框展示“上一变化点实际生效”的拍号（禁用态）。
     // 初始点即工程基准记录，必须显式携带拍号，不能跟随。
     const [sigFollow, setSigFollow] = useState(() =>
@@ -195,18 +231,61 @@ function TempoPointDialog({
     const bpmRef = useRef<HTMLInputElement | null>(null);
     const numRef = useRef<HTMLInputElement | null>(null);
 
-    // 修饰键“参数微调”：滚轮调节 BPM 时步长 0.1，否则 1（与左上角 BPM 控件一致）。
+    // 修饰键“精细调整”：滚轮调节 BPM 时步长 0.1，否则 1（与左上角 BPM 控件一致）。
     const paramFineAdjustKb = useAppSelector((state) =>
         selectKeybinding(state, "modifier.paramFineAdjust"),
     );
 
     useEffect(() => {
-        if (!open) return;
-        requestAnimationFrame(() => {
+        if (!open) return undefined;
+        const frame = requestAnimationFrame(() => {
             if (focus === "tempo") bpmRef.current?.select();
             else if (focus === "timeSignature") numRef.current?.select();
         });
+        // 对话框可能在 rAF 落地前就关闭/卸载：取消它，别对已卸载的输入框 select()。
+        return () => cancelAnimationFrame(frame);
     }, [open, focus]);
+
+    // 滚轮调值必须挂非被动原生监听：React root 上的 wheel 监听是 passive 的，
+    // 合成事件里的 preventDefault() 是空操作，调值的同时会滚动对话框内容。
+    // （应用后移除合成 onWheel，避免同一事件双重调节。）
+    useEffect(() => {
+        if (!open) return;
+        const el = bpmRef.current;
+        if (!el) return;
+        const listener = (ev: WheelEvent) => {
+            // 【归属判据】对话框正文是可滚动的：未聚焦时滚轮应当滚正文（见 wheelPolicy）。
+            if (!wheelPolicyAllows(el, "auto")) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            const direction = ev.deltaY < 0 ? 1 : -1;
+            const step = isModifierActive(paramFineAdjustKb, ev) ? 0.1 : 1;
+            const current = Number(bpmText);
+            const base = Number.isFinite(current) ? current : Number(point?.bpm ?? 120);
+            const next = Math.round((base + direction * step) * 1000) / 1000;
+            setBpmText(formatTempoBpm(clampBpm(next)));
+        };
+        el.addEventListener("wheel", listener, { passive: false });
+        return () => el.removeEventListener("wheel", listener);
+    }, [open, bpmText, point?.bpm, paramFineAdjustKb]);
+
+    useEffect(() => {
+        if (!open) return;
+        const el = numRef.current;
+        if (!el) return;
+        const listener = (ev: WheelEvent) => {
+            if (!wheelPolicyAllows(el, "auto")) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            const direction = ev.deltaY < 0 ? 1 : -1;
+            const current = Number(numText);
+            const base = Number.isFinite(current) && current >= 1 ? Math.round(current) : 4;
+            setSigFollow(false);
+            setNumText(String(Math.min(32, Math.max(1, base + direction))));
+        };
+        el.addEventListener("wheel", listener, { passive: false });
+        return () => el.removeEventListener("wheel", listener);
+    }, [open, numText]);
 
     const commit = useCallback(() => {
         if (!point) return;
@@ -243,8 +322,6 @@ function TempoPointDialog({
         onConfirm,
     ]);
 
-    if (!point) return null;
-
     // 滚轮选项：音阶 = 继承 + 内置键 + 自定义预设；拍号分母 = TEMPO_DENOMINATORS。
     const scaleWheelOptions = [
         "inherit",
@@ -252,108 +329,122 @@ function TempoPointDialog({
         ...customScalePresets.map((p) => `custom:${p.id}`),
     ];
 
-    const applyBpmWheel = (e: React.WheelEvent<HTMLInputElement>) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const direction = e.deltaY < 0 ? 1 : -1;
-        const step = isModifierActive(paramFineAdjustKb, e) ? 0.1 : 1;
-        const current = Number(bpmText);
-        const base = Number.isFinite(current) ? current : Number(point?.bpm ?? 120);
-        const nextRaw = base + direction * step;
-        const next = Math.round(nextRaw * 1000) / 1000;
-        setBpmText(formatTempoBpm(clampBpm(next)));
-    };
+    // 下拉滚轮换项必须挂非被动原生监听：React root 上的 wheel 是 passive 的，
+    // applySelectWheelChange 里的 preventDefault() 是空操作，换项会同时滚动
+    // 对话框内容（与同对话框 BPM 字段的原生监听同因同解）。
+    const attachDenominatorWheel = useNonPassiveWheel<HTMLButtonElement>((event) => {
+        const el = event.currentTarget;
+        if (!(el instanceof Element) || !wheelPolicyAllows(el, "auto")) return;
+        applySelectWheelChange({
+            event,
+            currentValue: String(denominator),
+            options: TEMPO_DENOMINATORS.map((d) => String(d)),
+            onChange: (v) => {
+                setSigFollow(false);
+                setDenominator(Number(v) || 4);
+            },
+        });
+    });
+    const attachScaleWheel = useNonPassiveWheel<HTMLButtonElement>((event) => {
+        const el = event.currentTarget;
+        if (!(el instanceof Element) || !wheelPolicyAllows(el, "auto")) return;
+        applySelectWheelChange({
+            event,
+            currentValue: scaleValue,
+            options: scaleWheelOptions,
+            onChange: (v) => {
+                if (v.startsWith("custom:")) {
+                    const presetId = v.slice(7);
+                    const preset = customScalePresets.find((p) => String(p.id) === presetId);
+                    setCustomNotes(preset ? [...preset.notes] : null);
+                    setCustomName(preset?.name ?? "");
+                }
+                setScaleValue(v);
+            },
+        });
+    });
 
-    // 拍号分子滚轮：跟随状态下先解除跟随（以实际生效值为基础继续调节）。
-    const applyNumeratorWheel = (e: React.WheelEvent<HTMLInputElement>) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const direction = e.deltaY < 0 ? 1 : -1;
-        const current = Number(numText);
-        const base = Number.isFinite(current) && current >= 1 ? Math.round(current) : 4;
-        setSigFollow(false);
-        setNumText(String(Math.min(32, Math.max(1, base + direction))));
-    };
+    if (!point) return null;
 
     return (
-        <Dialog.Root open={open} onOpenChange={(next) => !next && onCancel()}>
-            <Dialog.Content maxWidth="420px">
-                <Dialog.Title>
-                    {isFirst ? t("tempo_map_dialog_title_initial") : t("tempo_map_dialog_title")}
-                </Dialog.Title>
-                <Flex direction="column" gap="3" mt="3">
-                    <Flex gap="2" align="center">
-                        <Text
-                            size="1"
-                            className="text-qt-text-muted shrink-0"
-                            style={{ width: 96 }}
-                        >
-                            {t("bpm")}
-                        </Text>
+        <AppDialog
+            open={open}
+            onOpenChange={(next) => !next && onCancel()}
+            title={isFirst ? t("tempo_map_dialog_title_initial") : t("tempo_map_dialog_title")}
+            size="sm"
+            actions={[
+                {
+                    id: "delete",
+                    label: t("tempo_map_delete_point"),
+                    intent: "danger",
+                    align: "start",
+                    disabled: isFirst,
+                    autoClose: false,
+                    onClick: onDelete,
+                },
+                {
+                    id: "cancel",
+                    label: t("cancel"),
+                    autoClose: false,
+                    onClick: onCancel,
+                },
+                {
+                    id: "ok",
+                    label: t("ok"),
+                    intent: "primary",
+                    autoClose: false,
+                    onClick: commit,
+                },
+            ]}
+        >
+            <AppForm>
+                <AppField label={t("common_bpm")}>
+                    <Flex gap="2" align="center" wrap="wrap">
                         <TextField.Root
                             size="1"
                             ref={bpmRef}
                             value={bpmText}
+                            disabled={!tempoEditable}
+                            data-tooltip={tempoReadOnlyReason}
                             onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                                 setBpmText(e.target.value)
                             }
                             onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
                                 if (e.key === "Enter") commit();
                             }}
-                            onWheel={applyBpmWheel}
                             style={{ width: 90 }}
                         />
-                        <Text size="1" className="text-qt-text-muted">
-                            {t("tempo_map_bpm_range")}
-                        </Text>
+                        <span className="hs-type-caption">{t("tempo_map_bpm_range")}</span>
                     </Flex>
-                    <Flex gap="2" align="center">
-                        <Text
-                            size="1"
-                            className="text-qt-text-muted shrink-0"
-                            style={{ width: 96 }}
-                        >
-                            {t("tempo_map_time_signature")}
-                        </Text>
+                </AppField>
+                <AppField label={t("tempo_map_time_signature")}>
+                    <Flex gap="2" align="center" wrap="wrap">
                         <TextField.Root
                             size="1"
                             ref={numRef}
                             value={numText}
-                            disabled={sigFollow}
+                            disabled={sigFollow || !tempoEditable}
+                            data-tooltip={tempoReadOnlyReason}
                             onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                                if (sigFollow) return;
+                                if (sigFollow || !tempoEditable) return;
                                 setNumText(e.target.value);
                             }}
                             onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
                                 if (e.key === "Enter") commit();
                             }}
-                            onWheel={applyNumeratorWheel}
                             style={{ width: 48 }}
                         />
-                        <Text size="1">/</Text>
+                        <span className="hs-type-label">/</span>
                         <Select.Root
                             size="1"
                             value={String(denominator)}
-                            disabled={sigFollow}
+                            disabled={sigFollow || !tempoEditable}
                             onValueChange={(v) => {
-                                if (sigFollow) return;
+                                if (sigFollow || !tempoEditable) return;
                                 setDenominator(Number(v) || 4);
                             }}
                         >
-                            <Select.Trigger
-                                style={{ width: 56 }}
-                                onWheel={(event) => {
-                                    applySelectWheelChange({
-                                        event,
-                                        currentValue: String(denominator),
-                                        options: TEMPO_DENOMINATORS.map((d) => String(d)),
-                                        onChange: (v) => {
-                                            setSigFollow(false);
-                                            setDenominator(Number(v) || 4);
-                                        },
-                                    });
-                                }}
-                            />
+                            <Select.Trigger style={{ width: 56 }} ref={attachDenominatorWheel} />
                             <Select.Content>
                                 {TEMPO_DENOMINATORS.map((d) => (
                                     <Select.Item key={d} value={String(d)}>
@@ -363,113 +454,73 @@ function TempoPointDialog({
                             </Select.Content>
                         </Select.Root>
                     </Flex>
-                    {!isFirst ? (
-                        <Flex gap="2" align="center" style={{ marginTop: -8 }}>
-                            <Checkbox
-                                size="1"
-                                checked={sigFollow}
-                                disabled={isFirst}
-                                onCheckedChange={(checked) => setSigFollow(checked === true)}
-                            />
-                            <Text size="1" className="text-qt-text-muted">
-                                {t("tempo_map_ts_inherit")} ({previousTimeSignatureLabel})
-                            </Text>
-                        </Flex>
-                    ) : null}
-                    <Flex gap="2" align="center">
-                        <Text
+                </AppField>
+                {/* 只读原因必须写出来：否则"改不动"看起来像 bug，而不是宿主权威。 */}
+                {!tempoEditable && (
+                    <span className="hs-type-caption" style={{ marginTop: -8 }}>
+                        {tempoReadOnlyReason}
+                    </span>
+                )}
+                {!isFirst ? (
+                    <Flex gap="2" align="center" style={{ marginTop: -8 }} wrap="wrap">
+                        <Checkbox
                             size="1"
-                            className="text-qt-text-muted shrink-0"
-                            style={{ width: 96 }}
-                        >
-                            {t("tempo_map_scale")}
-                        </Text>
-                        <Select.Root
-                            size="1"
-                            value={scaleValue}
-                            onValueChange={(v) => {
-                                if (v.startsWith("custom:")) {
-                                    const presetId = v.slice(7);
-                                    const preset = customScalePresets.find(
-                                        (p) => String(p.id) === presetId,
-                                    );
-                                    setCustomNotes(preset ? [...preset.notes] : null);
-                                    setCustomName(preset?.name ?? "");
-                                }
-                                setScaleValue(v);
+                            checked={sigFollow}
+                            disabled={isFirst || !tempoEditable}
+                            onCheckedChange={(checked) => {
+                                if (!tempoEditable) return;
+                                setSigFollow(checked === true);
                             }}
-                        >
-                            <Select.Trigger
-                                style={{ minWidth: 190 }}
-                                onWheel={(event) => {
-                                    applySelectWheelChange({
-                                        event,
-                                        currentValue: scaleValue,
-                                        options: scaleWheelOptions,
-                                        onChange: (v) => {
-                                            if (v.startsWith("custom:")) {
-                                                const presetId = v.slice(7);
-                                                const preset = customScalePresets.find(
-                                                    (p) => String(p.id) === presetId,
-                                                );
-                                                setCustomNotes(preset ? [...preset.notes] : null);
-                                                setCustomName(preset?.name ?? "");
-                                            }
-                                            setScaleValue(v);
-                                        },
-                                    });
-                                }}
-                            />
-                            <Select.Content>
-                                <Select.Item value="inherit">
-                                    {t("tempo_map_scale_inherit")} ({previousScaleLabel})
-                                </Select.Item>
+                        />
+                        <span className="hs-type-caption">
+                            {t("tempo_map_ts_inherit")} ({previousTimeSignatureLabel})
+                        </span>
+                    </Flex>
+                ) : null}
+                <AppField label={t("tempo_map_scale")}>
+                    <Select.Root
+                        size="1"
+                        value={scaleValue}
+                        onValueChange={(v) => {
+                            if (v.startsWith("custom:")) {
+                                const presetId = v.slice(7);
+                                const preset = customScalePresets.find(
+                                    (p) => String(p.id) === presetId,
+                                );
+                                setCustomNotes(preset ? [...preset.notes] : null);
+                                setCustomName(preset?.name ?? "");
+                            }
+                            setScaleValue(v);
+                        }}
+                    >
+                        <Select.Trigger style={{ minWidth: 190 }} ref={attachScaleWheel} />
+                        <Select.Content>
+                            <Select.Item value="inherit">
+                                {t("tempo_map_scale_inherit")} ({previousScaleLabel})
+                            </Select.Item>
+                            <Select.Group>
+                                <Select.Label>{t("scale_builtin_group")}</Select.Label>
+                                {SCALE_KEYS.map((key) => (
+                                    <Select.Item key={key} value={`key:${key}`}>
+                                        {SCALE_LABELS[key]}
+                                    </Select.Item>
+                                ))}
+                            </Select.Group>
+                            {customScalePresets.length > 0 ? (
                                 <Select.Group>
-                                    <Select.Label>{t("scale_builtin_group")}</Select.Label>
-                                    {SCALE_KEYS.map((key) => (
-                                        <Select.Item key={key} value={`key:${key}`}>
-                                            {SCALE_LABELS[key]}
+                                    <Select.Label>{t("scale_custom_group")}</Select.Label>
+                                    {customScalePresets.map((preset) => (
+                                        <Select.Item key={preset.id} value={`custom:${preset.id}`}>
+                                            {preset.name || preset.id}
                                         </Select.Item>
                                     ))}
                                 </Select.Group>
-                                {customScalePresets.length > 0 ? (
-                                    <Select.Group>
-                                        <Select.Label>{t("scale_custom_group")}</Select.Label>
-                                        {customScalePresets.map((preset) => (
-                                            <Select.Item
-                                                key={preset.id}
-                                                value={`custom:${preset.id}`}
-                                            >
-                                                {preset.name || preset.id}
-                                            </Select.Item>
-                                        ))}
-                                    </Select.Group>
-                                ) : null}
-                            </Select.Content>
-                        </Select.Root>
-                    </Flex>
-                </Flex>
-                <Flex justify="between" align="center" mt="4" gap="2">
-                    <Button
-                        variant="soft"
-                        color="red"
-                        size="1"
-                        disabled={isFirst}
-                        onClick={onDelete}
-                    >
-                        {t("tempo_map_delete_point")}
-                    </Button>
-                    <Flex gap="2">
-                        <Button variant="soft" color="gray" size="1" onClick={onCancel}>
-                            {t("cancel")}
-                        </Button>
-                        <Button size="1" onClick={commit}>
-                            {t("ok")}
-                        </Button>
-                    </Flex>
-                </Flex>
-            </Dialog.Content>
-        </Dialog.Root>
+                            ) : null}
+                        </Select.Content>
+                    </Select.Root>
+                </AppField>
+            </AppForm>
+        </AppDialog>
     );
 }
 
@@ -502,7 +553,9 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
     editRequest,
     onEditRequestHandled,
     onDialogOpenChange,
+    onTempoInteractionChange,
     onFloatingInlineEditChange,
+    subscribeViewport,
 }) => {
     const [selectedId, setSelectedId] = useState<string | null>(null);
     /** 旗帜内联编辑（双击蓝色标签 → 原地 TextBox）。 */
@@ -521,12 +574,62 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
     } | null>(null);
     const dragRef = useRef<{
         pointId: string;
+        /** 按下时的指针客户端 X：拖拽启动阈值的判据（屏幕像素，与缩放无关）。 */
         startClientX: number;
+        /** 按下时变化点的时间（吸附原点、冻结候选、位移基准）。 */
         startSec: number;
+        /**
+         * 按下时**指针**的时间 + 当时的缩放。
+         *
+         * 【为什么是这两个而不是"抓取偏移"】抓取偏移必须按**屏幕像素**恒定，而它的
+         * 像素值只有在**按下时的缩放**下才有意义（见 `anchoredDeltaSec`）—— 因此这里
+         * 存的是按下时刻的两个原始量，偏移由共享纯函数每次按当前缩放折算。
+         *
+         * 为什么不能存成"时间"：变化点旗帜左缘对齐变化点的实际位置，用户抓住的是
+         * 旗帜（标签在锚点右侧），抓取点天然偏右几十像素。若把这段距离存成**时间**，
+         * 拖拽中一旦缩放，同一段时间在当前缩放下代表的**像素**会按比例变化 ——
+         * 放大 2 倍，40px 的偏移就变成 80px，光标与标签越拖越远
+         *（用户报告："水平缩放时这个偏右的距离会越来越偏"）。
+         */
+        startPointerSec: number;
+        startPxPerSec: number;
         /** 拖拽开始时的 Tempo Map 快照，用于吸附计算时固定网格，避免变化点自身移动改变网格。 */
         baseTempoMap: TempoMap;
+        /**
+         * 吸附网格专用快照：`baseTempoMap` **移除本点**后的结果。
+         *
+         * 被拖的点不参与自己要落位的网格（见 `snapTempoPosition.gridTempoMap`）。
+         */
+        snapTempoMap: TempoMap;
     } | null>(null);
     const [draggingId, setDraggingId] = useState<string | null>(null);
+    /**
+     * 行根元素（内容坐标 0 的位置）。
+     *
+     * 【为什么用它当参照】行位于被 `translateX(-scrollLeft)` 平移的内容层内，行根左缘
+     * 就是"内容时间 0"在屏幕上的位置 —— 据此换算指针时间，滚动与缩放都自动成立，
+     * 不需要额外读 scrollLeft。
+     */
+    const rowRef = useRef<HTMLDivElement | null>(null);
+    /** 最近一次拖拽指针事件（视口变化后据此重放预览）。 */
+    const lastDragPointerRef = useRef<PointerEvent | null>(null);
+    /** 当前拖拽的 move 处理器（供"视口变化即重放"的 effect 调用）。 */
+    const dragMoveHandlerRef = useRef<((event: PointerEvent) => void) | null>(null);
+    /** 指针悬停中的变化点 id（与拖拽一起构成"交互中"）。 */
+    const [hoveredFlagId, setHoveredFlagId] = useState<string | null>(null);
+    /**
+     * 变化点旗帜 DOM（按 id）。
+     *
+     * 【为什么要元素表】富提示必须挂在**收到 pointerdown 的那个元素**上：按下时
+     * AppTooltip 会把"当前元素"固定下来并跟随光标，拖拽中即使指针离开旗帜也继续
+     * 读取它的内容。此前提示字符串挂在旗帜内部的标签 `<div>` 上，指针按在外层
+     * （1px 竖线 / 内边距）时固定的就不是它，拖拽期间内容不再更新。
+     */
+    const flagElementsRef = useRef(new Map<string, HTMLElement>());
+    const setFlagElement = useCallback((id: string, element: HTMLElement | null) => {
+        if (element) flagElementsRef.current.set(id, element);
+        else flagElementsRef.current.delete(id);
+    }, []);
     const dialogStateRef = useRef(dialogState);
     useEffect(() => {
         dialogStateRef.current = dialogState;
@@ -537,21 +640,64 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
     // 当前时间轴中的 Clip / 轨道 / 选区 / 播放头作为候选目标。
     const timelineClips = useAppSelector((state) => state.session.clips);
     const timelineTracks = useAppSelector((state) => state.session.tracks);
-    const selectedClipIds = useAppSelector((state) =>
-        state.session.multiSelectedClipIds.length > 0
-            ? state.session.multiSelectedClipIds
-            : state.session.selectedClipId
-              ? [state.session.selectedClipId]
-              : [],
+    // shallowEqual 阻断无关 dispatch 的重渲染：选择器每次通知都返回新数组
+    // （[selectedClipId] 或 []，引用永远不等），播放期间 30Hz 的播放头提交会以
+    // 相同元素反复触发本行重渲染。元素相等时保持旧引用。
+    const selectedClipIds = useAppSelector(
+        (state) =>
+            state.session.multiSelectedClipIds.length > 0
+                ? state.session.multiSelectedClipIds
+                : state.session.selectedClipId
+                  ? [state.session.selectedClipId]
+                  : [],
+        shallowEqual,
     );
-    const playheadSec = useAppSelector((state) => state.session.playheadSec);
+    /**
+     * 播放头**不进 React**。
+     *
+     * 【为什么不订阅】它每 33 ms 变一次（播放轮询），而本组件有 2000+ 行、含 tempo
+     * flag、内联编辑器与多个 `useMemo` —— 只为把这个值转交给吸附计算而订阅它，
+     * 就会在播放期间以约 30 Hz 整体重渲染。
+     *
+     * 【为什么现读也不会重建回调】吸附发生在**事件回调**里，按需读 store 即可；
+     * `useAppStore()` 返回的是稳定引用，因此它进不进依赖数组都不影响回调身份，
+     * 拖拽主 effect 也不会每帧重挂 window 监听（那正是原先用 ref 想避免的事）。
+     * 同一手法见 `MenuBar` 的 `store.getState()` 读取。
+     */
+    const appStore = useAppStore();
     const noSnapKb = useAppSelector((state) => selectKeybinding(state, "modifier.clipNoSnap"));
+    /** 精细调整修饰键（与 BPM 输入框同一绑定：普通步进 1，按住后 0.1）。 */
+    const paramFineAdjustKb = useAppSelector((state) =>
+        selectKeybinding(state, "modifier.paramFineAdjust"),
+    );
 
     // 编辑对话框打开/关闭时通知父级（用于抑制标尺悬浮时间提示）。
     useEffect(() => {
         onDialogOpenChange?.(dialogState != null);
     }, [dialogState, onDialogOpenChange]);
     const dragDraftRef = useRef<TempoMap | null>(null);
+    // 旗帜拖拽期间通过 ref 读取实时视口参数：mid-drag 缩放/滚动时
+    // pxPerSec/scrollLeft 会变化，若在 effect 闭包里捕获旧值，拖拽位移
+    // 会按旧比例换算（标记跳位），而把 pxPerSec 放进 effect 依赖又会让
+    // effect 在缩放瞬间重挂监听、中断拖拽。
+    const dragPxPerSecRef = useRef(pxPerSec);
+    useEffect(() => {
+        dragPxPerSecRef.current = pxPerSec;
+    }, [pxPerSec]);
+    // 拖拽期间经 ref 读取实时 tempoMap：拖拽每帧 onChange(draft) 都会更新
+    // map，若把它放进拖拽 effect 的依赖，effect 会每帧卸载/重挂 3 个
+    // window 监听 + abort 注册（与 dragPxPerSecRef 同理要避免）。
+    const dragTempoMapRef = useRef<TempoMap | null>(tempoMap);
+    const dragScrollLeftRef = useRef(scrollLeft);
+    useEffect(() => {
+        dragScrollLeftRef.current = scrollLeft;
+    }, [scrollLeft]);
+    const dragViewportWidthRef = useRef(viewportWidth);
+    useEffect(() => {
+        dragViewportWidthRef.current = viewportWidth;
+    }, [viewportWidth]);
+    // tempoMap 镜像保持与最新渲染同步（拖拽中每帧更新也持续跟随）。
+    dragTempoMapRef.current = tempoMap;
     /** 已消费的编辑请求：防止同一个请求在 effect 重跑时被重复处理（重复建点）。 */
     const consumedEditRequestRef = useRef<TempoPointEditRequest | null>(null);
 
@@ -630,9 +776,29 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
             enabled: boolean,
             base: TempoMap | null,
             baseBpm: number,
-            originSec?: number,
-            manageHighlight?: boolean,
+            options?: {
+                originSec?: number;
+                manageHighlight?: boolean;
+                /**
+                 * 计算**网格候选**所用的地图；缺省取 `base`。
+                 *
+                 * 【为什么与 `base` 分开】拖动一个变化点时，该点本身会重塑它之后的
+                 * 网格（段起点即网格原点）。若网格里包含"正在移动的那个点"，就会
+                 * 出现"网格跟着标签跑"：例如 0.75s 处有点、工程网格为 0.5s 时，
+                 * 段 [0, 0.75] 的候选被段末截断到只剩 {0, 0.5}，而 1.0s 落在第二段
+                 * 的栅格 0.75+k×0.5 上，**根本不在候选集里** —— 用户拖不到 1.0s，
+                 * 尽管没有这个点时 1.0s 明明是网格线。
+                 *
+                 * 正确语义：**被拖的点不参与自己要落位的网格**。因此拖拽时传
+                 * `removeTempoPoint(base, pointId)`，其余场景不传（用 `base`）。
+                 */
+                gridTempoMap?: TempoMap | null;
+                /** 冻结候选（拖拽起点等）：见 `TimelineSnapContext.extraCandidates`。 */
+                extraCandidates?: readonly SnapCandidate[];
+            },
         ) => {
+            const originSec = options?.originSec;
+            const manageHighlight = options?.manageHighlight;
             if (!enabled || !snapSettings?.enabled) {
                 if (manageHighlight) clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
                 return sec;
@@ -647,29 +813,26 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
                     grid,
                     bpm: baseBpm,
                     beatsPerBar,
-                    tempoMap: base,
+                    tempoMap: options?.gridTempoMap === undefined ? base : options.gridTempoMap,
                     pxPerSec,
                     clips: timelineClips,
                     tracks: timelineTracks,
                     selectedClipIds,
-                    playheadSec,
+                    playheadSec: appStore.getState().session.playheadSec,
                     object: "clip",
                     originSec,
                     anchorTrackId: null,
+                    extraCandidates: options?.extraCandidates,
                 },
                 sec,
             );
             if (manageHighlight) {
                 if (result.snapped && result.candidate) {
-                    publishSnapHighlights(SNAP_HIGHLIGHT_GROUP, [
-                        buildCandidateHighlightEntry({
-                            kind: snapHighlightKindFromCandidate(result.candidate.kind),
-                            sec: result.sec,
-                            targetTrackId: result.candidate.trackId ?? null,
-                            targetClipId: result.candidate.clipId ?? null,
-                            sources: [],
-                        }),
-                    ]);
+                    publishSingleTargetSnapHighlight({
+                        group: SNAP_HIGHLIGHT_GROUP,
+                        result,
+                        surface: "all",
+                    });
                 } else {
                     clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
                 }
@@ -684,14 +847,65 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
             timelineClips,
             timelineTracks,
             selectedClipIds,
-            playheadSec,
+            // `useAppStore()` 返回稳定引用，列进来不会让回调每帧重建；它承载的是
+            // 回调内按需现读的播放头（见上方说明）。
+            appStore,
         ],
     );
 
     /** 防重复提交：Enter 提交后输入框卸载可能再次触发 blur；Esc 取消后同理。 */
     const inlineEditLockRef = useRef(false);
+    /**
+     * 内联输入框的滚轮调值（参考 BPM 输入框：普通 1、按住精细调整修饰键 0.1）。
+     *
+     * 【为什么必须是非被动监听】React 的 `onWheel` 是 passive 的，`preventDefault()`
+     * 无效：输入框在标尺里，滚轮会同时被时间轴的缩放 / 滚动逻辑吃掉。
+     *
+     * 语义：只改**文本里的 BPM 数字**，其余内容（拍号 / 音阶 / 用户手打的片段）
+     * 逐字符保留；同时把解析出的 BPM 应用到本地草稿，使标尺与提示实时跟随。
+     */
+    const inlineWheelRef = useNonPassiveWheel<HTMLInputElement>((e) => {
+        // 【归属判据】内联输入框是 autoFocus 的（拥有焦点）⇒ 允许；焦点不在它身上时
+        // 事件原样交给标尺的滚动/缩放（与对话框 BPM 的判据同一口径）。
+        const inlineEl = e.currentTarget;
+        if (!(inlineEl instanceof Element) || !wheelPolicyAllows(inlineEl, "auto")) return;
+        // 必须先消费事件再判定编辑状态：标尺根的非被动监听会把它收到的任何 wheel
+        // 一律 preventDefault 并转交滚动/缩放 —— 不在这里拦截的话，调整 BPM 的
+        // 同一次滚轮还会平移/缩放时间轴（与对话框 BPM 滚轮同一约束）。
+        e.preventDefault();
+        e.stopPropagation();
+        const id = editingPointId;
+        if (!id) return;
+        const direction = e.deltaY < 0 ? 1 : -1;
+        const step = isModifierActive(paramFineAdjustKb, e) ? 0.1 : 1;
+        const nextText = applyWheelToTempoText(editingText, direction, step);
+        if (nextText === null) return;
+        setEditingText(nextText);
+        if (!tempoMap || tempoMap.points.findIndex((p) => p.id === id) < 0) return;
+        const parsed = parseTempoPointText(nextText, customScalePresets);
+        if (!parsed) return;
+        onChange(updateTempoPoint(tempoMap, id, { bpm: parsed.bpm }));
+    });
+
     /** 内联输入框 DOM 引用（全局"点击外部确认并退出"判定用）。 */
     const inlineInputRef = useRef<HTMLInputElement | null>(null);
+    /**
+     * 内联输入框的挂载回调：同时登记到普通 ref 与滚轮 ref。
+     *
+     * 【为什么用稳定回调】内联函数作为 ref 会在每次渲染时先摘除再挂载
+     * （`null` → 元素），既产生无谓工作，也让"在 effect 里读取 ref"的代码有机会
+     * 读到瞬时 null。稳定回调只在真正挂载/卸载时被调用。
+     */
+    const setInlineInputElement = useCallback(
+        (element: HTMLInputElement | null) => {
+            inlineInputRef.current = element;
+            // 滚轮监听由回调 ref 直接挂/摘（见 `useNonPassiveWheel`）：这里必须
+            // 转发调用，而不是赋值 —— 内联输入框是**条件挂载**的，靠 ref 赋值
+            // 永远赶不上 effect 的时机（这正是它此前完全没反应的原因）。
+            inlineWheelRef(element);
+        },
+        [inlineWheelRef],
+    );
 
     const startInlineEdit = useCallback((point: TempoPoint) => {
         inlineEditLockRef.current = false;
@@ -738,16 +952,21 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
         if (snapEnabled && base) {
             sec = snapTempoPosition(positionSec, snapEnabled, base, mapFallback.bpm);
         }
-        const { map, point } = createTempoPointAt(base, sec, mapFallback, {
+        const { map, point, created } = createTempoPointAt(base, sec, mapFallback, {
             projectScale: projectScale ?? undefined,
             projectScaleName,
         });
         queueMicrotask(() => {
             setSelectedId(point.id);
-            openDialogState(point.id, point, map.points[0].id === point.id, focus, {
-                positionSec: sec,
-                baseMap: base,
-            });
+            // created=false（命中既有点）时不要标记 pendingCreate：
+            // 此时要编辑的是既有点，没有任何"待创建"数据需要提交。
+            openDialogState(
+                point.id,
+                point,
+                map.points[0].id === point.id,
+                focus,
+                created ? { positionSec: sec, baseMap: base } : undefined,
+            );
         });
     }, [
         editRequest,
@@ -867,6 +1086,34 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
         }
     }, [onChange]);
 
+    /**
+     * 拖拽期间**视口变化**（滚轮滚动/缩放、键盘滚动、跨面板同步）后按最后一次指针位置
+     * 重算落点。
+     *
+     * 【为什么需要】落点 = `指针时间 − 抓取偏移 / 当前缩放`，而"指针时间"依赖
+     * 当前视口。视口变了而指针没动时若不重算，标签会停在旧落点上、与光标脱开 —— 直到
+     * 用户再动一下鼠标才归位（用户报告的"拖拽中滚动/缩放导致偏移"）。滚轮滚动本身
+     * **不产生任何 pointermove**，所以这条重放是唯一能让标签跟住光标的路径。
+     *
+     * 【为什么订阅视口总线，而不是依赖 React 的 `pxPerSec` / `scrollLeft` 属性】
+     * 那两个属性都是 rAF 量化的**提交值**：小于一个量化步长的滚动根本不会让它们变化，
+     * 于是重放不触发（标签与光标持续错开）；即便变化，也要等下一帧 React 渲染。而落点
+     * 换算读的是 `rowRef.getBoundingClientRect()`（**DOM 实时值**）—— 触发条件与真值
+     * 来源必须同源，总线在每次视口提交时**同步**广播，重放与绘制落在同一帧。
+     */
+    useEffect(() => {
+        if (!draggingId || !subscribeViewport) return;
+        return subscribeViewport((liveScrollLeft, livePxPerSec) => {
+            // 视口真值先落到 ref：紧接着的重放换算读的正是它们
+            // （见 `pointerSecAtClientX` 与 `viewportEndSec` 的钳制上限）。
+            dragPxPerSecRef.current = livePxPerSec;
+            dragScrollLeftRef.current = liveScrollLeft;
+            const event = lastDragPointerRef.current;
+            if (!event) return;
+            dragMoveHandlerRef.current?.(event);
+        });
+    }, [draggingId, subscribeViewport]);
+
     // ── 编辑中点击外部 → 确认并退出 ────────────────────────────────
     // 时间线画布/轨道/标尺等区域会在各自的 pointerdown 处理里
     // preventDefault（选中、seek、拖拽起手等），这会取消 Chromium 的默认
@@ -902,6 +1149,25 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
      */
     const inlineDragArmedRef = useRef(false);
 
+    /**
+     * 指针所在的**内容时间**（秒）。行根不可用（未挂载）时返回 NaN。
+     *
+     * 【为什么除数取 ref 而不是渲染期捕获的 `pxPerSec`】拖拽主 effect 刻意不把
+     * `pxPerSec` 放进依赖（缩放会让 effect 重挂 window 监听、中断拖拽），于是它闭包
+     * 里的 `pxPerSec` 会**永久停在拖拽开始时的缩放**上。拖拽中用滚轮缩放后，同一个
+     * 指针位置仍按旧缩放换算，结果整体偏一个缩放比 —— 这正是"拖拽中滚动 / 缩放
+     * 导致严重偏移"。行根左缘（`rowRef.getBoundingClientRect()`）本来就是 DOM
+     * 实时值，除数必须同样实时，两者才同源。
+     *
+     * 【声明位置】必须先于 `armInlineDrag` / `startFlagDrag`：它们的依赖数组在
+     * 渲染期求值，引用后置声明的 const 会命中 TDZ。
+     */
+    const pointerSecAtClientX = useCallback((clientX: number): number => {
+        const left = rowRef.current?.getBoundingClientRect().left;
+        if (left === undefined) return Number.NaN;
+        return (clientX - left) / Math.max(1e-9, dragPxPerSecRef.current);
+    }, []);
+
     /** 判定为“拖动标签”后的统一接管：确认编辑 + 从 (clientX, clientY) 开始拖动。 */
     const armInlineDrag = useCallback(
         (point: TempoPoint, clientX: number) => {
@@ -917,12 +1183,25 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
             inlineEditLockRef.current = true;
             setEditingPointId(null);
             const appliedMap = applyInlineEdit(false);
-            // 从当前指针位置开始拖动（保持指针与标签的相对偏移不变）。
+            // 【拖拽起点对准光标】进入拖拽时，把变化点放到**光标当前所在的时间**上，
+            // 而不是保留"光标与标签之间的初始偏移"。
+            //
+            // 拖动是从输入框里"拖出去"发起的：指针先离开输入框边界（`margin` 之外）
+            // 才切换到拖拽，此时光标已经离标签有几十像素。若沿用初始偏移，变化点会
+            // 永远落后光标那一段距离 —— 用户看到的是"拖到哪儿都不是我指的位置"。
+            //
+            // 表达方式：锚点与指针时间都取光标当前时间（抓取偏移为 0）。
+            const secUnderCursor = pointerSecAtClientX(clientX);
+            const dragBase = appliedMap ?? tempoMap ?? { points: [point] };
             dragRef.current = {
                 pointId: point.id,
                 startClientX: clientX,
-                startSec: point.positionSec,
-                baseTempoMap: appliedMap ?? tempoMap ?? { points: [point] },
+                startSec: Number.isFinite(secUnderCursor) ? secUnderCursor : point.positionSec,
+                startPointerSec: secUnderCursor,
+                startPxPerSec: dragPxPerSecRef.current,
+                baseTempoMap: dragBase,
+                // 与 `startFlagDrag` 同一约定：吸附网格不含被拖的点。
+                snapTempoMap: removeTempoPoint(dragBase, point.id) ?? dragBase,
             };
             // 即便指针抬起时没有任何进一步移动，也要把“确认的编辑/新增”
             // 提交出去（否则仅停留在本地 Redux）。
@@ -930,7 +1209,7 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
             setDraggingId(point.id);
             setSelectedId(point.id);
         },
-        [applyInlineEdit, tempoMap],
+        [applyInlineEdit, pointerSecAtClientX, tempoMap],
     );
 
     const startInlineDragProbe = useCallback(
@@ -1052,16 +1331,13 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
             if (effSnap) {
                 sec = snapTempoPosition(sec, effSnap, base, mapFallback.bpm);
             }
-            const { map, point } = createTempoPointAt(base, sec, mapFallback, {
+            const { map, point, created } = createTempoPointAt(base, sec, mapFallback, {
                 projectScale: projectScale ?? undefined,
                 projectScaleName,
             });
-            // 与已有点过近（< 1e-6s）时该点会被规范化丢弃：放弃本次双击，避免
-            // 进入一个“即将消失”的标签的内联编辑状态。
-            const tooClose = map.points.some(
-                (p) => p.id !== point.id && Math.abs(p.positionSec - point.positionSec) < 1e-6,
-            );
-            if (tooClose) return;
+            // 与已有过近点（< 1e-6s）冲突时放弃本次双击：此时不存在可创建
+            // 的新点，直接编辑既有点应由点击既有点自身的路径发起。
+            if (!created) return;
             // 上一次双击的新增点若尚未提交，先合并提交（保持其存在），
             // 否则其“待提交”状态会被本次覆盖而无法单独取消。
             if (pendingInlineAddRef.current && tempoMap) {
@@ -1090,6 +1366,8 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
     // ── 拖拽移动变化点 ──
     const startFlagDrag = useCallback(
         (point: TempoPoint, isFirst: boolean, e: React.PointerEvent) => {
+            // 数位笔 / 触摸不拖 tempo 标志：标志 ~15px 高，零阈值按下即拖。
+            if (shouldSuppressHoverSideEffects(e.nativeEvent)) return;
             if (isFirst || e.button !== 0) return;
             e.preventDefault();
             e.stopPropagation();
@@ -1098,26 +1376,68 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
             } catch {
                 // ignore
             }
+            const baseTempoMap = tempoMap ?? { points: [point] };
             dragRef.current = {
                 pointId: point.id,
                 startClientX: e.clientX,
                 startSec: point.positionSec,
-                baseTempoMap: tempoMap ?? { points: [point] },
+                startPointerSec: pointerSecAtClientX(e.clientX),
+                startPxPerSec: dragPxPerSecRef.current,
+                baseTempoMap,
+                // 吸附网格用**移除本点**后的地图（见 `snapTempoPosition.gridTempoMap`）：
+                // 被拖的点不参与自己要落位的网格，否则它会把自己的段原点带进候选集，
+                // 使"本该有的网格线"（如 1.0s）消失。快照仍在按下时固定，避免网格
+                // 随标签实时漂移。
+                snapTempoMap: removeTempoPoint(baseTempoMap, point.id) ?? baseTempoMap,
             };
             beginSnapGesture();
             setDraggingId(point.id);
             setSelectedId(point.id);
         },
-        [tempoMap],
+        [pointerSecAtClientX, tempoMap],
     );
 
     useEffect(() => {
-        if (!draggingId || !tempoMap) return;
+        if (!draggingId) return;
+        // 拖拽主 effect 不依赖 tempoMap（经 dragTempoMapRef 读取）：拖拽每帧
+        // onChange(draft) 都会更新 map，若作为依赖会让 effect 每帧卸载/重挂
+        // window 监听与 abort 注册。“map 被外部清空”的取消逻辑由下方独立
+        // 的小 effect 承担。
+        if (!dragTempoMapRef.current) return;
         const handleMove = (e: PointerEvent) => {
+            // 记下最近一次指针事件：视口在拖拽期间被改变（滚轮滚动/缩放）时要按它重放
+            // （见下方"视口变化即重放"的 effect），否则标签会与光标脱开。
+            lastDragPointerRef.current = e;
             const drag = dragRef.current;
-            if (!drag || !tempoMap) return;
-            const dx = e.clientX - drag.startClientX;
-            const rawSec = Math.max(0, drag.startSec + dx / Math.max(1e-9, pxPerSec));
+            const liveMap = dragTempoMapRef.current;
+            if (!drag || !liveMap) return;
+            // 【落点 = 锚点跟随光标，抓取偏移按**屏幕像素**恒定】见 `startPointerSec`
+            // 的说明：偏移恒定 ⇒ 标签始终贴在光标下的同一处，缩放不会把它越拉越远；
+            // 而"光标时间"读的是行根的 DOM 实时位置 ⇒ 滚动/缩放后（含重放）都成立。
+            const pointerSecNow = pointerSecAtClientX(e.clientX);
+            if (!Number.isFinite(pointerSecNow)) return;
+            // 【拖拽启动阈值】指针未越过阈值前**不改变**变化点。
+            //
+            // 双击标签进入编辑时，第一下点击的按下与抬起之间几乎总会有 1-2px 抖动；
+            // 此前任何位移都会立刻进入"拖拽"并应用吸附，于是变化点被挪到最近的吸附位
+            // —— 双击后输入框出现在**被挪动过**的位置，看起来"输入框偏移了"，而且
+            // 挪到哪里取决于相邻变化点（它们决定吸附候选集），正好对应"和前一个
+            // 变化点标签是否接近有关"。
+            //
+            // 判据用**指针的屏幕位移**（与缩放、滚动都无关），越过阈值才开闸；开闸后
+            // 落点完全由光标决定（不再累加位移），因此不存在"按旧尺子解释起点"的问题。
+            if (resolveTempoDragOffsetPx(e.clientX - drag.startClientX) === 0) return;
+            const rawSec = Math.max(
+                0,
+                drag.startSec +
+                    anchoredDeltaSec({
+                        anchorSec: drag.startSec,
+                        startPointerSec: drag.startPointerSec,
+                        startPxPerSec: drag.startPxPerSec,
+                        pointerSec: pointerSecNow,
+                        pxPerSec: dragPxPerSecRef.current,
+                    }),
+            );
             // 吸附网格必须使用拖拽开始时的 Tempo Map 快照：变化点自身移动会改变
             // 其后的网格原点/BPM，若用实时 tempoMap 计算吸附，会使网格跟着标签移动，
             // 造成“刚脱离吸附又被自己拉回”的一顿一顿效果。
@@ -1126,14 +1446,13 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
             // "拖动时切换吸附"：修饰键把吸附总开关临时取反（开→关 / 关→开）。
             const effectiveSnap = computeEffectiveSnap(snapEnabled, isModifierActive(noSnapKb, e));
             if (effectiveSnap) {
-                sec = snapTempoPosition(
-                    rawSec,
-                    effectiveSnap,
-                    drag.baseTempoMap,
-                    mapFallback.bpm,
-                    drag.startSec,
-                    true,
-                );
+                sec = snapTempoPosition(rawSec, effectiveSnap, drag.baseTempoMap, mapFallback.bpm, {
+                    originSec: drag.startSec,
+                    manageHighlight: true,
+                    gridTempoMap: drag.snapTempoMap,
+                    // 起点作为**冻结候选**：允许精确拖回原位（它已不在网格上）。
+                    extraCandidates: [{ sec: drag.startSec, kind: "grid", priority: 10 }],
+                });
             } else {
                 // 修饰键临时关闭吸附时必须显式清除高亮：否则此前帧发布的
                 // 吸附竖线会冻结在画面上，直到 mouseup 才消失。
@@ -1150,15 +1469,16 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
             // 时间轴本身，与 clip 分布无关，因此上限取"工程末尾与当前视口末尾"
             // 的较大者——保证标记始终落在用户看得见、够得着的范围内。
             const viewportEndSec =
-                (scrollLeft + Math.max(0, viewportWidth)) / Math.max(1e-9, pxPerSec);
+                (dragScrollLeftRef.current + Math.max(0, dragViewportWidthRef.current)) /
+                Math.max(1e-9, dragPxPerSecRef.current);
             sec = clampTempoPointSec({
-                points: tempoMap.points,
+                points: liveMap.points,
                 pointId: drag.pointId,
                 desiredSec: sec,
                 minGapSec,
                 maxSec: Math.max(projectSec, viewportEndSec),
             });
-            const draft = updateTempoPoint(tempoMap, drag.pointId, { positionSec: sec });
+            const draft = updateTempoPoint(liveMap, drag.pointId, { positionSec: sec });
             dragDraftRef.current = draft;
             onChange(draft);
         };
@@ -1177,26 +1497,19 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
         // 走与 handleUp 完全相同的收尾（提交已拖到的位置，防止标签卡在
         // 拖拽态 / 吸附高亮冻结）。
         const unregisterAbort = registerDragAbort(handleUp);
+        dragMoveHandlerRef.current = handleMove;
         window.addEventListener("pointermove", handleMove);
         window.addEventListener("pointerup", handleUp);
         window.addEventListener("pointercancel", handleUp);
         return () => {
             unregisterAbort();
+            dragMoveHandlerRef.current = null;
             window.removeEventListener("pointermove", handleMove);
             window.removeEventListener("pointerup", handleUp);
             window.removeEventListener("pointercancel", handleUp);
-            // effect 因依赖变化中途卸载时补齐手势深度（正常路径已在
-            // handleUp 中结束；dragRef 仍非空说明是异常卸载路径）。
-            if (dragRef.current) {
-                dragRef.current = null;
-                endSnapGesture();
-            }
         };
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- scrollLeft/viewportWidth 随滚动变化，加入依赖会让指针监听随滚动重建（既有模式）
     }, [
         draggingId,
-        tempoMap,
-        pxPerSec,
         snapEnabled,
         noSnapKb,
         snapTempoPosition,
@@ -1204,7 +1517,33 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
         onChange,
         commitMap,
         projectSec,
+        // 引用恒稳定（useCallback([])：pxPerSec 经 dragPxPerSecRef 读取），
+        // 加入不会引起监听重挂。
+        pointerSecAtClientX,
     ]);
+
+    // 拖拽进行中 Tempo Map 被外部清空（撤销/远程同步等）的兜底：独立小
+    // effect 只在“清空”时收尾，避免把 tempoMap 放进拖拽主 effect 的依赖。
+    useEffect(() => {
+        if (tempoMap || !draggingId) return;
+        if (dragRef.current) {
+            dragRef.current = null;
+            dragDraftRef.current = null;
+            endSnapGesture();
+            clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
+            setDraggingId(null);
+        }
+    }, [tempoMap, draggingId]);
+
+    useEffect(
+        () => () => {
+            if (dragRef.current) {
+                dragRef.current = null;
+                endSnapGesture();
+            }
+        },
+        [],
+    );
 
     // ── 可见性计算 ──
     const visibleState = useMemo(() => {
@@ -1259,11 +1598,17 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
         if (st.pendingCreate && st.pendingPositionSec != null) {
             const base = st.pendingBaseMap ?? null;
             const mapFallback = baseFallbackOf(base);
-            const { map } = createTempoPointAt(base, st.pendingPositionSec, mapFallback, {
-                projectScale: projectScale ?? undefined,
-                projectScaleName,
-            });
-            commitMap(updateTempoPoint(map, pointId, patch));
+            const { map, point: effectivePoint } = createTempoPointAt(
+                base,
+                st.pendingPositionSec,
+                mapFallback,
+                {
+                    projectScale: projectScale ?? undefined,
+                    projectScaleName,
+                },
+            );
+            // created=false（创建被拒，返回既有点）时表单值应落到既有点上。
+            commitMap(updateTempoPoint(map, effectivePoint.id, patch));
             setDialogState(null);
             return;
         }
@@ -1315,8 +1660,10 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
                 };
             }
             const idx = tempoMap.points.findIndex((p) => p.positionSec >= positionSec - 1e-6);
-            // 前一个点（若本身即第一个点则为其自身）。
-            const prevIndex = Math.max(0, idx - 1);
+            // 新点位于最后一个点之后时 findIndex 返回 -1：此时“之前的拍号”
+            // 是末点的生效值 —— 原实现 Math.max(0, -2)=0 会把末段拍号误显示
+            // 为第一个点的拍号。
+            const prevIndex = idx === -1 ? tempoMap.points.length - 1 : Math.max(0, idx - 1);
             return effectiveTimeSignatureAt(tempoMap, prevIndex);
         },
         [tempoMap, fallbackBeatsPerBar, fallbackDenominator],
@@ -1328,6 +1675,17 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
     );
 
     /**
+     * 时刻格式化上下文：主/副单位 + 计时参数（含 Tempo Map）。
+     *
+     * 变化点位置是**绝对时刻**，因此走 `formatPositionText`（感知 Tempo Map），
+     * 而不是时长口径 —— 两者不可互换，见 `timeValueText` 文件头的口径表。
+     */
+    const positionFormatCtx = useMemo<TimeValueFormatContext>(
+        () => ({ ...timeContext, primaryTimeUnit: primaryUnit, secondaryTimeUnit: secondaryUnit }),
+        [timeContext, primaryUnit, secondaryUnit],
+    );
+
+    /**
      * 变化点旗帜的自定义悬浮提示（项目统一 ToolTip 样式，data-tooltip + AppTooltip）：
      * 位置按用户主/副时间单位显示；拍号/音阶为“跟随”时展示实际生效值。
      */
@@ -1335,15 +1693,7 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
         (pointIndex: number): string => {
             if (!tempoMap) return "";
             const point = tempoMap.points[pointIndex];
-            const cursor = formatCursorTime(
-                primaryUnit,
-                secondaryUnit,
-                point.positionSec,
-                timeContext,
-            );
-            const positionLine = cursor.secondaryLabel
-                ? `${cursor.primaryLabel} / ${cursor.secondaryLabel}`
-                : cursor.primaryLabel;
+            const positionLine = formatPositionText(point.positionSec, positionFormatCtx);
             const sig = effectiveTimeSignatureAt(tempoMap, pointIndex);
             const effScale = effectiveScaleAtSec(
                 tempoMap,
@@ -1351,20 +1701,94 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
                 projectScale ?? undefined,
             );
             const effScaleLabel = scaleLikeLabel(effScale, projectScaleName) ?? "—";
+            // 冒号/空格的语系差异由 `common_label_value` 模板决定，不在代码里写死。
+            const line = (label: string, value: string) =>
+                formatTemplate(t("common_label_value"), { label, value });
             return [
-                `${t("tempo_map_tooltip_position")}${positionLine}`,
-                `${t("tempo_map_tooltip_bpm")}${formatTempoBpm(point.bpm)}`,
-                `${t("tempo_map_tooltip_time_signature")}${formatTimeSignature(sig)}`,
-                `${t("tempo_map_tooltip_scale")}${effScaleLabel}`,
+                line(t("tempo_map_tooltip_position"), positionLine),
+                line(t("tempo_map_tooltip_bpm"), formatTempoBpm(point.bpm)),
+                line(t("tempo_map_tooltip_time_signature"), formatTimeSignature(sig)),
+                line(t("tempo_map_tooltip_scale"), effScaleLabel),
             ].join("\n");
         },
-        [tempoMap, primaryUnit, secondaryUnit, timeContext, projectScale, projectScaleName, t],
+        [tempoMap, positionFormatCtx, projectScale, projectScaleName, t],
     );
+
+    /**
+     * 变化点富提示内容（结构化四行）。
+     *
+     * 与 `buildFlagTooltip` 的纯文本版同源同数据；这里给 React 节点是为了在拖拽
+     * 期间**逐帧**发布（见下方 effect）—— 富内容经事件总线直接刷新气泡，不依赖
+     * 元素属性变更被观察到，因此拖动中"位置"一行会实时跟着走。
+     */
+    const buildFlagTooltipContent = useCallback(
+        (pointIndex: number): React.ReactNode => {
+            if (!tempoMap) return null;
+            const point = tempoMap.points[pointIndex];
+            if (!point) return null;
+            const positionLine = formatPositionText(point.positionSec, positionFormatCtx);
+            const sig = effectiveTimeSignatureAt(tempoMap, pointIndex);
+            const effScale = effectiveScaleAtSec(
+                tempoMap,
+                point.positionSec,
+                projectScale ?? undefined,
+            );
+            const effScaleLabel = scaleLikeLabel(effScale, projectScaleName) ?? "—";
+            const rows: Array<[string, string]> = [
+                [t("tempo_map_tooltip_position"), positionLine],
+                [t("tempo_map_tooltip_bpm"), formatTempoBpm(point.bpm)],
+                [t("tempo_map_tooltip_time_signature"), formatTimeSignature(sig)],
+                [t("tempo_map_tooltip_scale"), effScaleLabel],
+            ];
+            return (
+                <div className="flex flex-col gap-[2px]">
+                    {rows.map(([label, value]) => (
+                        <div key={label} className="flex gap-2">
+                            <span className="opacity-70">{label}</span>
+                            <span className="font-medium">{value}</span>
+                        </div>
+                    ))}
+                </div>
+            );
+        },
+        [tempoMap, positionFormatCtx, projectScale, projectScaleName, t],
+    );
+
+    /**
+     * 交互中的变化点 id：拖拽优先于悬停。
+     *
+     * 它是"实时提示"与"抑制标尺提示"两条链路的共同输入。
+     */
+    const activeFlagId = draggingId ?? hoveredFlagId;
+
+    /**
+     * 逐帧发布富提示。
+     *
+     * 依赖里带 `tempoMap`：拖拽每帧都会写新地图（`onChange(draft)`），因此内容
+     * （尤其"位置"一行）逐帧刷新。发布是副作用而非渲染状态，不引起额外渲染。
+     */
+    useEffect(() => {
+        if (!activeFlagId) return;
+        const element = flagElementsRef.current.get(activeFlagId) ?? null;
+        if (!element) return;
+        const index = tempoMap?.points.findIndex((point) => point.id === activeFlagId) ?? -1;
+        if (index < 0) return;
+        publishFadeRichTooltip(element, buildFlagTooltipContent(index));
+    }, [activeFlagId, tempoMap, buildFlagTooltipContent]);
+
+    /** 交互状态上报（抑制时间标尺自己的悬浮提示）。 */
+    useEffect(() => {
+        onTempoInteractionChange?.(activeFlagId !== null);
+    }, [activeFlagId, onTempoInteractionChange]);
+    useEffect(() => {
+        // 卸载时确保标尺提示恢复（组件被移除后没有机会再上报）。
+        return () => onTempoInteractionChange?.(false);
+    }, [onTempoInteractionChange]);
 
     /** 标签的内联输入框（输入编辑状态）。 */
     const renderInlineInput = (point: TempoPoint, isFirst: boolean) => (
         <input
-            ref={inlineInputRef}
+            ref={setInlineInputElement}
             autoFocus
             value={editingText}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => setEditingText(e.target.value)}
@@ -1411,7 +1835,7 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
                 openDialogFromInlineEdit();
             }}
             onDoubleClick={(e) => e.stopPropagation()}
-            className="text-[9px] leading-[11px] font-medium rounded-[2px] outline-none border-none"
+            className="text-qt-3xs leading-[11px] font-medium rounded-[2px] outline-hidden border-none"
             style={{
                 backgroundColor: "var(--qt-panel)",
                 color: "var(--qt-text)",
@@ -1457,6 +1881,7 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
 
     return (
         <div
+            ref={rowRef}
             className="absolute left-0 select-none"
             style={{
                 top: 48,
@@ -1508,6 +1933,24 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
                                           ? "grabbing"
                                           : "grab",
                                 }}
+                                ref={(element) => setFlagElement(point.id, element)}
+                                // 提示必须挂在**收到指针的那个元素**上，且与富内容注册
+                                // （`setFlagElement`）是同一个元素：悬停时指针落在这一层，
+                                // 拖拽时 `pointerdown` 也在这一层。曾经字符串挂在内部标签、
+                                // 富内容挂在外层，于是悬停走纯文本、拖拽走富文本 —— 同一个
+                                // 提示在两种状态下排版不同（用户报告的"样式不一致"）。
+                                data-tooltip={tooltipText}
+                                onMouseEnter={() => setHoveredFlagId(point.id)}
+                                onMouseLeave={() =>
+                                    setHoveredFlagId((current) =>
+                                        current === point.id ? null : current,
+                                    )
+                                }
+                                // 指针在旗帜上移动时不再让时间标尺计算悬浮时间：
+                                // 两层提示叠在一起既看不清也互相遮挡（与
+                                // `onTempoInteractionChange` 是同一目的的两道保险，
+                                // 这一道在 React 事件层即时生效）。
+                                onMouseMove={(e) => e.stopPropagation()}
                                 onPointerDown={(e) => startFlagDrag(point, isFirst, e)}
                                 onDoubleClick={(e) => {
                                     e.stopPropagation();
@@ -1534,7 +1977,7 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
                                     : null}
                                 {!inlineEditing ? (
                                     <div
-                                        className="px-1 rounded-[2px] text-[9px] leading-[11px] whitespace-nowrap font-medium"
+                                        className="px-1 rounded-[2px] text-qt-3xs leading-[11px] whitespace-nowrap font-medium"
                                         style={{
                                             backgroundColor: "var(--qt-panel)",
                                             color: "var(--qt-text)",
@@ -1547,7 +1990,6 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
                                                     : "none",
                                             outlineOffset: 1,
                                         }}
-                                        data-tooltip={tooltipText}
                                     >
                                         {formatTempoBpm(point.bpm)}
                                         {sigText ? (

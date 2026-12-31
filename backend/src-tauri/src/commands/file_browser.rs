@@ -1,3 +1,8 @@
+use crate::search::{
+    match_translit, translit, MatchInfo, MatchOptions, Query, SearchMode, SearchOptions,
+    TranslitOptions, MAX_DIR_RESULTS,
+};
+use std::cmp::Ordering;
 use std::path::Path;
 
 /// 目录条目
@@ -10,6 +15,12 @@ pub struct FileEntry {
     pub size: Option<u64>,
     pub extension: Option<String>,
     pub modified_time: Option<f64>,
+    /// 搜索命中说明（仅搜索路径产出；目录列表为 `None`）。
+    ///
+    /// 【为什么要回传】转写匹配最大的风险不是误命中，而是「用户不知道为什么这条
+    /// 会出来」—— 打 `zge` 冒出「主歌.wav」时，界面需要能说明「匹配拼音 zhuge」。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_info: Option<MatchInfo>,
 }
 
 /// 音频文件元信息
@@ -31,8 +42,46 @@ pub struct AudioPreviewData {
     pub pcm_base64: String,
 }
 
+/// 「计算机」虚拟路径：前端用它表示盘符根的上一级（Windows 的「此电脑」层）。
+///
+/// 必须与前端 `fileBrowserSlice.ts` 的 `FILE_BROWSER_COMPUTER_PATH` 一字不差 ——
+/// 这是跨进程约定的哨兵值，不是磁盘上真实存在的路径。
+pub(crate) const COMPUTER_VIRTUAL_PATH: &str =
+    hifishifter_kernel::folder_scan::VIRTUAL_COMPUTER_PATH;
+
+/// 目录扫描的选项与产出类型直接复用内核那一份 —— ARA 插件走同一个命令，两份定义
+/// 会让"同一个响应形状"在两个进程里各自漂移。
+pub(crate) use hifishifter_kernel::folder_scan::{
+    collect_folder_media, is_hidden_entry, CollectFolderMediaOptions, FolderMediaScan,
+};
+
+/// `list_directory` 的选项。
+#[derive(serde::Deserialize, Default, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDirectoryOptions {
+    /// 是否列出隐藏项。默认否（与系统文件管理器一致）。
+    #[serde(default)]
+    pub include_hidden: bool,
+}
+
+/// 一个路径的存在性与类型（`stat_paths` 的产出）。
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PathStat {
+    pub path: String,
+    pub exists: bool,
+    pub is_dir: bool,
+}
+
 /// 列出指定目录下的文件和子目录
-pub(crate) fn list_directory(dir_path: String) -> Result<Vec<FileEntry>, String> {
+pub(crate) fn list_directory(
+    dir_path: String,
+    options: Option<ListDirectoryOptions>,
+) -> Result<Vec<FileEntry>, String> {
+    if dir_path == COMPUTER_VIRTUAL_PATH {
+        return list_logical_drives();
+    }
+    let include_hidden = options.unwrap_or_default().include_hidden;
     let path = Path::new(&dir_path);
     if !path.is_dir() {
         return Err(format!("Not a directory: {}", dir_path));
@@ -46,8 +95,7 @@ pub(crate) fn list_directory(dir_path: String) -> Result<Vec<FileEntry>, String>
         let metadata = entry.metadata().map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();
 
-        // 跳过隐藏文件（以 . 开头）
-        if name.starts_with('.') {
+        if !include_hidden && is_hidden_entry(&metadata, &name) {
             continue;
         }
 
@@ -75,6 +123,7 @@ pub(crate) fn list_directory(dir_path: String) -> Result<Vec<FileEntry>, String>
             size,
             extension,
             modified_time,
+            match_info: None,
         });
     }
 
@@ -88,38 +137,423 @@ pub(crate) fn list_directory(dir_path: String) -> Result<Vec<FileEntry>, String>
     Ok(entries)
 }
 
-/// 在指定目录下递归搜索文件（中间匹配，不区分大小写，忽略隐藏文件和目录）。
-/// 最多返回 500 条结果，按文件名排序。
+// ===================== 写操作（新建 / 重命名 / 删除） =====================
+
+/// 校验一个用户输入的文件/目录名。
+///
+/// 【为什么要显式校验而不是交给文件系统】`fs::rename` 对非法名会给出平台相关的
+/// 错误串（Windows 是"文件名、目录名或卷标语法不正确。"），直接弹给用户没有信息量；
+/// 而"含路径分隔符"这种情况更危险 —— 允许 `..\..\x` 就等于把重命名变成移动。
+/// 在调用点之前拦下来，错误才是可读且可控的。
+fn validate_entry_name(name: &str) -> Result<&str, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("empty_name".to_string());
+    }
+    if trimmed == "." || trimmed == ".." {
+        return Err("invalid_name".to_string());
+    }
+    // 路径分隔符与 Windows 非法字符。`/` 与 `\` 必须挡：否则重命名等价于移动。
+    if trimmed.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) || trimmed.contains('\0') {
+        return Err("invalid_name".to_string());
+    }
+    // Windows 保留设备名（含带扩展名的形态，如 `CON.txt`）。
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    let upper = stem.to_ascii_uppercase();
+    const RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    if RESERVED.contains(&upper.as_str()) {
+        return Err("invalid_name".to_string());
+    }
+    // 尾随点/空格在 Windows 上会被静默吞掉，导致"改完名字不对"。
+    if trimmed.ends_with('.') || trimmed.ends_with(' ') {
+        return Err("invalid_name".to_string());
+    }
+    Ok(trimmed)
+}
+
+/// 应用自身拥有的目录（配置 / 日志 / 渲染缓存 / 临时）。
+///
+/// 【为什么需要】这些目录对用户没有意义，删掉只会让应用以奇怪的方式坏掉；而它们
+/// 又常常正好出现在用户浏览的路径附近（便携版的 exe 同级）。
+fn app_owned_dirs(config_dir: Option<&Path>) -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(dir) = config_dir {
+        dirs.push(dir.to_path_buf());
+    }
+    if let Some(dir) = crate::logging::log_dir() {
+        dirs.push(dir.to_path_buf());
+    }
+    dirs.push(crate::render_cache::current_dir());
+    dirs.push(std::env::temp_dir().join("hifishifter"));
+    dirs
+}
+
+/// 目标路径是否落在应用自身目录之内（含其本身）。
+pub(crate) fn is_inside_app_dirs(path: &Path, config_dir: Option<&Path>) -> bool {
+    let target = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    for candidate in app_owned_dirs(config_dir) {
+        let dir = candidate.canonicalize().unwrap_or(candidate);
+        if target.starts_with(&dir) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 在 `parent_dir` 下新建目录，返回新目录的绝对路径。
+pub(crate) fn create_directory(
+    parent_dir: String,
+    name: String,
+    config_dir: Option<&Path>,
+) -> Result<String, String> {
+    if parent_dir == COMPUTER_VIRTUAL_PATH {
+        return Err("virtual_path".to_string());
+    }
+    let name = validate_entry_name(&name)?;
+    let parent = Path::new(&parent_dir);
+    if !parent.is_dir() {
+        return Err(format!("Not a directory: {}", parent_dir));
+    }
+    if is_inside_app_dirs(parent, config_dir) {
+        return Err("protected_path".to_string());
+    }
+    let target = parent.join(name);
+    if target.exists() {
+        return Err("name_exists".to_string());
+    }
+    std::fs::create_dir(&target).map_err(|e| e.to_string())?;
+    Ok(target.to_string_lossy().into_owned())
+}
+
+/// 把 `path` 重命名为同目录下的 `new_name`，返回新路径。
+pub(crate) fn rename_path(
+    path: String,
+    new_name: String,
+    config_dir: Option<&Path>,
+) -> Result<String, String> {
+    let source = Path::new(&path);
+    if !source.exists() {
+        return Err("not_found".to_string());
+    }
+    if is_inside_app_dirs(source, config_dir) {
+        return Err("protected_path".to_string());
+    }
+    let new_name = validate_entry_name(&new_name)?;
+    let parent = source
+        .parent()
+        .ok_or_else(|| "cannot rename a root path".to_string())?;
+    let target = parent.join(new_name);
+    if target == source {
+        // 名字没变：当作成功（用户可能只改了大小写，Windows 上这两者相同）。
+        return Ok(path);
+    }
+    if target.exists() {
+        return Err("name_exists".to_string());
+    }
+    std::fs::rename(source, &target).map_err(|e| e.to_string())?;
+    Ok(target.to_string_lossy().into_owned())
+}
+
+/// 把一批路径移入系统回收站 / 废纸篓。
+///
+/// 【为什么默认是回收站而不是永久删除】文件浏览器里删掉的是**用户素材**，不在本
+/// 应用的撤销栈里 —— 永久删除不可逆。要永久删除需显式传 `permanent: true`
+/// （前端对应 Shift+Delete）。
+///
+/// 【为什么用 `trash` crate】回收站是各平台差异极大的系统集成：Windows 是
+/// `IFileOperation`、macOS 是 `NSFileManager`、Linux 是 XDG trash 规范（含跨挂载点
+/// 的 `.Trash-$uid`）。自己实现等于把三个平台各写一遍且难以验证。
+pub(crate) fn delete_paths(
+    paths: Vec<String>,
+    permanent: bool,
+    config_dir: Option<&Path>,
+) -> serde_json::Value {
+    let mut deleted = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed == COMPUTER_VIRTUAL_PATH {
+            continue;
+        }
+        let path = Path::new(trimmed);
+        if !path.exists() {
+            errors.push(format!("not found: {trimmed}"));
+            continue;
+        }
+        if is_inside_app_dirs(path, config_dir) {
+            errors.push(format!("protected path: {trimmed}"));
+            continue;
+        }
+        // 【为什么走收敛层】`trash` crate 只覆盖三个桌面平台的回收站；移动端没有
+        // 可编程的回收站（Android 的 MediaStore 回收站只管相册，iOS 根本没有面向
+        // 第三方应用的 API），因此收敛层在那里退化为永久删除并留一条 warn。
+        // 界面的文案由 `platform::trash::is_recoverable()` 决定，不该在这里猜。
+        let result = if permanent {
+            if path.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            }
+        } else {
+            crate::platform::trash::delete(path)
+        };
+        match result {
+            Ok(()) => deleted += 1,
+            Err(e) => errors.push(format!("{trimmed}: {e}")),
+        }
+    }
+
+    if errors.is_empty() {
+        serde_json::json!({ "ok": true, "deleted": deleted })
+    } else {
+        serde_json::json!({ "ok": false, "deleted": deleted, "error": errors.join("; ") })
+    }
+}
+
+/// 列出全部逻辑盘符（「计算机」虚拟层的内容）。
+///
+/// Windows 用 `GetLogicalDriveStringsW` 枚举，它**只读系统卷信息、不触碰磁盘**：
+/// 断开的网络映射盘也会被列出（与资源管理器一致），逐个探测反而会让命令卡在
+/// 已失效的网络路径上数秒。非 Windows 没有「计算机」层 —— `/` 已是文件系统
+/// 顶端，前端永远不会导航到这里；返回空列表兜底。
+#[cfg(windows)]
+fn list_logical_drives() -> Result<Vec<FileEntry>, String> {
+    use windows::Win32::Storage::FileSystem::GetLogicalDriveStringsW;
+
+    // 每个盘符形如 `C:\`（4 个 u16 + 分隔 NUL），26 个字母加结尾双 NUL 足够。
+    let mut buffer = [0u16; 26 * 4 + 1];
+    // SAFETY: buffer 以可写切片传入；函数只填缓冲、不保留指针，返回写入长度。
+    let len = unsafe { GetLogicalDriveStringsW(Some(&mut buffer)) } as usize;
+    if len == 0 {
+        return Err("Failed to enumerate logical drives".to_string());
+    }
+    let len = len.min(buffer.len());
+
+    let mut entries = Vec::new();
+    let mut start = 0;
+    while start < len && buffer[start] != 0 {
+        let end = buffer[start..len]
+            .iter()
+            .position(|&c| c == 0)
+            .map(|p| start + p)
+            .unwrap_or(len);
+        let root: String = String::from_utf16_lossy(&buffer[start..end]);
+        // `name` 去掉尾随反斜杠得到 `C:`，行上直接显示为「C:」（与资源管理器的
+        // 「此电脑」一致）；`path` 必须保留反斜杠 —— `Path::is_dir()` 对裸 `C:`
+        // 的解释依赖进程当前目录，去掉就解析不到盘根。
+        let path = root;
+        entries.push(FileEntry {
+            name: path.trim_end_matches('\\').to_string(),
+            path,
+            is_dir: true,
+            size: None,
+            extension: None,
+            modified_time: None,
+            match_info: None,
+        });
+        start = end + 1;
+    }
+
+    Ok(entries)
+}
+
+#[cfg(not(windows))]
+fn list_logical_drives() -> Result<Vec<FileEntry>, String> {
+    Ok(Vec::new())
+}
+
+/// 命中候选：档位分值 + 排序键 + 条目。
+struct Scored {
+    score: u8,
+    name_lower: String,
+    entry: FileEntry,
+}
+
+impl PartialEq for Scored {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for Scored {}
+impl PartialOrd for Scored {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// 「更大」= 更该排在前面：分数高的在前；同分按名称字典序（不区分大小写）；
+/// 再同则按路径 —— 路径在同一棵目录树里唯一，因此这是全序，排序结果可复现。
+impl Ord for Scored {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.score
+            .cmp(&other.score)
+            .then_with(|| other.name_lower.cmp(&self.name_lower))
+            .then_with(|| other.entry.path.cmp(&self.entry.path))
+    }
+}
+
+/// 一条文件名与查询串的匹配器。
+///
+/// 【为什么分成三态而不是一个函数】「关闭转写」承诺与旧行为一致，就应当走旧代码
+/// 路径本身（`to_lowercase().contains()`），而不是「转写实现恰好退化成的样子」——
+/// 后者会在某次转写改动里悄悄偏离承诺。
+enum NameMatcher {
+    /// 空查询：不过滤。前端正则模式就是这样调用的（过滤在前端做）。
+    All,
+    /// `mode = off`：与转写功能上线前逐字节一致的小写子串匹配。
+    Legacy { query_lower: String },
+    /// 转写 + 分档匹配。
+    Translit {
+        query: Query,
+        mode: SearchMode,
+        opts: TranslitOptions,
+    },
+}
+
+impl NameMatcher {
+    fn new(raw_query: &str, options: &MatchOptions) -> Self {
+        let trimmed = raw_query.trim();
+        if trimmed.is_empty() {
+            return Self::All;
+        }
+        if options.mode == SearchMode::Off {
+            return Self::Legacy {
+                query_lower: raw_query.to_lowercase(),
+            };
+        }
+        Self::Translit {
+            query: Query::new(trimmed, options),
+            mode: options.mode,
+            opts: options.translit,
+        }
+    }
+
+    /// 命中则返回 `(档位分值, 命中说明)`。
+    fn score(&self, stem: &str) -> Option<(u8, Option<MatchInfo>)> {
+        match self {
+            Self::All => Some((0, None)),
+            Self::Legacy { query_lower } => stem
+                .to_lowercase()
+                .contains(query_lower.as_str())
+                .then_some((crate::search::SCORE_LITERAL, None)),
+            Self::Translit { query, mode, opts } => {
+                let forms = translit(stem, opts);
+                match_translit(&forms, query, *mode).map(|info| (info.score, Some(info)))
+            }
+        }
+    }
+}
+
+/// 命中数的超采样倍数：见 `search_files_recursive` 的注释。
+const SEARCH_OVERSCAN: usize = 4;
+
+/// 在指定目录下递归搜索文件（可选包含目录）。
+///
+/// 匹配文件名 stem（忽略扩展名）；`options` 缺省或 `mode = off` 时与转写功能上线前
+/// 的行为一致（小写子串、按名称排序）。
+///
+/// 目录结果与文件结果**各占一条独立通道**：目录不参与文件的超采样与 `max_results`
+/// 截断（见 [`MAX_DIR_RESULTS`]），否则一个含数百个子目录的树会把文件结果整个挤掉，
+/// 而用户搜的是文件。
 pub(crate) fn search_files_recursive(
     dir_path: String,
     query: String,
+    options: Option<SearchOptions>,
 ) -> Result<Vec<FileEntry>, String> {
     let path = Path::new(&dir_path);
     if !path.is_dir() {
         return Err(format!("Not a directory: {}", dir_path));
     }
 
-    let query_lower = query.to_lowercase();
-    let mut results = Vec::new();
-    let mut visited = std::collections::HashSet::new();
-    collect_matching_files(path, &query_lower, &mut results, 500, &mut visited, 0);
+    let options = options.unwrap_or_default();
+    let match_options = options.match_options();
+    let max = options.max_results();
+    let matcher = NameMatcher::new(&query, &match_options);
 
-    results.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    Ok(results)
+    // 【为什么要「多收几倍再截断」】旧实现遇到第 500 个命中就停止遍历，于是返回
+    // 哪 500 条取决于目录遍历顺序 —— 真正最像的那条可能排在后面。这里把停止阈值
+    // 放宽到 4 倍（遍历成本仍有界：命中数达到 4×上限即停），再按相关度取前 N。
+    let mut collector = SearchCollector {
+        matcher: &matcher,
+        files: Vec::new(),
+        dirs: Vec::new(),
+        file_stop_at: max.saturating_mul(SEARCH_OVERSCAN),
+        dir_stop_at: MAX_DIR_RESULTS,
+        // 遍历预算 = 文件停止阈值的 4 倍（默认 500 上限 → 8000 条目）。
+        //
+        // 【为什么必须有】文件通道收满后，若目录通道还没收满，遍历会继续走 ——
+        // 这是为了让"搜一个目录名"不被海量文件命中提前打断。但若不设上限，
+        // 在一个巨大目录树里搜一个几乎不存在的目录名就会退化成**全树遍历**，
+        // 正是本项目已经修过一次的那类卡顿。预算与结果规模成比例，既够用又有界。
+        visit_budget: max
+            .saturating_mul(SEARCH_OVERSCAN)
+            .saturating_mul(SEARCH_OVERSCAN),
+        visits: 0,
+        include_dirs: options.include_dirs(),
+        include_hidden: options.include_hidden(),
+    };
+    let mut visited = std::collections::HashSet::new();
+    collect_matching_files(path, &mut collector, &mut visited, 0);
+
+    collector.files.sort_by(|a, b| b.cmp(a));
+    collector.files.truncate(max);
+    collector.dirs.sort_by(|a, b| b.cmp(a));
+    collector.dirs.truncate(MAX_DIR_RESULTS);
+
+    // 目录排在文件之前：与文件浏览器 `foldersFirst` 的默认一致，也让"跳到某个
+    // 子目录"这类动作落在结果顶部。
+    let mut out: Vec<FileEntry> = Vec::with_capacity(collector.dirs.len() + collector.files.len());
+    out.extend(collector.dirs.into_iter().map(|scored| scored.entry));
+    out.extend(collector.files.into_iter().map(|scored| scored.entry));
+    Ok(out)
 }
 
 /// 递归深度上限：防止在极深目录树上无界遍历。
 const MAX_SEARCH_DEPTH: usize = 32;
 
+/// 搜索遍历的收集器：文件与目录各一条通道。
+///
+/// 【为什么两条通道共用一个结构而不是走两趟】截断阈值不同（文件走超采样、目录走
+/// [`MAX_DIR_RESULTS`]），但**遍历必须是同一趟** —— 拆成两次会让 junction 环防护
+/// 各做一份 `visited`，同一棵物理目录被走两遍，`visited` 也就白设了。
+struct SearchCollector<'a> {
+    matcher: &'a NameMatcher,
+    files: Vec<Scored>,
+    dirs: Vec<Scored>,
+    file_stop_at: usize,
+    dir_stop_at: usize,
+    /// 已检视的目录条目总数上限（见 `search_files_recursive` 的注释）。
+    visit_budget: usize,
+    visits: usize,
+    include_dirs: bool,
+    include_hidden: bool,
+}
+
+impl SearchCollector<'_> {
+    /// 该停了：要么预算用尽，要么两条通道都收满。
+    ///
+    /// 【注意这是"上界"而不是"下界"】`include_dirs` 为假时（快速搜索等既有调用方），
+    /// 文件通道一满即停，预算不会让遍历多走一步。
+    fn saturated(&self) -> bool {
+        if self.visits >= self.visit_budget {
+            return true;
+        }
+        self.files.len() >= self.file_stop_at
+            && (!self.include_dirs || self.dirs.len() >= self.dir_stop_at)
+    }
+}
+
 fn collect_matching_files(
     dir: &Path,
-    query: &str,
-    results: &mut Vec<FileEntry>,
-    max: usize,
+    collector: &mut SearchCollector<'_>,
     visited: &mut std::collections::HashSet<std::path::PathBuf>,
     depth: usize,
 ) {
-    if results.len() >= max || depth >= MAX_SEARCH_DEPTH {
+    if collector.saturated() || depth >= MAX_SEARCH_DEPTH {
         return;
     }
     // 环防护：junction/符号链接目录环会让无防护的递归栈溢出崩溃。
@@ -133,97 +567,147 @@ fn collect_matching_files(
     let Ok(read_dir) = std::fs::read_dir(dir) else {
         return;
     };
+    // 复制出引用（`&NameMatcher` 是 Copy），后面的 `collector.dirs.push` 才能拿到
+    // `&mut collector` 而不与之冲突。
+    let matcher = collector.matcher;
     for entry in read_dir.flatten() {
-        if results.len() >= max {
+        if collector.saturated() {
             break;
         }
+        collector.visits += 1;
         // file_type() 不跟随符号链接/junction，避免把链接目录当作真实目录深入。
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
+        // 元数据只取一次：隐藏判定（Windows 要看文件属性）、大小、修改时间都要它。
+        let metadata = entry.metadata().ok();
+        if !collector.include_hidden {
+            let hidden = match metadata.as_ref() {
+                Some(meta) => is_hidden_entry(meta, &name),
+                // 取不到元数据时退回点开头规则（非 Windows 的 is_hidden_entry 即如此）。
+                None => name.starts_with('.'),
+            };
+            if hidden {
+                continue;
+            }
         }
+        let modified_time = metadata.as_ref().and_then(|m| {
+            m.modified().ok().and_then(|t| {
+                t.duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .map(|d| d.as_secs_f64())
+            })
+        });
+        let path = entry.path();
         if file_type.is_dir() {
-            collect_matching_files(&entry.path(), query, results, max, visited, depth + 1);
+            // 目录命中匹配**全名**而不是 stem：目录没有"扩展名"这个概念，
+            // `项目.备份` 里的 `.备份` 是名字的一部分。文件侧继续用 stem 是为了让
+            // `vocal` 命中 `vocal.wav`。这条不一致是有意的。
+            if collector.include_dirs && collector.dirs.len() < collector.dir_stop_at {
+                if let Some((score, match_info)) = matcher.score(&name) {
+                    collector.dirs.push(Scored {
+                        score,
+                        name_lower: name.to_lowercase(),
+                        entry: FileEntry {
+                            name,
+                            path: path.to_string_lossy().into_owned(),
+                            is_dir: true,
+                            size: None,
+                            extension: None,
+                            modified_time,
+                            match_info,
+                        },
+                    });
+                }
+            }
+            collect_matching_files(&path, collector, visited, depth + 1);
         } else {
-            // 匹配文件名的 stem（不包含后缀），中间匹配、不区分大小写 → 忽略扩展名
-            let path = entry.path();
-            let stem_lower = path
+            // 匹配文件名的 stem（不包含后缀）→ 忽略扩展名，与旧实现一致。
+            let stem = path
                 .file_stem()
-                .map(|s| s.to_string_lossy().to_lowercase())
+                .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if stem_lower.contains(query) {
-                let extension = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.to_lowercase());
-                let modified_time = entry.metadata().ok().and_then(|m| {
-                    m.modified().ok().and_then(|t| {
-                        t.duration_since(std::time::UNIX_EPOCH)
-                            .ok()
-                            .map(|d| d.as_secs_f64())
-                    })
-                });
-                let size = entry.metadata().ok().map(|m| m.len());
-                results.push(FileEntry {
+            let Some((score, match_info)) = matcher.score(&stem) else {
+                continue;
+            };
+            let extension = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_lowercase());
+            collector.files.push(Scored {
+                score,
+                name_lower: name.to_lowercase(),
+                entry: FileEntry {
                     name,
                     path: path.to_string_lossy().into_owned(),
                     is_dir: false,
-                    size,
+                    size: metadata.as_ref().map(|m| m.len()),
                     extension,
                     modified_time,
-                });
-            }
+                    match_info,
+                },
+            });
         }
     }
 }
 
-/// 获取音频文件元信息（时长、采样率、声道数、总帧数）
+// ===================== 目录导入：枚举与探测 =====================
+
+/// 批量查询路径的存在性与类型。
+///
+/// 【为什么需要它】拖放时前端只拿到**路径字符串**：Tauri 的原生拖放事件不带类型，
+/// HTML5 的 `dataTransfer` 更不带。判断"用户拖进来的是不是文件夹"必须问文件系统，
+/// 而逐个路径各发一次 IPC 在拖入 20 项时就是 20 次往返 —— 所以这里一次问完。
+///
+/// 【为什么不跟随符号链接】与 `list_directory` 同口径（它用
+/// `DirEntry::metadata()`，对符号链接不跟随）。同一个路径在列表里和拖放判定里
+/// 必须是同一个答案，否则会出现"列表里看着是目录、拖进去却按文件处理"。
+pub(crate) fn stat_paths(paths: Vec<String>) -> Vec<PathStat> {
+    paths
+        .into_iter()
+        .map(|raw| {
+            let trimmed = raw.trim().to_string();
+            match std::fs::symlink_metadata(&trimmed) {
+                Ok(metadata) => PathStat {
+                    path: trimmed,
+                    exists: true,
+                    is_dir: metadata.is_dir(),
+                },
+                Err(_) => PathStat {
+                    path: trimmed,
+                    exists: false,
+                    is_dir: false,
+                },
+            }
+        })
+        .collect()
+}
+
+/// 获取音频/视频媒体的元信息（时长、采样率、声道数、总帧数）。
+///
+/// 【为什么不能只走 WAV 快路径】拖入伪影的宽度由这条命令决定，而导入落盘时
+/// 用 `try_read_wav_info` → `probe_media` 取真实时长。旧实现先试
+/// `try_read_wav_info(path, 0)`，失败就直接返回 Err；于是 FLAC / MP3 / M4A /
+/// OGG / 视频容器等所有非 WAV 媒体探不到时长，前端伪影退回 1 秒占位宽度，
+/// 松手却落下真实长度的 clip —— 对用户是直接的误导。
+/// 现在与导入链路同源：`try_read_audio_header_only` 已包含 WAV 的 hound
+/// 容错快路径与 Symphonia 全格式兜底，且 `probe.channels` 直接来自音轨参数，
+/// 不需要再为声道数重复探测整个文件。
 pub(crate) fn get_audio_file_info(file_path: String) -> Result<AudioFileInfo, String> {
     let path = Path::new(&file_path);
     if !path.is_file() {
         return Err(format!("Not a file: {}", file_path));
     }
 
-    // 使用 decode_audio_f32_interleaved 获取精确的元信息
-    // 这里只需要采样率和声道数，但为了简单起见复用现有函数
-    // 先尝试 try_read_wav_info 获取快速元信息
-    if let Some(info) = crate::audio_utils::try_read_wav_info(path, 0) {
-        // try_read_wav_info 不返回声道数，需要通过 decode 获取
-        // 对于快速路径，使用 hound 直接读取 header
-        let channels = read_channel_count(path).unwrap_or(2);
-        return Ok(AudioFileInfo {
-            sample_rate: info.sample_rate,
-            channels,
-            duration_sec: info.duration_sec,
-            total_frames: info.total_frames,
-        });
-    }
-
-    Err(format!("Failed to read audio info: {}", file_path))
-}
-
-/// 快速读取音频文件的声道数
-fn read_channel_count(path: &Path) -> Option<u16> {
-    // WAV: 直接用 hound 读 header
-    let is_wav = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case("wav"))
-        .unwrap_or(false);
-
-    if is_wav {
-        if let Ok(reader) = hound::WavReader::open(path) {
-            return Some(reader.spec().channels);
-        }
-    }
-
-    // 非 WAV（音频与视频容器）统一通过 Symphonia 读取音轨参数。
-    crate::media::probe_media(path, 0, None)
-        .map(|info| info.channels)
-        .or(Some(2))
+    let info = crate::audio_utils::try_read_audio_header_only(path)
+        .ok_or_else(|| format!("Failed to read audio info: {}", file_path))?;
+    Ok(AudioFileInfo {
+        sample_rate: info.sample_rate,
+        channels: info.channels.max(1),
+        duration_sec: info.duration_sec,
+        total_frames: info.total_frames,
+    })
 }
 
 /// 读取音频预览 PCM 数据（f32 LE interleaved → base64）
@@ -239,11 +723,11 @@ pub(crate) fn read_audio_preview(
 
     let max = max_frames.unwrap_or(480_000) as usize;
 
-    let (sample_rate, channels, samples) = if crate::media::is_video_extension(path) {
-        crate::media::decode_media_audio_prefix_f32(path, None, max)?
-    } else {
-        crate::audio_utils::decode_audio_f32_interleaved(path)?
-    };
+    // 试听只需前 `max` 帧：一律走**限界前缀解码**。视频分支一直如此，音频分支
+    // 此前是整文件解码（`decode_audio_f32_interleaved`）——一条 1 小时音轨会因此
+    // 把 1.27GB PCM 读进内存，只为取前 10 秒。
+    let (sample_rate, channels, samples) =
+        crate::media::decode_media_audio_prefix_f32(path, None, max)?;
 
     let total_frames = samples.len() / channels.max(1) as usize;
     let frames_to_use = total_frames.min(max);
@@ -274,4 +758,742 @@ pub(crate) fn list_media_audio_streams(
         return Err(format!("Not a file: {}", file_path));
     }
     crate::media::list_audio_streams(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::{SearchMode, SearchOptions};
+
+    /// 建一个带固定文件的临时目录。文件名刻意混合中 / 日 / 韩 / 拉丁，
+    /// 因为本模块的职责正是「遍历 + 匹配」，只测纯拉丁会漏掉整条转写路径。
+    fn fixture() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hifishifter_search_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(dir.join("子目录")).expect("temp dir");
+        // 两个名字含 "vocal" 的子目录：用来验证"目录结果不挤占文件结果名额"。
+        std::fs::create_dir_all(dir.join("vocal_takes")).expect("temp dir");
+        std::fs::create_dir_all(dir.join("vocal_alt")).expect("temp dir");
+        for name in [
+            "主歌_vocal01.wav",
+            "主歌_vocal02.wav",
+            "副歌.wav",
+            "ボーカル.wav",
+            "한국어.wav",
+            "vocal_take.wav",
+            "readme.txt",
+        ] {
+            std::fs::write(dir.join(name), b"x").expect("write file");
+        }
+        // 隐藏文件必须被跳过（与改动前一致）。
+        std::fs::write(dir.join(".hidden.wav"), b"x").expect("write hidden");
+        std::fs::write(dir.join("子目录").join("深处的主歌.wav"), b"x").expect("write nested");
+        dir
+    }
+
+    fn names(entries: &[FileEntry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.name.as_str()).collect()
+    }
+
+    fn search(
+        dir: &std::path::Path,
+        query: &str,
+        options: Option<SearchOptions>,
+    ) -> Vec<FileEntry> {
+        search_files_recursive(
+            dir.to_string_lossy().into_owned(),
+            query.to_string(),
+            options,
+        )
+        .expect("search")
+    }
+
+    #[test]
+    fn default_options_match_pinyin() {
+        let dir = fixture();
+        let hits = search(&dir, "zhuge", None);
+        // 主形态命中优先：两条「主歌」都在，嵌套的那条也算。
+        assert!(
+            names(&hits).contains(&"主歌_vocal01.wav"),
+            "命中: {:?}",
+            names(&hits)
+        );
+        assert!(
+            names(&hits).contains(&"深处的主歌.wav"),
+            "命中: {:?}",
+            names(&hits)
+        );
+        // 不含「主歌」读音的文件不得混进来。
+        assert!(!names(&hits).contains(&"readme.txt"));
+    }
+
+    #[test]
+    fn initials_and_romaji_and_choseong() {
+        let dir = fixture();
+        assert!(names(&search(&dir, "zg", None)).contains(&"主歌_vocal01.wav"));
+        assert!(names(&search(&dir, "bokaru", None)).contains(&"ボーカル.wav"));
+        assert!(names(&search(&dir, "hg", None)).contains(&"한국어.wav"));
+    }
+
+    #[test]
+    fn literal_still_wins_and_hidden_files_are_skipped() {
+        let dir = fixture();
+        let hits = search(&dir, "vocal", None);
+        assert!(names(&hits).contains(&"vocal_take.wav"));
+        assert!(names(&hits).contains(&"主歌_vocal01.wav"));
+        assert!(!names(&hits).contains(&".hidden.wav"));
+        // 匹配的是 stem：扩展名不参与。
+        assert!(!names(&search(&dir, "txt", None)).contains(&"readme.txt"));
+    }
+
+    #[test]
+    fn match_info_is_reported_for_explainability() {
+        let dir = fixture();
+        let hits = search(&dir, "zhuge", None);
+        let entry = hits
+            .iter()
+            .find(|entry| entry.name == "主歌_vocal01.wav")
+            .expect("命中");
+        let info = entry.match_info.as_ref().expect("转写命中应带说明");
+        assert_eq!(info.kind, crate::search::matcher::MatchKind::Pinyin);
+        assert_eq!(info.form, "zhuge");
+    }
+
+    #[test]
+    fn off_mode_is_literal_only() {
+        let dir = fixture();
+        let options = Some(SearchOptions {
+            mode: Some(SearchMode::Off),
+            ..SearchOptions::default()
+        });
+        assert!(search(&dir, "zhuge", options.clone()).is_empty());
+        assert!(!search(&dir, "vocal", options).is_empty());
+    }
+
+    #[test]
+    fn empty_query_returns_files_only() {
+        let dir = fixture();
+        let hits = search(&dir, "", None);
+        assert!(names(&hits).contains(&"readme.txt"));
+        // 递归搜索只返回**文件**：目录只被用来深入遍历，不进结果集
+        // （与改动前一致，也是「搜到的东西都能拖进时间轴」的前提）。
+        assert!(!names(&hits).contains(&"子目录"));
+        assert!(names(&hits).contains(&"深处的主歌.wav"));
+    }
+
+    #[test]
+    fn relevance_order_puts_the_prefix_match_first() {
+        let dir = fixture();
+        let hits = search(&dir, "zhuge", None);
+        // 「主歌…」开头的两条走全拼前缀档；嵌套的「深处的主歌」只走子串档，
+        // 因此必须排在其后。
+        let first_nested = hits.iter().position(|entry| entry.name == "深处的主歌.wav");
+        let last_prefix = hits
+            .iter()
+            .rposition(|entry| entry.name.starts_with("主歌"));
+        assert!(last_prefix < first_nested, "命中顺序: {:?}", names(&hits));
+    }
+
+    #[test]
+    fn max_results_is_respected() {
+        let dir = fixture();
+        let options = Some(SearchOptions {
+            max_results: Some(2),
+            ..SearchOptions::default()
+        });
+        assert_eq!(search(&dir, "zhuge", options).len(), 2);
+    }
+
+    #[test]
+    fn dirs_are_returned_only_when_asked() {
+        let dir = fixture();
+        // 缺省（含所有既有调用方）：结果里没有目录 —— 既有行为不得回退。
+        assert!(!names(&search(&dir, "vocal", None)).contains(&"vocal_takes"));
+
+        let with_dirs = search(
+            &dir,
+            "vocal",
+            Some(SearchOptions {
+                include_dirs: Some(true),
+                ..SearchOptions::default()
+            }),
+        );
+        assert!(
+            names(&with_dirs).contains(&"vocal_takes"),
+            "开启后应出现目录: {:?}",
+            names(&with_dirs)
+        );
+        assert!(names(&with_dirs).contains(&"vocal_alt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dir_results_carry_dir_shaped_metadata() {
+        let dir = fixture();
+        let hits = search(
+            &dir,
+            "vocal",
+            Some(SearchOptions {
+                include_dirs: Some(true),
+                ..SearchOptions::default()
+            }),
+        );
+        let folder = hits
+            .iter()
+            .find(|entry| entry.name == "vocal_takes")
+            .expect("目录命中");
+        assert!(folder.is_dir);
+        // 与 list_directory 对目录的产出逐字段一致：没有大小、没有扩展名。
+        assert!(folder.size.is_none());
+        assert!(folder.extension.is_none());
+        assert!(Path::new(&folder.path).is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dir_results_do_not_consume_the_file_budget() {
+        let dir = fixture();
+        let hits = search(
+            &dir,
+            "vocal",
+            Some(SearchOptions {
+                max_results: Some(2),
+                include_dirs: Some(true),
+                ..SearchOptions::default()
+            }),
+        );
+        // 文件仍拿满 2 个名额；目录另占一条通道（上限 MAX_DIR_RESULTS）。
+        assert_eq!(hits.iter().filter(|entry| !entry.is_dir).count(), 2);
+        assert_eq!(hits.iter().filter(|entry| entry.is_dir).count(), 2);
+        // 目录排在文件之前（与 foldersFirst 的默认一致）。
+        assert!(hits[0].is_dir, "目录应排在结果前面: {:?}", names(&hits));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn include_hidden_aligns_search_with_directory_listing() {
+        let dir = fixture();
+        // 默认与 list_directory 同口径：点开头的隐藏项不出现在结果里。
+        assert!(!names(&search(&dir, "hidden", None)).contains(&".hidden.wav"));
+        let all = search(
+            &dir,
+            "hidden",
+            Some(SearchOptions {
+                include_hidden: Some(true),
+                ..SearchOptions::default()
+            }),
+        );
+        assert!(
+            names(&all).contains(&".hidden.wav"),
+            "开启后应能搜到隐藏项: {:?}",
+            names(&all)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn computer_virtual_path_lists_drives() {
+        // 「计算机」哨兵不落在真实文件系统上，list_directory 必须拦截并返回盘符。
+        let entries =
+            list_directory(COMPUTER_VIRTUAL_PATH.to_string(), None).expect("computer level");
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        #[cfg(windows)]
+        assert!(
+            !names.is_empty(),
+            "Windows 必须至少列出一个盘符，实际: {names:?}"
+        );
+        for entry in &entries {
+            assert!(entry.is_dir, "盘符应表现为目录: {}", entry.name);
+            // path 必须能被再次 list_directory（从「计算机」进入盘符）。
+            assert!(
+                Path::new(&entry.path).is_dir(),
+                "盘符路径应有效: {}",
+                entry.path
+            );
+        }
+    }
+
+    #[test]
+    fn hidden_files_are_listed_only_when_asked() {
+        let dir = fixture();
+        let visible = list_directory(dir.to_string_lossy().into_owned(), None).expect("list");
+        assert!(
+            !names(&visible).contains(&".hidden.wav"),
+            "默认不列出隐藏文件"
+        );
+
+        let all = list_directory(
+            dir.to_string_lossy().into_owned(),
+            Some(ListDirectoryOptions {
+                include_hidden: true,
+            }),
+        )
+        .expect("list with hidden");
+        assert!(names(&all).contains(&".hidden.wav"), "开启后应列出隐藏文件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn entry_name_validation_rejects_paths_and_reserved_names() {
+        assert_eq!(
+            validate_entry_name("  take 01.wav  ").unwrap(),
+            "take 01.wav"
+        );
+        // 首尾空格是**修掉**而不是拒绝：用户从别处粘贴过来的名字常带尾随空格，
+        // 而 Windows 本来就会把尾随空格吞掉 —— 拒绝它只会让人困惑。
+        assert_eq!(validate_entry_name("trailing ").unwrap(), "trailing");
+        for bad in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "a/b.wav",
+            "a\\b.wav",
+            "a:b.wav",
+            "a*b.wav",
+            "a?b.wav",
+            "a|b.wav",
+            "trailing.",
+            "CON",
+            "con.txt",
+            "LPT9",
+        ] {
+            assert!(validate_entry_name(bad).is_err(), "应拒绝非法名: {bad:?}");
+        }
+    }
+
+    #[test]
+    fn create_and_rename_and_delete_round_trip() {
+        let dir = fixture();
+        let root = dir.to_string_lossy().into_owned();
+
+        // 新建：成功，且拒绝重名。
+        let created = create_directory(root.clone(), "新目录".to_string(), None).expect("create");
+        assert!(Path::new(&created).is_dir());
+        assert_eq!(
+            create_directory(root.clone(), "新目录".to_string(), None),
+            Err("name_exists".to_string())
+        );
+
+        // 重命名：文件换名后旧路径消失、新路径存在。
+        let source = dir.join("readme.txt").to_string_lossy().into_owned();
+        let renamed = rename_path(source.clone(), "README.md".to_string(), None).expect("rename");
+        assert!(Path::new(&renamed).is_file());
+        assert!(!Path::new(&source).exists());
+
+        // 重命名到已存在的名字必须被拒（否则会静默覆盖）。
+        let other = dir.join("副歌.wav").to_string_lossy().into_owned();
+        assert_eq!(
+            rename_path(other, "README.md".to_string(), None),
+            Err("name_exists".to_string())
+        );
+
+        // 删除（永久，避免测试往用户回收站里塞东西）。
+        let result = delete_paths(vec![renamed.clone()], true, None);
+        assert_eq!(result["ok"], serde_json::json!(true));
+        assert_eq!(result["deleted"], serde_json::json!(1));
+        assert!(!Path::new(&renamed).exists());
+
+        // 不存在的路径计入失败，但其余项仍然照常删除。
+        let result = delete_paths(
+            vec![
+                dir.join("副歌.wav").to_string_lossy().into_owned(),
+                dir.join("does-not-exist.wav")
+                    .to_string_lossy()
+                    .into_owned(),
+            ],
+            true,
+            None,
+        );
+        assert_eq!(result["ok"], serde_json::json!(false));
+        assert_eq!(result["deleted"], serde_json::json!(1));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 删除**目录**：整棵子树都要消失，同级条目不受影响。
+    ///
+    /// 【为什么要单独测目录】此前只测了文件 —— 而目录走的是另一条分支
+    /// （`remove_dir_all` / 回收站），且文件浏览器里"删除文件夹"正是用户最常做、
+    /// 最容易出问题的一步。
+    #[test]
+    fn delete_paths_removes_a_directory_tree() {
+        let root = std::env::temp_dir().join(format!(
+            "hifishifter_delete_dir_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let sub = root.join("Sub");
+        std::fs::create_dir_all(sub.join("Deep")).expect("tree");
+        std::fs::write(sub.join("Deep").join("a.wav"), b"x").expect("write");
+        std::fs::write(root.join("keep.wav"), b"x").expect("write");
+
+        let result = delete_paths(vec![sub.to_string_lossy().into_owned()], true, None);
+        assert_eq!(result["ok"], serde_json::json!(true));
+        assert_eq!(result["deleted"], serde_json::json!(1));
+        assert!(!sub.exists(), "子目录整棵应被删除");
+        assert!(root.join("keep.wav").exists(), "同级文件不应受影响");
+
+        // 不存在的路径必须报失败而不是静默成功（否则界面会显示"删除成功"但什么都没发生）。
+        let missing = delete_paths(vec![sub.to_string_lossy().into_owned()], true, None);
+        assert_eq!(missing["ok"], serde_json::json!(false));
+        assert_eq!(missing["deleted"], serde_json::json!(0));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_operations_refuse_the_computer_sentinel() {
+        assert!(
+            create_directory(COMPUTER_VIRTUAL_PATH.to_string(), "x".to_string(), None).is_err()
+        );
+        assert!(rename_path(COMPUTER_VIRTUAL_PATH.to_string(), "x".to_string(), None).is_err());
+        // 哨兵不是真实路径，删除时直接跳过、不报成功也不报失败。
+        let result = delete_paths(vec![COMPUTER_VIRTUAL_PATH.to_string()], true, None);
+        assert_eq!(result["ok"], serde_json::json!(true));
+        assert_eq!(result["deleted"], serde_json::json!(0));
+    }
+
+    // ── 目录导入：枚举 ──────────────────────────────────────────────────
+
+    /// 目录枚举用的临时树：
+    /// ```text
+    /// root/
+    ///   a.wav  b.mp3  notes.txt  .hidden.wav
+    ///   Sub/  c.flac  Deep/  d.wav
+    ///   Empty/
+    /// ```
+    fn folder_fixture() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hifishifter_collect_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(dir.join("Sub").join("Deep")).expect("temp dir");
+        std::fs::create_dir_all(dir.join("Empty")).expect("temp dir");
+        for name in ["a.wav", "b.mp3", "notes.txt", ".hidden.wav"] {
+            std::fs::write(dir.join(name), b"x").expect("write");
+        }
+        std::fs::write(dir.join("Sub").join("c.flac"), b"x").expect("write");
+        std::fs::write(dir.join("Sub").join("Deep").join("d.wav"), b"x").expect("write");
+        dir
+    }
+
+    fn scan(dirs: Vec<String>, options: CollectFolderMediaOptions) -> FolderMediaScan {
+        collect_folder_media(dirs, Some(options))
+    }
+
+    fn labels(scan: &FolderMediaScan) -> Vec<&str> {
+        scan.groups
+            .iter()
+            .map(|group| group.label.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn non_recursive_scan_takes_only_direct_media() {
+        let dir = folder_fixture();
+        let result = scan(
+            vec![dir.to_string_lossy().into_owned()],
+            CollectFolderMediaOptions::default(),
+        );
+        assert_eq!(result.groups.len(), 1, "非递归只产出顶层一组");
+        let group = &result.groups[0];
+        assert_eq!(group.label, dir.file_name().unwrap().to_string_lossy());
+        let mut found: Vec<&str> = group
+            .paths
+            .iter()
+            .map(|p| Path::new(p).file_name().unwrap().to_str().unwrap())
+            .collect();
+        found.sort();
+        // 只收媒体文件：`notes.txt` 与点开头的隐藏项都不在内。
+        assert_eq!(found, vec!["a.wav", "b.mp3"]);
+        assert_eq!(result.total_files, 2);
+        // has_subdirs 在**非递归**时也要给出 —— 前端据此决定要不要展示递归选项。
+        assert!(group.has_subdirs);
+        assert!(!result.truncated);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recursive_scan_nests_labels_by_relative_path() {
+        let dir = folder_fixture();
+        let root_name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let result = scan(
+            vec![dir.to_string_lossy().into_owned()],
+            CollectFolderMediaOptions {
+                recursive: true,
+                ..Default::default()
+            },
+        );
+        let found = labels(&result);
+        // 子目录用相对路径作 label（前端据此建轨道树），并保持 DFS 顺序。
+        assert!(found.contains(&root_name.as_str()), "顶层组: {found:?}");
+        assert!(
+            found.contains(&format!("{root_name}/Sub").as_str()),
+            "子目录组: {found:?}"
+        );
+        assert!(
+            found.contains(&format!("{root_name}/Sub/Deep").as_str()),
+            "更深一层用完整相对路径: {found:?}"
+        );
+        // 空目录也成组（它自己有 has_subdirs=false，但仍是"这个文件夹存在"的事实）。
+        assert!(found.contains(&format!("{root_name}/Empty").as_str()));
+        assert_eq!(result.total_files, 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_respects_max_files_and_reports_truncation() {
+        let dir = folder_fixture();
+        let result = scan(
+            vec![dir.to_string_lossy().into_owned()],
+            CollectFolderMediaOptions {
+                recursive: true,
+                max_files: Some(1),
+                include_hidden: false,
+            },
+        );
+        assert_eq!(result.total_files, 1);
+        // 截断必须显式回传：静默截断在导入场景里等于数据丢失。
+        assert!(result.truncated);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_includes_hidden_only_when_asked() {
+        let dir = folder_fixture();
+        let root = dir.to_string_lossy().into_owned();
+        let hidden = |recursive: bool| {
+            scan(
+                vec![root.clone()],
+                CollectFolderMediaOptions {
+                    recursive,
+                    include_hidden: true,
+                    max_files: None,
+                },
+            )
+            .total_files
+        };
+        assert_eq!(hidden(false), 3, "开启后应多出 .hidden.wav");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_rejects_drive_roots_and_non_directories() {
+        let dir = folder_fixture();
+        let file = dir.join("a.wav").to_string_lossy().into_owned();
+        let missing = dir.join("nope").to_string_lossy().into_owned();
+        #[cfg(windows)]
+        let roots = vec!["C:\\".to_string()];
+        #[cfg(not(windows))]
+        let roots = vec!["/".to_string()];
+        let result = scan(
+            vec![
+                file.clone(),
+                missing.clone(),
+                COMPUTER_VIRTUAL_PATH.to_string(),
+            ]
+            .into_iter()
+            .chain(roots)
+            .collect(),
+            CollectFolderMediaOptions::default(),
+        );
+        assert!(result.groups.is_empty(), "全部应被拒绝");
+        let reasons: Vec<(&str, &str)> = result
+            .rejected
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.reason.as_str()))
+            .collect();
+        assert!(reasons.contains(&(file.as_str(), "not_a_directory")));
+        assert!(reasons.contains(&(missing.as_str(), "not_found")));
+        assert!(reasons.contains(&(COMPUTER_VIRTUAL_PATH, "virtual_path")));
+        // 盘符根：递归开启时扫整个盘，必须挡在最前面。
+        assert!(
+            reasons.iter().any(|(_, reason)| *reason == "drive_root"),
+            "盘符根应被拒: {reasons:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stat_paths_reports_type_and_existence() {
+        let dir = folder_fixture();
+        let dir_path = dir.to_string_lossy().into_owned();
+        let file_path = dir.join("a.wav").to_string_lossy().into_owned();
+        let missing_path = dir.join("nope").to_string_lossy().into_owned();
+        let stats = stat_paths(vec![
+            dir_path.clone(),
+            file_path.clone(),
+            missing_path.clone(),
+        ]);
+        assert_eq!(stats.len(), 3);
+        assert!(stats[0].exists && stats[0].is_dir, "目录");
+        assert!(stats[1].exists && !stats[1].is_dir, "文件");
+        assert!(!stats[2].exists, "不存在的路径");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 拖入伪影的长度必须等于媒体真实时长（而不是退回占位宽度）。
+    ///
+    /// 【为什么必须有这条】旧实现只试 `try_read_wav_info(path, 0)`，FLAC / MP3 /
+    /// OGG / 视频容器一律返回 Err，前端伪影宽度因此与落下的 clip 长度不符。
+    /// 这里用 Symphonia 支持的无损 FLAC 与有损 MP3 各验一次真实时长。
+    fn write_sine_media(
+        dir: &std::path::Path,
+        name: &str,
+        codec: &str,
+        duration_sec: f64,
+    ) -> String {
+        let path = dir.join(name);
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-y", "-v", "error"])
+            .args(["-f", "lavfi", "-i"])
+            .arg(format!("sine=frequency=440:duration={duration_sec}"))
+            .args(["-c:a", codec, path.to_str().expect("utf8 path")])
+            .status();
+        assert!(
+            matches!(status, Ok(status) if status.success()),
+            "ffmpeg is required to generate {name}"
+        );
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn audio_file_info_probes_non_wav_media_duration() {
+        let dir = std::env::temp_dir().join(format!(
+            "hifishifter_audio_info_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        for (name, codec, duration) in [
+            ("sine.flac", "flac", 3.25),
+            ("sine.mp3", "libmp3lame", 2.75),
+        ] {
+            let path = write_sine_media(&dir, name, codec, duration);
+            let info = get_audio_file_info(path.clone())
+                .unwrap_or_else(|e| panic!("get_audio_file_info({path}) failed: {e}"));
+            assert_eq!(info.sample_rate, 44_100, "{path}");
+            assert_eq!(info.channels, 1, "{path}");
+            assert!(
+                (info.duration_sec - duration).abs() < 0.15,
+                "{path}: expected ~{duration}s, got {}s",
+                info.duration_sec
+            );
+            assert!(info.total_frames > 0, "{path}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── 扩展名白名单：三处对齐 ──────────────────────────────────────────
+
+    /// 从 `export const NAME = new Set([ ... ]);` 里取出字符串字面量。
+    fn extract_string_set(source: &str, marker: &str) -> Vec<String> {
+        let start = source
+            .find(marker)
+            .unwrap_or_else(|| panic!("找不到 {marker}"));
+        let rest = &source[start..];
+        let open = rest.find('[').expect("缺少 [");
+        let close = rest[open..].find(']').expect("缺少 ]");
+        rest[open + 1..open + close]
+            .split(',')
+            .filter_map(|piece| {
+                let piece = piece.trim().strip_prefix('"')?;
+                Some(piece[..piece.find('"')?].to_string())
+            })
+            .collect()
+    }
+
+    /// 从 `const NAME =\n    /\.(a|b|c)$/i;` 里取出竖线分隔的扩展名。
+    fn extract_regex_alternation(source: &str, marker: &str) -> Vec<String> {
+        let start = source
+            .find(marker)
+            .unwrap_or_else(|| panic!("找不到 {marker}"));
+        let rest = &source[start..];
+        let open = rest.find(r"/\.(").expect("缺少正则前缀") + 4;
+        let close = rest[open..].find(')').expect("缺少正则后缀");
+        rest[open..open + close]
+            .split('|')
+            .map(|piece| piece.trim().to_string())
+            .collect()
+    }
+
+    fn sorted(mut values: Vec<String>) -> Vec<String> {
+        values.sort();
+        values.dedup();
+        values
+    }
+
+    /// Rust 的媒体扩展名表必须与前端**唯一来源**一致。
+    ///
+    /// 【为什么值得一个跨语言测试】枚举出的路径随后交给前端的导入流程。这份名单比
+    /// 前端宽，用户就会"导入一个不认识的格式然后失败"；比前端窄，文件浏览器里能拖的
+    /// 文件、拖文件夹时却被漏掉。直接读 TS 源码比对是唯一能挡住漂移的办法。
+    ///
+    /// 【为什么查的是内核那份】目录扫描（`folder_scan`）住在内核里，独立 App 与 ARA
+    /// 插件共用它；内核的 `AUDIO_EXTENSIONS ∪ VIDEO_EXTENSIONS` 就是这条链上唯一的
+    /// 名单。这条断言因此同时守住两个产品的枚举口径。
+    #[test]
+    fn media_extensions_match_frontend() {
+        let source = include_str!("../../../../frontend/src/features/fileBrowser/fileKinds.ts");
+        let expected = sorted(
+            extract_string_set(source, "export const AUDIO_EXTENSIONS")
+                .into_iter()
+                .chain(extract_string_set(source, "export const VIDEO_EXTENSIONS"))
+                .collect(),
+        );
+        let actual = sorted(
+            hifishifter_kernel::media::AUDIO_EXTENSIONS
+                .iter()
+                .chain(hifishifter_kernel::media::VIDEO_EXTENSIONS)
+                .map(|s| s.to_string())
+                .collect(),
+        );
+        assert_eq!(
+            actual, expected,
+            "内核 AUDIO_EXTENSIONS ∪ VIDEO_EXTENSIONS 与 fileKinds.ts 漂移了"
+        );
+    }
+
+    /// `fileKinds.ts` 是唯一来源，但 `timeline/dnd.ts` 另抄了一份正则。
+    /// 这条断言挡住那份副本悄悄漂移。
+    #[test]
+    fn frontend_kind_lists_agree_with_drop_admission() {
+        let kinds = include_str!("../../../../frontend/src/features/fileBrowser/fileKinds.ts");
+        let dnd = include_str!("../../../../frontend/src/components/layout/timeline/dnd.ts");
+        let from_kinds = sorted(
+            extract_string_set(kinds, "export const AUDIO_EXTENSIONS")
+                .into_iter()
+                .chain(extract_string_set(kinds, "export const VIDEO_EXTENSIONS"))
+                .collect(),
+        );
+        let from_dnd = sorted(
+            extract_regex_alternation(dnd, "const AUDIO_FILE_RE")
+                .into_iter()
+                .chain(extract_regex_alternation(dnd, "const VIDEO_FILE_RE"))
+                .collect(),
+        );
+        assert_eq!(
+            from_kinds, from_dnd,
+            "fileKinds.ts 与 timeline/dnd.ts 的媒体扩展名白名单漂移了"
+        );
+    }
 }

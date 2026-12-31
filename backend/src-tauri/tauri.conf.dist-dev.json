@@ -1,10 +1,10 @@
 {
     "$schema": "https://schema.tauri.app/config/2",
     "productName": "HiFiShifter",
-    "version": "0.1.0-beta.14",
+    "version": "0.2.0-beta",
     "identifier": "com.arounder.hifishifter",
     "build": {
-        "beforeDevCommand": "node ../../scripts/tauri-before-dev.mjs",
+        "beforeDevCommand": "node ../../scripts/dev/tauri-before-dev.mjs",
         "devUrl": "http://localhost:5173",
         "frontendDist": "../../frontend/dist",
         "beforeBuildCommand": "npm --prefix ../../frontend run build"
@@ -21,7 +21,7 @@
             }
         ],
         "security": {
-            "csp": null
+            "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: asset: http://asset.localhost; media-src 'self' blob: asset: http://asset.localhost; connect-src 'self' ipc: http://ipc.localhost; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'"
         }
     },
     "bundle": {

@@ -1,1667 +1,219 @@
 // 命令门面（Facade）
 //
-// 约束：
-// - `#[tauri::command]` 只允许出现在本文件中（作为前端 invoke 的稳定入口）。
-// - 具体实现按领域拆分在 `backend/src-tauri/src/commands/*.rs`，并通过本文件转发调用。
-// - 拆分模块中的函数请保持 `pub(super)` / `pub(crate)`，避免被当成公共 API 直接依赖。
+// 本文件只保留三件事：
+// - 模块声明：实现按域在 `commands/*.rs`，命令包装在 `commands/*_commands.rs`；
+// - 宿主链接 glue：`host_link_*` 直接转 `crate::link_bridge`，没有领域模块；
+// - `generate_handler!` 在 `lib.rs` 统一注册，命令名是唯一对外契约。
 
-#[path = "commands/cache.rs"]
+/// 宿主链接：把一台宿主导出的**工作区**打开成一份可编辑的工程。
+///
+/// 【为什么不再有"连接"】工作区是磁盘上的目录，不随宿主进程生灭。
+/// 旧的一组命令（`ara_list_instances` / `ara_connect` / `ara_refresh` /
+/// `ara_submit` / `ara_disconnect`）在此之上多出了一整套生命周期：
+/// 发现目录、心跳、令牌、单客户端上限 —— 那些都是把文件内容塞进命名管道带来的，
+/// 写在文件里就都不需要了。
+///
+/// 全部在阻塞池上跑：它们要读/写音频文件，不能在 WebView 的消息泵上做。
+#[tauri::command]
+pub async fn host_link_list(directory: Option<String>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::link_bridge::list(directory))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn host_link_open(
+    app: tauri::AppHandle,
+    directory: String,
+    force: bool,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::link_bridge::open(&app, directory, force))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn host_link_refresh(
+    app: tauri::AppHandle,
+    force: bool,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::link_bridge::refresh(&app, force))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn host_link_submit(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::link_bridge::submit(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn host_link_release(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || Ok(crate::link_bridge::release(&app)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// 互转选区段由共享编辑内核定义，独立 app 命令形状保持不变。
+pub use hifishifter_kernel::editor::ConvertRange;
+
 mod cache;
-#[path = "commands/common.rs"]
+pub(crate) mod channel_scan;
+pub(crate) mod clipboard;
 mod common;
-#[path = "commands/core.rs"]
 mod core;
-#[path = "commands/debug.rs"]
-mod debug;
-#[path = "commands/dialogs.rs"]
+mod diagnostics;
 mod dialogs;
-#[path = "commands/file_browser.rs"]
 mod file_browser;
-#[path = "commands/midi.rs"]
+mod json_export;
+mod log_settings;
 mod midi;
-#[path = "commands/midi_export.rs"]
-mod midi_export;
-#[path = "commands/onnx_status.rs"]
+pub mod render_stats;
+// MIDI 导出已搬进内核（`hifishifter_kernel::midi_export`）：整条链路是纯粹的
+// "读音高曲线 → 写文件"，ARA 插件侧要共用同一份实现，不能再留在 app 里。
+pub(crate) use hifishifter_kernel::midi_export;
+// REAPER 工程导出（`import/reaper_export.rs`）沿用同一套 Tempo Map 积分换算。
+pub(crate) use hifishifter_kernel::midi_export::TempoTickConverter;
+mod formant;
+pub(crate) mod gain_preview;
+mod notebook;
 mod onnx_status;
-#[path = "commands/params.rs"]
+mod param_blocks;
+mod syllable;
+// 多选区帧窗口已搬进内核（`hifishifter_kernel::editor::selection`）：MIDI 导入在
+// ARA 插件侧也要用同一套语义，不能只在 App 里成立。别名保留原模块路径，调用点不动。
+pub(crate) use hifishifter_kernel::editor::selection as param_selection_window;
 mod params;
-#[path = "commands/pitch_cache.rs"]
+// 无GUI回归直接调用同一参数命令实现，避免伪造Tauri State或替换写入行为。
 mod pitch_cache;
-#[path = "commands/pitch_progress.rs"]
 mod pitch_progress;
-#[path = "commands/playback.rs"]
 pub(crate) mod playback;
-#[path = "commands/processor_caps.rs"]
 mod processor_caps;
-#[path = "commands/project.rs"]
 pub(crate) mod project;
-#[path = "commands/project_import.rs"]
-mod project_import;
-#[path = "commands/reaper.rs"]
+pub(crate) mod project_import;
+pub(crate) mod project_save_commands;
 mod reaper;
-#[path = "commands/reaper_clipboard.rs"]
 mod reaper_clipboard;
-#[path = "commands/recording.rs"]
 mod recording;
-#[path = "commands/synth.rs"]
+pub(crate) mod render_cancel;
+pub(crate) mod render_summary;
+pub(crate) mod silence;
 mod synth;
-#[path = "commands/timeline.rs"]
 mod timeline;
-#[path = "commands/timeline_clipboard.rs"]
 mod timeline_clipboard;
-#[path = "commands/ui_settings.rs"]
 mod ui_settings;
-#[path = "commands/vocalshifter.rs"]
+pub(crate) mod undo_history_file;
 mod vocalshifter;
-#[path = "commands/vocalshifter_clipboard.rs"]
 mod vocalshifter_clipboard;
-#[path = "commands/waveform.rs"]
+mod voicebank;
+mod vslib_status;
 mod waveform;
 
-use crate::state::AppState;
-use tauri::{Manager, State, Window};
+use tauri::Manager;
+
+// 命令包装按域拆到 `commands/<domain>_commands.rs`；本门面只保留
+// 模块声明、host-link glue 与对 `generate_handler!` 的导出。
+pub(crate) mod cache_commands;
+pub(crate) mod core_commands;
+pub(crate) mod diagnostics_commands;
+pub(crate) mod dialogs_commands;
+pub(crate) mod file_browser_commands;
+pub(crate) mod formant_commands;
+pub(crate) mod log_settings_commands;
+pub(crate) mod midi_commands;
+pub(crate) mod midi_export_commands;
+pub(crate) mod notebook_commands;
+pub(crate) mod onnx_status_commands;
+pub(crate) mod params_commands;
+pub(crate) mod pitch_progress_commands;
+pub(crate) mod playback_commands;
+pub(crate) mod processor_caps_commands;
+pub(crate) mod project_commands;
+pub(crate) mod reaper_commands;
+pub(crate) mod recording_commands;
+pub(crate) mod surface_commands;
+pub(crate) mod syllable_commands;
+pub(crate) mod synth_commands;
+pub(crate) mod timeline_clipboard_commands;
+pub(crate) mod timeline_commands;
+pub(crate) mod ui_settings_commands;
+pub(crate) mod vocalshifter_commands;
+pub(crate) mod voicebank_commands;
+pub(crate) mod waveform_commands;
+
+#[tauri::command]
+pub fn get_mcp_status(app: tauri::AppHandle) -> serde_json::Value {
+    common::guard_json_command("get_mcp_status", || {
+        app.state::<crate::mcp::McpControl>().status()
+    })
+}
+
+#[tauri::command]
+pub fn set_mcp_enabled(app: tauri::AppHandle, enabled: bool) -> serde_json::Value {
+    common::guard_json_command("set_mcp_enabled", || crate::mcp::set_enabled(&app, enabled))
+}
+
+#[tauri::command]
+pub fn test_mcp_connection(app: tauri::AppHandle) -> serde_json::Value {
+    common::guard_json_command("test_mcp_connection", || crate::mcp::test_connection(&app))
+}
+
+#[tauri::command]
+pub fn get_mcp_guide_info(app: tauri::AppHandle) -> serde_json::Value {
+    common::guard_json_command("get_mcp_guide_info", || crate::mcp::guide_info(&app))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn set_mcp_permissions(
+    app: tauri::AppHandle,
+    edit_project: Option<bool>,
+    control_ui: Option<bool>,
+    allow_overwrite: Option<bool>,
+    file_roots: Option<Vec<String>>,
+) -> serde_json::Value {
+    common::guard_json_command("set_mcp_permissions", || {
+        crate::mcp::update_permissions(&app, edit_project, control_ui, allow_overwrite, file_roots)
+    })
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn set_mcp_preferences(
+    app: tauri::AppHandle,
+    token_enabled: Option<bool>,
+    start_on_launch: Option<bool>,
+    preferred_port: Option<u16>,
+) -> serde_json::Value {
+    common::guard_json_command("set_mcp_preferences", || {
+        crate::mcp::update_preferences(&app, token_enabled, start_on_launch, preferred_port)
+    })
+}
+
+#[tauri::command]
+pub async fn get_mcp_view(app: tauri::AppHandle) -> serde_json::Value {
+    tauri::async_runtime::spawn_blocking(move || crate::mcp::refresh_view(&app))
+        .await
+        .unwrap_or_else(|error| serde_json::json!({"ok":false,"message":error.to_string()}))
+}
+
+#[tauri::command]
+pub fn acknowledge_mcp_view(app: tauri::AppHandle, revision: String) -> serde_json::Value {
+    common::guard_json_command("acknowledge_mcp_view", || {
+        crate::mcp::acknowledge_view(&app, revision)
+    })
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn reply_mcp_view(
+    app: tauri::AppHandle,
+    request_id: String,
+    result: serde_json::Value,
+) -> serde_json::Value {
+    common::guard_json_command("reply_mcp_view", || {
+        crate::mcp::reply_view(&app, request_id, result)
+    })
+}
 
 // This is used by the window close handler (crate-internal), not a tauri command.
 // pub(crate) use project::save_project_to_path_inner;
-
-// ===================== core =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn ping() -> serde_json::Value {
-    core::ping()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_runtime_info(state: State<'_, AppState>) -> crate::models::RuntimeInfoPayload {
-    core::get_runtime_info(state)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn consume_startup_project_path(state: State<'_, AppState>) -> serde_json::Value {
-    core::consume_startup_project_path(state)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_ui_locale(state: State<'_, AppState>, locale: String) -> serde_json::Value {
-    core::set_ui_locale(state, locale)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_timeline_state(state: State<'_, AppState>) -> crate::models::TimelineStatePayload {
-    core::get_timeline_state(state)
-}
-
-/// Lightweight timeline state for regular polls — skips waveform_preview,
-/// pitch_range, and midi_note_data to reduce clone+serialize overhead.
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_timeline_state_lite(state: State<'_, AppState>) -> crate::models::TimelineStatePayload {
-    core::get_timeline_state_lite(state)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_transport(
-    state: State<'_, AppState>,
-    playhead_sec: Option<f64>,
-    bpm: Option<f64>,
-) -> serde_json::Value {
-    core::set_transport(state, playhead_sec, bpm)
-}
-#[tauri::command(rename_all = "camelCase")]
-pub fn undo_timeline(state: State<'_, AppState>) -> crate::models::TimelineStatePayload {
-    core::undo_timeline(state)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn redo_timeline(state: State<'_, AppState>) -> crate::models::TimelineStatePayload {
-    core::redo_timeline(state)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn begin_undo_group(state: State<'_, AppState>) -> crate::models::TimelineStatePayload {
-    state.begin_undo_group()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn end_undo_group(state: State<'_, AppState>) -> serde_json::Value {
-    state.end_undo_group()
-}
-
-// ===================== project =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn close_window(window: Window) -> serde_json::Value {
-    project::close_window(window)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_project_meta(state: State<'_, AppState>) -> crate::models::ProjectMetaPayload {
-    project::get_project_meta(state)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn new_project(
-    state: State<'_, AppState>,
-    window: Window,
-) -> crate::models::TimelineStatePayload {
-    project::new_project(state, window)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn open_project_dialog() -> serde_json::Value {
-    project::open_project_dialog()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn open_project(
-    state: State<'_, AppState>,
-    window: Window,
-    project_path: String,
-    force: Option<bool>,
-) -> crate::models::OpenProjectPayload {
-    project::open_project(state, window, project_path, force)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn save_project(
-    state: State<'_, AppState>,
-    window: Window,
-    notes_markdown: Option<String>,
-) -> serde_json::Value {
-    project::save_project(state, window, notes_markdown)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn save_project_as(
-    state: State<'_, AppState>,
-    window: Window,
-    notes_markdown: Option<String>,
-) -> serde_json::Value {
-    project::save_project_as(state, window, notes_markdown)
-}
-
-/// 保存到指定路径（带版本冲突检测）；force=true 表示用户已在冲突对话框中
-/// 确认"继续保存"。
-///
-/// zip 归档保存会逐一压缩复制全部引用媒体（可能数 GB），普通保存也有整段
-/// JSON 序列化 + 磁盘写入，必须在阻塞线程池执行，避免冻结 UI 主线程。
-#[tauri::command(rename_all = "camelCase")]
-pub async fn save_project_to_path(
-    app: tauri::AppHandle,
-    window: Window,
-    project_path: String,
-    notes_markdown: Option<String>,
-    force: Option<bool>,
-) -> serde_json::Value {
-    match tauri::async_runtime::spawn_blocking(move || {
-        let state: State<'_, AppState> = app.state();
-        project::save_project_to_path(state, window, project_path, notes_markdown, force)
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(error) => serde_json::json!({
-            "ok": false,
-            "error": format!("Failed to join save task: {error}"),
-        }),
-    }
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_auto_backup_settings(state: State<'_, AppState>) -> crate::config::AutoBackupSettings {
-    project::get_auto_backup_settings(state)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn save_auto_backup_settings(
-    state: State<'_, AppState>,
-    settings: crate::config::AutoBackupSettings,
-) -> serde_json::Value {
-    project::save_auto_backup_settings(state, settings)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn run_timed_auto_backup(
-    state: State<'_, AppState>,
-    path_template: String,
-) -> serde_json::Value {
-    project::run_timed_auto_backup(state, path_template)
-}
-
-// ===================== recording =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_recording_settings(state: State<'_, AppState>) -> crate::config::RecordingSettings {
-    recording::get_recording_settings(state)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn save_recording_settings(
-    state: State<'_, AppState>,
-    settings: crate::config::RecordingSettings,
-) -> serde_json::Value {
-    recording::save_recording_settings(state, settings)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_recording_devices() -> serde_json::Value {
-    recording::get_recording_devices()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_recording_apps() -> serde_json::Value {
-    recording::get_recording_apps()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn start_recording(state: State<'_, AppState>, start_sec: f64) -> serde_json::Value {
-    recording::start_recording(state, start_sec)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn stop_recording(state: State<'_, AppState>) -> serde_json::Value {
-    recording::stop_recording(state)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_recording_state(state: State<'_, AppState>) -> crate::recording::RecordingStatePayload {
-    recording::get_recording_state(state)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_project_base_scale(state: State<'_, AppState>, base_scale: String) -> serde_json::Value {
-    project::set_project_base_scale(state, base_scale)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_project_custom_scale(
-    state: State<'_, AppState>,
-    custom_scale: crate::project::CustomScale,
-) -> serde_json::Value {
-    project::set_project_custom_scale(state, custom_scale)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_project_timeline_settings(
-    state: State<'_, AppState>,
-    beats_per_bar: u32,
-    time_signature_denominator: u32,
-    grid_size: String,
-) -> serde_json::Value {
-    project::set_project_timeline_settings(
-        state,
-        beats_per_bar,
-        time_signature_denominator,
-        grid_size,
-    )
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn import_project_dialog() -> serde_json::Value {
-    project_import::import_project_dialog()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn import_project(
-    state: State<'_, AppState>,
-    window: Window,
-    project_path: String,
-    place_at_playhead: Option<bool>,
-    import_tempo_map: Option<bool>,
-) -> serde_json::Value {
-    project_import::import_project(
-        state,
-        window,
-        project_path,
-        place_at_playhead,
-        import_tempo_map,
-    )
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_project_stretch_settings(
-    state: State<'_, AppState>,
-    stretch_algorithm_override: Option<crate::time_stretch::UserStretchAlgorithm>,
-    hifigan_mel_stretch_override: Option<bool>,
-) -> serde_json::Value {
-    project::set_project_stretch_settings(
-        state,
-        stretch_algorithm_override,
-        hifigan_mel_stretch_override,
-    )
-}
-
-// ===================== dialogs =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn open_audio_dialog() -> serde_json::Value {
-    dialogs::open_audio_dialog()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn open_audio_dialog_multi() -> serde_json::Value {
-    dialogs::open_audio_dialog_multi()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn open_audio_dialog_for_source(
-    source_path: String,
-    dialog_title: String,
-) -> serde_json::Value {
-    dialogs::open_audio_dialog_for_source(source_path, dialog_title)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn pick_output_path() -> serde_json::Value {
-    dialogs::pick_output_path()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn pick_directory() -> serde_json::Value {
-    dialogs::pick_directory()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn open_midi_dialog() -> serde_json::Value {
-    dialogs::open_midi_dialog()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn pick_midi_output_path() -> serde_json::Value {
-    dialogs::pick_midi_output_path()
-}
-
-// ===================== waveform =====================
-//
-// 波形命令涉及重计算（mixdown 渲染 / 音频解码 + 峰值统计）。
-// 同步命令会在主线程上执行并阻塞整个 UI（窗口事件 + 其余 IPC），
-// 因此这里一律改为 async + spawn_blocking，把重活卸载到阻塞线程池，
-// 前端在分析期间保持可交互。
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn get_root_mix_waveform_peaks_segment(
-    app: tauri::AppHandle,
-    track_id: String,
-    start_sec: f64,
-    duration_sec: f64,
-    columns: usize,
-) -> self::waveform::WaveformPeaksSegmentPayload {
-    match tauri::async_runtime::spawn_blocking(move || {
-        let state: State<'_, AppState> = app.state();
-        waveform::get_root_mix_waveform_peaks_segment(
-            state,
-            track_id,
-            start_sec,
-            duration_sec,
-            columns,
-        )
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => self::waveform::WaveformPeaksSegmentPayload {
-            ok: false,
-            min: vec![],
-            max: vec![],
-        },
-    }
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn get_track_mix_waveform_peaks_segment(
-    app: tauri::AppHandle,
-    track_id: String,
-    start_sec: f64,
-    duration_sec: f64,
-    columns: usize,
-) -> self::waveform::WaveformPeaksSegmentPayload {
-    match tauri::async_runtime::spawn_blocking(move || {
-        let state: State<'_, AppState> = app.state();
-        waveform::get_track_mix_waveform_peaks_segment(
-            state,
-            track_id,
-            start_sec,
-            duration_sec,
-            columns,
-        )
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => self::waveform::WaveformPeaksSegmentPayload {
-            ok: false,
-            min: vec![],
-            max: vec![],
-        },
-    }
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn clear_waveform_cache(state: State<'_, AppState>) -> serde_json::Value {
-    waveform::clear_waveform_cache(state)
-}
-
-// ===================== waveform v2 (二进制 mipmap) =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn get_waveform_mipmap_binary(
-    app: tauri::AppHandle,
-    source_path: String,
-    level: u8,
-) -> String {
-    match tauri::async_runtime::spawn_blocking(move || {
-        let state: State<'_, AppState> = app.state();
-        waveform::get_waveform_mipmap_binary(state, source_path, level)
-    })
-    .await
-    {
-        Ok(result) => result,
-        // 与同步实现的 Err 分支一致：失败返回空字符串。
-        Err(_) => String::new(),
-    }
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn preload_waveform_mipmap(
-    app: tauri::AppHandle,
-    source_path: String,
-) -> serde_json::Value {
-    match tauri::async_runtime::spawn_blocking(move || {
-        let state: State<'_, AppState> = app.state();
-        waveform::preload_waveform_mipmap(state, source_path)
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(error) => serde_json::json!({ "ok": false, "error": error.to_string() }),
-    }
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn batch_get_waveform_mipmap(
-    app: tauri::AppHandle,
-    source_paths: Vec<String>,
-) -> std::collections::HashMap<String, [String; 3]> {
-    match tauri::async_runtime::spawn_blocking(move || {
-        let state: State<'_, AppState> = app.state();
-        waveform::batch_get_waveform_mipmap(state, source_paths)
-    })
-    .await
-    {
-        Ok(result) => result,
-        // 与同步实现一致：失败时对应文件返回 3 个空字符串。
-        Err(_) => std::collections::HashMap::new(),
-    }
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn get_waveform_manifest(
-    app: tauri::AppHandle,
-    source_path: String,
-) -> Result<crate::hfspeaks_v2::WaveformManifestPayload, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state: State<'_, AppState> = app.state();
-        waveform::get_waveform_manifest(state, source_path)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn get_waveform_tiles_binary(
-    app: tauri::AppHandle,
-    source_path: String,
-    revision: String,
-    requests: Vec<crate::hfspeaks_v2::WaveformTileRequest>,
-) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state: State<'_, AppState> = app.state();
-        waveform::get_waveform_tiles_binary(state, source_path, revision, requests)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-// ===================== timeline =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn import_audio_item(
-    app: tauri::AppHandle,
-    audio_path: String,
-    track_id: Option<Option<String>>,
-    start_sec: Option<f64>,
-    media_audio_stream_index: Option<usize>,
-) -> crate::models::TimelineStatePayload {
-    // 导入大文件（大视频抽轨 / 大音频全量解码预览）耗时明显，
-    // 卸载到阻塞线程池执行，避免同步命令在主线程上冻结前端。
-    tauri::async_runtime::spawn_blocking(move || {
-        let state: State<'_, AppState> = app.state();
-        timeline::import_audio_item(
-            state,
-            audio_path,
-            track_id,
-            start_sec,
-            media_audio_stream_index,
-        )
-    })
-    .await
-    .unwrap_or_else(|error| crate::models::TimelineStatePayload {
-        ok: false,
-        tracks: Vec::new(),
-        clips: Vec::new(),
-        created_clip_ids: Some(Vec::new()),
-        created_track_ids: None,
-        selected_track_id: None,
-        selected_clip_id: None,
-        bpm: 120.0,
-        playhead_sec: 0.0,
-        project_sec: None,
-        project: None,
-        missing_files: Some(vec![format!("import task failed: {error}")]),
-        disabled_group_ids: Vec::new(),
-        tempo_map: None,
-    })
-}
-#[tauri::command(rename_all = "camelCase")]
-pub async fn import_audio_bytes(
-    app: tauri::AppHandle,
-    file_name: String,
-    base64_data: String,
-    track_id: Option<Option<String>>,
-    start_sec: Option<f64>,
-) -> crate::models::TimelineStatePayload {
-    // base64 解码 + 落盘 + 导入解析都可能较慢，同样放到阻塞线程池。
-    tauri::async_runtime::spawn_blocking(move || {
-        let state: State<'_, AppState> = app.state();
-        timeline::import_audio_bytes(state, file_name, base64_data, track_id, start_sec)
-    })
-    .await
-    .unwrap_or_else(|error| crate::models::TimelineStatePayload {
-        ok: false,
-        tracks: Vec::new(),
-        clips: Vec::new(),
-        created_clip_ids: Some(Vec::new()),
-        created_track_ids: None,
-        selected_track_id: None,
-        selected_clip_id: None,
-        bpm: 120.0,
-        playhead_sec: 0.0,
-        project_sec: None,
-        project: None,
-        missing_files: Some(vec![format!("import task failed: {error}")]),
-        disabled_group_ids: Vec::new(),
-        tempo_map: None,
-    })
-}
-#[tauri::command(rename_all = "camelCase")]
-pub fn add_track(
-    state: State<'_, AppState>,
-    name: Option<String>,
-    parent_track_id: Option<String>,
-    index: Option<usize>,
-) -> crate::models::TimelineStatePayload {
-    timeline::add_track(state, name, parent_track_id, index)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn remove_track(
-    state: State<'_, AppState>,
-    track_id: String,
-) -> crate::models::TimelineStatePayload {
-    timeline::remove_track(state, track_id)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn duplicate_track(
-    state: State<'_, AppState>,
-    track_id: String,
-    parent_track_id: Option<String>,
-    target_index: Option<usize>,
-) -> crate::models::TimelineStatePayload {
-    timeline::duplicate_track(state, track_id, parent_track_id, target_index)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn move_track(
-    state: State<'_, AppState>,
-    track_id: String,
-    target_index: usize,
-    parent_track_id: Option<String>,
-) -> crate::models::TimelineStatePayload {
-    timeline::move_track(state, track_id, target_index, parent_track_id)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_track_state(
-    state: State<'_, AppState>,
-    track_id: String,
-    muted: Option<bool>,
-    solo: Option<bool>,
-    volume: Option<f32>,
-    compose_enabled: Option<bool>,
-    pitch_analysis_algo: Option<String>,
-    color: Option<String>,
-    name: Option<String>,
-) -> crate::models::TimelineStatePayload {
-    timeline::set_track_state(
-        state,
-        track_id,
-        muted,
-        solo,
-        volume,
-        compose_enabled,
-        pitch_analysis_algo,
-        color,
-        name,
-    )
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn select_track(
-    state: State<'_, AppState>,
-    track_id: String,
-) -> crate::models::TimelineStatePayload {
-    timeline::select_track(state, track_id)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_project_length(
-    state: State<'_, AppState>,
-    project_sec: f64,
-) -> crate::models::TimelineStatePayload {
-    timeline::set_project_length(state, project_sec)
-}
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_track_summary(
-    state: State<'_, AppState>,
-    track_id: Option<String>,
-) -> serde_json::Value {
-    timeline::get_track_summary(state, track_id)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn add_clip(
-    state: State<'_, AppState>,
-    track_id: Option<String>,
-    name: Option<String>,
-    start_sec: Option<f64>,
-    length_sec: Option<f64>,
-    source_path: Option<String>,
-) -> crate::models::TimelineStatePayload {
-    timeline::add_clip(state, track_id, name, start_sec, length_sec, source_path)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn create_clips_bulk(
-    state: State<'_, AppState>,
-    payload: crate::state::CreateClipsBulkPayload,
-) -> crate::models::TimelineStatePayload {
-    timeline::create_clips_bulk(state, payload)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn remove_clip(
-    state: State<'_, AppState>,
-    clip_id: String,
-) -> crate::models::TimelineStatePayload {
-    timeline::remove_clip(state, clip_id)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn remove_clips(
-    state: State<'_, AppState>,
-    clip_ids: Vec<String>,
-) -> crate::models::TimelineStatePayload {
-    timeline::remove_clips(state, clip_ids)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn move_clip(
-    state: State<'_, AppState>,
-    clip_id: String,
-    start_sec: f64,
-    track_id: Option<String>,
-    move_linked_params: Option<bool>,
-) -> crate::models::TimelineStatePayload {
-    timeline::move_clip(state, clip_id, start_sec, track_id, move_linked_params)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn move_clips(
-    state: State<'_, AppState>,
-    moves: Vec<crate::state::MoveClipPayload>,
-    move_linked_params: Option<bool>,
-) -> crate::models::TimelineStatePayload {
-    timeline::move_clips(state, moves, move_linked_params)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_clip_linked_params(state: State<'_, AppState>, clip_id: String) -> serde_json::Value {
-    timeline::get_clip_linked_params(state, clip_id)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn apply_clip_linked_params(
-    state: State<'_, AppState>,
-    clip_id: String,
-    linked_params: crate::state::LinkedParamCurvesPayload,
-) -> crate::models::TimelineStatePayload {
-    timeline::apply_clip_linked_params(state, clip_id, linked_params)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-#[allow(clippy::too_many_arguments)]
-pub fn set_clip_state(
-    state: State<'_, AppState>,
-    clip_id: String,
-    name: Option<String>,
-    start_sec: Option<f64>,
-    length_sec: Option<f64>,
-    gain: Option<f32>,
-    muted: Option<bool>,
-    source_start_sec: Option<f64>,
-    source_end_sec: Option<f64>,
-    playback_rate: Option<f32>,
-    clip_playback_rate: Option<f32>,
-    reversed: Option<bool>,
-    loop_enabled: Option<bool>,
-    snap_offset_sec: Option<f64>,
-    fade_in_sec: Option<f64>,
-    fade_out_sec: Option<f64>,
-    fade_in_shape: Option<f64>,
-    fade_out_shape: Option<f64>,
-    fade_in_dir: Option<f64>,
-    fade_out_dir: Option<f64>,
-    auto_fade_in_sec: Option<f64>,
-    auto_fade_out_sec: Option<f64>,
-    color: Option<String>,
-    formant_morph: Option<crate::state::ClipFormantMorph>,
-    checkpoint: Option<bool>,
-) -> crate::models::TimelineStatePayload {
-    timeline::set_clip_state(
-        state,
-        clip_id,
-        name,
-        start_sec,
-        length_sec,
-        gain,
-        muted,
-        source_start_sec,
-        source_end_sec,
-        playback_rate,
-        clip_playback_rate,
-        reversed,
-        loop_enabled,
-        snap_offset_sec,
-        fade_in_sec,
-        fade_out_sec,
-        fade_in_shape,
-        fade_out_shape,
-        fade_in_dir,
-        fade_out_dir,
-        auto_fade_in_sec,
-        auto_fade_out_sec,
-        color,
-        formant_morph,
-        checkpoint,
-    )
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_clips_state_bulk(
-    state: State<'_, AppState>,
-    updates: Vec<crate::state::BulkClipStatePatch>,
-    checkpoint: Option<bool>,
-) -> crate::models::TimelineStatePayload {
-    timeline::set_clips_state_bulk(state, updates, checkpoint)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_clip_active_take(
-    state: State<'_, AppState>,
-    clip_id: String,
-    take_id: String,
-    checkpoint: Option<bool>,
-) -> crate::models::TimelineStatePayload {
-    timeline::set_clip_active_take(state, clip_id, take_id, checkpoint)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn cycle_clip_takes(
-    state: State<'_, AppState>,
-    clip_ids: Vec<String>,
-    direction: Option<i32>,
-    checkpoint: Option<bool>,
-) -> crate::models::TimelineStatePayload {
-    timeline::cycle_clip_takes(state, clip_ids, direction.unwrap_or(1), checkpoint)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn pack_clips_into_takes(
-    state: State<'_, AppState>,
-    clip_ids: Vec<String>,
-    checkpoint: Option<bool>,
-) -> crate::models::TimelineStatePayload {
-    timeline::pack_clips_into_takes(state, clip_ids, checkpoint)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn explode_clip_takes(
-    state: State<'_, AppState>,
-    clip_id: String,
-    checkpoint: Option<bool>,
-) -> crate::models::TimelineStatePayload {
-    timeline::explode_clip_takes(state, clip_id, checkpoint)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn duplicate_clip_take(
-    state: State<'_, AppState>,
-    clip_id: String,
-    take_id: String,
-    checkpoint: Option<bool>,
-) -> crate::models::TimelineStatePayload {
-    timeline::duplicate_clip_take(state, clip_id, take_id, checkpoint)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn remove_clip_take(
-    state: State<'_, AppState>,
-    clip_id: String,
-    take_id: String,
-    checkpoint: Option<bool>,
-) -> crate::models::TimelineStatePayload {
-    timeline::remove_clip_take(state, clip_id, take_id, checkpoint)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn rename_clip_take(
-    state: State<'_, AppState>,
-    clip_id: String,
-    take_id: String,
-    name: String,
-    checkpoint: Option<bool>,
-) -> crate::models::TimelineStatePayload {
-    timeline::rename_clip_take(state, clip_id, take_id, name, checkpoint)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_clip_take_reversed(
-    state: State<'_, AppState>,
-    clip_id: String,
-    take_id: String,
-    reversed: bool,
-    checkpoint: Option<bool>,
-) -> crate::models::TimelineStatePayload {
-    timeline::set_clip_take_reversed(state, clip_id, take_id, reversed, checkpoint)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn add_clip_take_from_media(
-    state: State<'_, AppState>,
-    clip_id: String,
-    source_path: String,
-    name: Option<String>,
-    checkpoint: Option<bool>,
-) -> crate::models::TimelineStatePayload {
-    timeline::add_clip_take_from_media(state, clip_id, source_path, name, checkpoint)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn import_media_files_as_takes(
-    state: State<'_, AppState>,
-    paths: Vec<String>,
-    track_id: Option<String>,
-    start_sec: Option<f64>,
-) -> crate::models::TimelineStatePayload {
-    timeline::import_media_files_as_takes(state, paths, track_id, start_sec)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn duplicate_clips_bulk(
-    state: State<'_, AppState>,
-    payload: crate::state::DuplicateClipsBulkPayload,
-) -> crate::models::TimelineStatePayload {
-    timeline::duplicate_clips_bulk(state, payload)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn replace_clip_source(
-    state: State<'_, AppState>,
-    clip_ids: Vec<String>,
-    new_source_path: String,
-    replace_same_source: Option<bool>,
-) -> crate::models::TimelineStatePayload {
-    timeline::replace_clip_source(state, clip_ids, new_source_path, replace_same_source)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn check_source_files_changed(
-    state: State<'_, AppState>,
-) -> crate::models::CheckSourceFilesChangedPayload {
-    timeline::check_source_files_changed(state)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn search_source_file_replacements(
-    state: State<'_, AppState>,
-    folder_path: String,
-    clip_ids: Vec<String>,
-    search_mode: crate::models::SearchSourceFileMode,
-) -> Result<crate::models::SearchSourceFileMatchesPayload, String> {
-    timeline::search_source_file_replacements(state, folder_path, clip_ids, search_mode).await
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn split_clip(
-    state: State<'_, AppState>,
-    clip_id: String,
-    split_sec: f64,
-) -> crate::models::TimelineStatePayload {
-    timeline::split_clip(state, clip_id, split_sec)
-}
-#[tauri::command(rename_all = "camelCase")]
-pub fn split_clips_at(
-    state: State<'_, AppState>,
-    clip_ids: Vec<String>,
-    split_sec: f64,
-) -> crate::models::TimelineStatePayload {
-    timeline::split_clips_at(state, clip_ids, split_sec)
-}
-#[tauri::command(rename_all = "camelCase")]
-pub fn glue_clips(
-    state: State<'_, AppState>,
-    clip_ids: Vec<String>,
-) -> crate::models::TimelineStatePayload {
-    timeline::glue_clips(state, clip_ids)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn group_clips(
-    state: State<'_, AppState>,
-    clip_ids: Vec<String>,
-) -> crate::models::TimelineStatePayload {
-    let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
-    state.checkpoint_timeline(&tl);
-    tl.group_clips(&clip_ids);
-    let payload = tl.to_payload();
-    drop(tl);
-    payload
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn ungroup_clips(
-    state: State<'_, AppState>,
-    clip_ids: Vec<String>,
-) -> crate::models::TimelineStatePayload {
-    let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
-    state.checkpoint_timeline(&tl);
-    tl.ungroup_clips(&clip_ids);
-    let payload = tl.to_payload();
-    drop(tl);
-    payload
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn toggle_group_disabled(
-    state: State<'_, AppState>,
-    group_id: String,
-) -> crate::models::TimelineStatePayload {
-    let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
-    state.checkpoint_timeline(&tl);
-    tl.toggle_group_disabled(&group_id);
-    let payload = tl.to_payload();
-    drop(tl);
-    payload
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn convert_clips_to_pitch_reference(
-    state: State<'_, AppState>,
-    clip_ids: Vec<String>,
-) -> crate::models::TimelineStatePayload {
-    timeline::convert_clips_to_pitch_reference(state, clip_ids)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn update_pitch_reference(
-    state: State<'_, AppState>,
-    clip_ids: Vec<String>,
-) -> crate::models::TimelineStatePayload {
-    timeline::update_pitch_reference(state, clip_ids)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn select_clip(
-    state: State<'_, AppState>,
-    clip_id: Option<String>,
-) -> crate::models::TimelineStatePayload {
-    timeline::select_clip(state, clip_id)
-}
-
-// ===================== native timeline clipboard =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn copy_timeline_clips(state: State<'_, AppState>, clip_ids: Vec<String>) -> serde_json::Value {
-    timeline_clipboard::copy_timeline_clips(&state, clip_ids)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn copy_timeline_tracks(
-    state: State<'_, AppState>,
-    track_ids: Vec<String>,
-) -> serde_json::Value {
-    timeline_clipboard::copy_timeline_tracks(&state, track_ids)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn paste_timeline_clipboard(
-    state: State<'_, AppState>,
-    mode: Option<String>,
-) -> serde_json::Value {
-    timeline_clipboard::paste_timeline_clipboard(&state, mode)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn has_timeline_clipboard() -> serde_json::Value {
-    timeline_clipboard::has_timeline_clipboard()
-}
-
-// ===================== generic system object clipboard =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn write_system_clipboard_object(
-    payload: String,
-    text_summary: Option<String>,
-) -> serde_json::Value {
-    let summary = text_summary
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "HiFiShifter data copied. Paste in HiFiShifter.".to_string());
-    match crate::system_clipboard::write_bytes(payload.as_bytes(), &summary) {
-        Ok(()) => serde_json::json!({ "ok": true }),
-        Err(error) => serde_json::json!({ "ok": false, "error": error }),
-    }
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn read_system_clipboard_object() -> serde_json::Value {
-    match crate::system_clipboard::read_bytes() {
-        Ok(Some(bytes)) => match String::from_utf8(bytes) {
-            Ok(text) => serde_json::json!({ "ok": true, "available": true, "payload": text }),
-            Err(_) => serde_json::json!({ "ok": true, "available": false }),
-        },
-        Ok(None) => serde_json::json!({ "ok": true, "available": false }),
-        Err(error) => serde_json::json!({ "ok": false, "error": error }),
-    }
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_timeline_tempo_map(
-    state: State<'_, AppState>,
-    tempo_map: Option<Vec<crate::models::TempoPointPayload>>,
-) -> crate::models::TimelineStatePayload {
-    timeline::set_timeline_tempo_map(state, tempo_map)
-}
-
-// ===================== params =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_param_frames(
-    state: State<'_, AppState>,
-    track_id: String,
-    param: String,
-    start_frame: u32,
-    frame_count: u32,
-    stride: Option<u32>,
-    binary: Option<bool>,
-) -> crate::models::ParamFramesPayload {
-    params::get_param_frames(state, track_id, param, start_frame, frame_count, stride, binary)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_param_frames(
-    state: State<'_, AppState>,
-    track_id: String,
-    param: String,
-    start_frame: u32,
-    values: Vec<f32>,
-    checkpoint: Option<bool>,
-) -> serde_json::Value {
-    params::set_param_frames(state, track_id, param, start_frame, values, checkpoint)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn restore_param_frames(
-    state: State<'_, AppState>,
-    track_id: String,
-    param: String,
-    start_frame: u32,
-    frame_count: u32,
-    checkpoint: Option<bool>,
-) -> serde_json::Value {
-    params::restore_param_frames(state, track_id, param, start_frame, frame_count, checkpoint)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_static_param(
-    state: State<'_, AppState>,
-    track_id: String,
-    param: String,
-) -> crate::models::StaticParamValuePayload {
-    params::get_static_param(state, track_id, param)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_static_param(
-    state: State<'_, AppState>,
-    track_id: String,
-    param: String,
-    value: f64,
-    checkpoint: Option<bool>,
-) -> serde_json::Value {
-    params::set_static_param(state, track_id, param, value, checkpoint)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn stretch_track_linked_params(
-    state: State<'_, AppState>,
-    track_id: String,
-    mappings: Vec<crate::state::StretchLinkedRangeSec>,
-    checkpoint: Option<bool>,
-) -> serde_json::Value {
-    params::stretch_track_linked_params(state, track_id, mappings, checkpoint)
-}
-
-// ===================== synth =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn load_default_model(state: State<'_, AppState>) -> crate::models::ModelConfigPayload {
-    synth::load_default_model(state)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn load_model(
-    state: State<'_, AppState>,
-    model_dir: String,
-) -> crate::models::ModelConfigPayload {
-    synth::load_model(state, model_dir)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn set_pitch_shift(semitones: f64) -> serde_json::Value {
-    synth::set_pitch_shift(semitones)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn process_audio(
-    state: State<'_, AppState>,
-    audio_path: String,
-) -> crate::models::ProcessAudioPayload {
-    synth::process_audio(state, audio_path)
-}
-
-// 整段 mixdown 渲染耗时可达分钟级，必须放到阻塞线程池执行；
-// 同步命令会在主线程上运行并冻结整个 UI（与 export_audio_advanced 同理）。
-#[tauri::command(rename_all = "camelCase")]
-pub async fn synthesize(app: tauri::AppHandle) -> crate::models::SynthesizePayload {
-    match tauri::async_runtime::spawn_blocking(move || {
-        let state: State<'_, AppState> = app.state();
-        synth::synthesize(state)
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(error) => {
-            eprintln!("synthesize: join task failed: {error}");
-            crate::models::SynthesizePayload {
-                ok: false,
-                sample_rate: 44100,
-                num_samples: 0,
-                duration_sec: 0.0,
-            }
-        }
-    }
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn save_synthesized(app: tauri::AppHandle, output_path: String) -> serde_json::Value {
-    match tauri::async_runtime::spawn_blocking(move || {
-        let state: State<'_, AppState> = app.state();
-        synth::save_synthesized(state, output_path)
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(error) => serde_json::json!({
-            "ok": false,
-            "error": format!("Failed to join save task: {error}"),
-        }),
-    }
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn save_separated(app: tauri::AppHandle, output_dir: String) -> serde_json::Value {
-    match tauri::async_runtime::spawn_blocking(move || {
-        let state: State<'_, AppState> = app.state();
-        synth::save_separated(state, output_dir)
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(error) => serde_json::json!({
-            "ok": false,
-            "error": format!("Failed to join save task: {error}"),
-        }),
-    }
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn export_audio_advanced(
-    app: tauri::AppHandle,
-    request: synth::ExportAudioRequest,
-) -> serde_json::Value {
-    match tauri::async_runtime::spawn_blocking(move || {
-        let state: State<'_, AppState> = app.state();
-        synth::export_audio_advanced(state, request)
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(error) => serde_json::json!({
-            "ok": false,
-            "mode": "unknown",
-            "error": format!("Failed to join export task: {error}"),
-        }),
-    }
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn cancel_export_audio() -> serde_json::Value {
-    synth::cancel_export_audio()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_export_audio_defaults(state: State<'_, AppState>) -> synth::ExportAudioDefaultsPayload {
-    synth::get_export_audio_defaults(state)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn preview_export_audio_plan(
-    state: State<'_, AppState>,
-    request: synth::ExportAudioRequest,
-) -> synth::ExportAudioPlanPayload {
-    synth::preview_export_audio_plan(state, request)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn quick_export_selected_clips(
-    app: tauri::AppHandle,
-    request: synth::QuickExportSelectedClipsRequest,
-) -> serde_json::Value {
-    match tauri::async_runtime::spawn_blocking(move || {
-        let state: State<'_, AppState> = app.state();
-        synth::quick_export_selected_clips(state, request)
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(error) => serde_json::json!({
-            "ok": false,
-            "error": format!("Failed to join quick export task: {error}"),
-        }),
-    }
-}
-
-// ===================== playback =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn play_original(state: State<'_, AppState>, start_sec: f64) -> serde_json::Value {
-    playback::play_original(state, start_sec)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn stop_audio(state: State<'_, AppState>) -> serde_json::Value {
-    playback::stop_audio(state)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_playback_state(state: State<'_, AppState>) -> crate::models::PlaybackStatePayload {
-    playback::get_playback_state(state)
-}
-
-/// 后台预渲染：编辑操作后立即在后台开始渲染，无需等待播放。
-/// 启用后，用户可在渲染进行中随时播放已渲染完成的内容。
-#[tauri::command(rename_all = "camelCase")]
-pub fn start_background_render(app: tauri::AppHandle) -> serde_json::Value {
-    playback::start_background_render(app)
-}
-
-/// 取消正在进行的后台预渲染。
-#[tauri::command(rename_all = "camelCase")]
-pub fn cancel_background_render(app: tauri::AppHandle) -> serde_json::Value {
-    playback::cancel_background_render(Some(&app))
-}
-
-// ===================== debug =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn debug_realtime_render_stats(
-    state: State<'_, AppState>,
-) -> crate::models::DebugRealtimeRenderStatsPayload {
-    debug::debug_realtime_render_stats(state)
-}
-
-// ===================== pitch_progress =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_pitch_analysis_progress(
-    state: State<'_, AppState>,
-) -> Result<Option<crate::pitch_analysis::PitchProgressPayload>, String> {
-    pitch_progress::get_pitch_analysis_progress(state)
-}
-
-// ===================== onnx_status =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_onnx_status() -> onnx_status::OnnxStatusPayload {
-    onnx_status::get_onnx_status()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_onnx_diagnostic() -> crate::nsf_hifigan_onnx::OnnxDiagnosticInfo {
-    onnx_status::get_onnx_diagnostic_info()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn run_vocoder_benchmark() -> Result<crate::nsf_hifigan_onnx::BenchmarkResults, String> {
-    // Offload the CPU/GPU-intensive benchmark to a blocking thread so the
-    // async runtime stays responsive and the UI doesn't freeze.
-    tauri::async_runtime::spawn_blocking(move || onnx_status::run_vocoder_benchmark())
-        .await
-        .map_err(|e| format!("benchmark task panicked: {e}"))?
-}
-
-/// Enumerate all GPUs via NVML (Windows) or return empty list (other platforms).
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_gpu_devices() -> crate::gpu_info::GpuEnumerationResult {
-    onnx_status::get_gpu_devices()
-}
-
-/// Enumerate DirectML-compatible GPU adapters via DXGI (Windows only).
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_dml_adapters() -> crate::dml_adapters::DmlAdapterList {
-    onnx_status::get_dml_adapters()
-}
-
-// ===================== pitch_cache =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn clear_pitch_cache(state: State<'_, AppState>) -> serde_json::Value {
-    pitch_cache::clear_pitch_cache(state)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_pitch_cache_stats(state: State<'_, AppState>) -> pitch_cache::PitchCacheStatsPayload {
-    pitch_cache::get_pitch_cache_stats(state)
-}
-
-// ===================== file_browser =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn list_directory(dir_path: String) -> Result<Vec<file_browser::FileEntry>, String> {
-    file_browser::list_directory(dir_path)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_audio_file_info(file_path: String) -> Result<file_browser::AudioFileInfo, String> {
-    file_browser::get_audio_file_info(file_path)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn get_media_audio_streams(
-    file_path: String,
-) -> Result<Vec<crate::media::MediaAudioStream>, String> {
-    // 缺少时长元数据的大视频需要遍历整个 packet 流来测量时长，
-    // 卸载到阻塞线程池，避免主线程卡顿。
-    tauri::async_runtime::spawn_blocking(move || file_browser::list_media_audio_streams(file_path))
-        .await
-        .map_err(|e| format!("media stream task failed: {e}"))?
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn read_audio_preview(
-    file_path: String,
-    max_frames: Option<u32>,
-) -> Result<file_browser::AudioPreviewData, String> {
-    file_browser::read_audio_preview(file_path, max_frames)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn search_files_recursive(
-    dir_path: String,
-    query: String,
-) -> Result<Vec<file_browser::FileEntry>, String> {
-    // 深层目录树的递归遍历可能耗时较长，放到阻塞线程池避免冻结主线程。
-    tauri::async_runtime::spawn_blocking(move || {
-        file_browser::search_files_recursive(dir_path, query)
-    })
-    .await
-    .unwrap_or_else(|error| Err(format!("search task failed: {error}")))
-}
-
-// ===================== vocalshifter =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn open_vocalshifter_dialog() -> serde_json::Value {
-    vocalshifter::open_vocalshifter_dialog()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn import_vocalshifter_project(
-    state: State<'_, AppState>,
-    window: Window,
-    vsp_path: String,
-) -> serde_json::Value {
-    vocalshifter::import_vocalshifter_project(state.inner(), &window, vsp_path)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn paste_vocalshifter_clipboard(
-    state: State<'_, AppState>,
-    selection_start_frame: Option<usize>,
-    selection_max_frames: Option<usize>,
-    active_param: Option<String>,
-) -> serde_json::Value {
-    vocalshifter_clipboard::paste_vocalshifter_clipboard(
-        state.inner(),
-        selection_start_frame,
-        selection_max_frames,
-        active_param,
-    )
-}
-
-// ===================== reaper =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn open_reaper_dialog() -> serde_json::Value {
-    reaper::open_reaper_dialog()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn import_reaper_project(
-    state: State<'_, AppState>,
-    window: Window,
-    rpp_path: String,
-) -> serde_json::Value {
-    reaper::import_reaper_project(state.inner(), &window, rpp_path)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn paste_reaper_clipboard(
-    state: State<'_, AppState>,
-    selection_start_frame: Option<usize>,
-    selection_max_frames: Option<usize>,
-) -> serde_json::Value {
-    reaper_clipboard::paste_reaper_clipboard(
-        state.inner(),
-        selection_start_frame,
-        selection_max_frames,
-    )
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn has_reaper_clipboard() -> serde_json::Value {
-    serde_json::json!({
-        "ok": true,
-        "available": reaper_clipboard::has_reaper_clipboard(),
-    })
-}
-
-// ===================== cache =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn clear_cache(state: State<'_, AppState>) -> Result<u64, String> {
-    cache::clear_cache(state)
-}
-
-// ===================== processor_caps =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_processor_params(algo: String) -> Vec<processor_caps::ParamDescriptorDto> {
-    processor_caps::get_processor_params(algo)
-}
-
-// ===================== midi =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_midi_tracks(
-    state: State<'_, AppState>,
-    midi_path: String,
-    clipboard_guid: Option<String>,
-) -> serde_json::Value {
-    midi::get_midi_tracks(state.inner(), midi_path, clipboard_guid)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn read_midi_clipboard_to_memory(state: State<'_, AppState>) -> serde_json::Value {
-    midi::read_midi_clipboard_to_memory(state.inner())
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn import_midi_to_pitch(
-    state: State<'_, AppState>,
-    midi_path: String,
-    track_indices: Vec<usize>,
-    selection_start_frame: Option<usize>,
-    selection_max_frames: Option<usize>,
-    fill_gaps: Option<bool>,
-    note_bpm_mode: Option<String>,
-    specified_bpm: Option<f64>,
-    import_midi_bpm_as_project: Option<bool>,
-    clipboard_guid: Option<String>,
-    close_leading_gap: Option<bool>,
-) -> serde_json::Value {
-    midi::import_midi_to_pitch(
-        state.inner(),
-        midi_path,
-        track_indices,
-        selection_start_frame,
-        selection_max_frames,
-        fill_gaps,
-        note_bpm_mode,
-        specified_bpm,
-        import_midi_bpm_as_project,
-        clipboard_guid,
-        close_leading_gap,
-    )
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn import_midi_as_clip(
-    state: State<'_, AppState>,
-    midi_path: String,
-    track_indices: Vec<usize>,
-    track_id: Option<String>,
-    start_sec: f64,
-    fill_gaps: Option<bool>,
-    multi_track_merge: Option<bool>,
-    note_bpm_mode: Option<String>,
-    specified_bpm: Option<f64>,
-    import_midi_bpm_as_project: Option<bool>,
-    clipboard_guid: Option<String>,
-    close_leading_gap: Option<bool>,
-    import_midi_as_tempo_map: Option<bool>,
-    import_midi_tempo: Option<bool>,
-    import_midi_time_signature: Option<bool>,
-    import_midi_key_signature: Option<bool>,
-) -> crate::models::TimelineStatePayload {
-    midi::import_midi_as_clip(
-        state.inner(),
-        midi_path,
-        track_indices,
-        track_id,
-        start_sec,
-        fill_gaps,
-        multi_track_merge,
-        note_bpm_mode,
-        specified_bpm,
-        import_midi_bpm_as_project,
-        clipboard_guid,
-        close_leading_gap,
-        import_midi_as_tempo_map,
-        import_midi_tempo,
-        import_midi_time_signature,
-        import_midi_key_signature,
-    )
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn replace_midi_clip_data(
-    state: State<'_, AppState>,
-    clip_id: String,
-    midi_path: String,
-    track_indices: Vec<usize>,
-    fill_gaps: Option<bool>,
-    note_bpm_mode: Option<String>,
-    specified_bpm: Option<f64>,
-    import_midi_bpm_as_project: Option<bool>,
-    clipboard_guid: Option<String>,
-    close_leading_gap: Option<bool>,
-) -> crate::models::TimelineStatePayload {
-    midi::replace_midi_clip_data(
-        state.inner(),
-        clip_id,
-        midi_path,
-        track_indices,
-        fill_gaps,
-        note_bpm_mode,
-        specified_bpm,
-        import_midi_bpm_as_project,
-        clipboard_guid,
-        close_leading_gap,
-    )
-}
-
-// ===================== midi_export =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn export_pitch_to_midi(
-    state: State<'_, AppState>,
-    request: midi_export::MidiExportRequest,
-) -> serde_json::Value {
-    midi_export::export_pitch_to_midi(state.inner(), request)
-}
-
-// ===================== ui_settings =====================
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn get_ui_settings(state: State<'_, AppState>) -> crate::config::UiSettings {
-    ui_settings::get_ui_settings(state)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn save_ui_settings(
-    state: State<'_, AppState>,
-    settings: serde_json::Value,
-) -> serde_json::Value {
-    ui_settings::save_ui_settings(state, settings)
-}

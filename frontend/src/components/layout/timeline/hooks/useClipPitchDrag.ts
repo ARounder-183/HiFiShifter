@@ -1,5 +1,5 @@
-import { useCallback, useRef, useState } from "react";
-import { registerDragAbort } from "../gestureFocusGuard";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { registerDragAbort } from "../../../../utils/gestureFocusGuard";
 import type { AppDispatch } from "../../../../app/store";
 import type { SessionState } from "../../../../features/session/sessionSlice";
 import { bumpParamsEpoch } from "../../../../features/session/sessionSlice";
@@ -8,8 +8,13 @@ import { webApi } from "../../../../services/webviewApi";
 import type { ClipInfo } from "../../../../features/session/sessionTypes";
 import type { Keybinding } from "../../../../features/keybindings/types";
 import { isModifierActive } from "../../../../features/keybindings/keybindingsSlice";
-import { advanceFineAxisDrag, type FineAxisDragState } from "../fineAxisDrag";
+import { advanceFineAxisDrag, type FineAxisDragState } from "../../../../utils/fineAxisDrag";
 import { computePitchDragCents, shiftPitchFrames } from "../clipPitchDrag";
+import {
+    beginParamUndoGroup,
+    endParamUndoGroup,
+    type ParamUndoLease,
+} from "../../pianoRoll/withParamUndoGroup";
 
 /** 后端预览下发节流间隔（与淡化拖拽的远程同步节奏一致）。 */
 const PITCH_DRAG_SEND_INTERVAL_MS = 120;
@@ -36,6 +41,10 @@ interface ClipPitchDragState {
     lastSentAt: number;
     sendTimer: number | null;
     sendChain: Promise<unknown>;
+    /** 是否已派发 selectClipParamRange（拖拽发生 → 选区定在 Clip 首尾）。 */
+    selectionApplied: boolean;
+    /** 上次实时预览派发的音分（变化才派发，避免事件刷屏）。 */
+    publishedCents: number | null;
 }
 
 /**
@@ -65,6 +74,14 @@ export function useClipPitchDrag(deps: {
     const { sessionRef, dispatch, fineAdjustKb, formatDragTooltip } = deps;
     const [pitchDragTooltip, setPitchDragTooltip] = useState<PitchDragTooltip | null>(null);
     const dragRef = useRef<ClipPitchDragState | null>(null);
+    /** 挂起中的 ToolTips rAF 取消器（手势收尾 / 卸载兜底）。 */
+    const cancelTooltipRafRef = useRef<(() => void) | null>(null);
+
+    useEffect(() => {
+        return () => {
+            cancelTooltipRafRef.current?.();
+        };
+    }, []);
 
     const startClipPitchDrag = useCallback(
         (e: React.PointerEvent, clipId: string) => {
@@ -111,10 +128,42 @@ export function useClipPitchDrag(deps: {
                 lastSentAt: 0,
                 sendTimer: null,
                 sendChain: Promise.resolve(),
+                selectionApplied: false,
+                publishedCents: null,
             };
             dragRef.current = state;
 
             let finalized = false;
+
+            // 指针事件频率（125-1000Hz）远高于显示刷新率；ToolTips 状态提升在
+            // TimelinePanel（数千行）里，逐事件 setState 会让整面板每帧多次重渲染。
+            // 与 useClipDrag 的 scheduleMove / useEditDrag 的 ticking 同一口径：
+            // 只保留最后一个事件，rAF 合并到每帧一次。
+            let tooltipRaf = 0;
+            let latestTooltipCents = 0;
+            let latestTooltipX = 0;
+            let latestTooltipY = 0;
+            const scheduleTooltip = (cents: number, clientX: number, clientY: number) => {
+                latestTooltipCents = cents;
+                latestTooltipX = clientX;
+                latestTooltipY = clientY;
+                if (tooltipRaf !== 0) return;
+                tooltipRaf = requestAnimationFrame(() => {
+                    tooltipRaf = 0;
+                    if (dragRef.current !== state) return;
+                    setPitchDragTooltip({
+                        text: formatDragTooltip(latestTooltipCents),
+                        position: { x: latestTooltipX, y: latestTooltipY },
+                    });
+                });
+            };
+            const cancelTooltipRaf = () => {
+                if (tooltipRaf !== 0) {
+                    cancelAnimationFrame(tooltipRaf);
+                    tooltipRaf = 0;
+                }
+            };
+            cancelTooltipRafRef.current = cancelTooltipRaf;
 
             // ── undo group（惰性开启）────────────────────────────────
             // 预览写入（checkpoint:false）会**真实改动后端参数帧**；若最终
@@ -123,12 +172,16 @@ export function useClipPitchDrag(deps: {
             // 快照 = 拖拽前状态；最终写入留在组内（checkpoint:false），
             // 收尾时关闭 —— 整个拖拽 = 单个撤销步，且零位移点击不开组、
             // 不产生死撤销步。
-            let undoGroupPromise: Promise<unknown> | null = null;
+            // 【走共享的开合计数】拖拽期间还可能夹着别的命令（例如拖拽中途
+            // 触发的参数块写入）。共享计数保证"内层不会把外层的组提前关掉"，
+            // 也保证收组一定与开组配对。
+            let undoLease: ParamUndoLease | null = null;
             const ensureUndoGroup = (): Promise<unknown> => {
-                if (!undoGroupPromise) {
-                    undoGroupPromise = webApi.beginUndoGroup();
+                if (!undoLease) {
+                    undoLease = beginParamUndoGroup("param_curve");
                 }
-                return undoGroupPromise;
+                // 排在上一笔手势后面时，写入必须等本笔 begin 真的发出（通道保序）。
+                return undoLease.queued ?? Promise.resolve();
             };
 
             const scheduleSend = () => {
@@ -152,16 +205,43 @@ export function useClipPitchDrag(deps: {
                                 state.startFrame,
                                 values,
                                 false,
+                                new Array<boolean>(values.length).fill(true),
                             ),
                         )
-                        .catch(() => undefined);
+                        .then((result) => {
+                            if (!result?.ok) throw new Error("pitch drag preview rejected");
+                        })
+                        .catch(() => {
+                            /*
+                             * 预览没落库时不能让 `sentCents` 继续冒充"已发送"：
+                             * 收尾比较 `currentCents !== sentCents` 会因此跳过最终
+                             * 写入，后端永久停在旧曲线。置 NaN 强制收尾重写。
+                             */
+                            state.sentCents = Number.NaN;
+                        });
                 }, wait);
             };
 
             const teardown = () => {
+                cancelTooltipRaf();
                 window.removeEventListener("pointermove", onMove, true);
                 window.removeEventListener("pointerup", onUp, true);
                 window.removeEventListener("pointercancel", onUp, true);
+            };
+
+            // 提交桥：把最终偏移回灌给参数编辑器（paramView 就地更新 + 清除
+            // 实时覆盖层）。cents 为 0 时等价于"清除预览、回到基准"—— 用于
+            // 基准帧获取失败等无后端写入的收尾路径。
+            const publishCommit = (cents: number) => {
+                window.dispatchEvent(
+                    new CustomEvent("hifi:pitchDragCommit", {
+                        detail: {
+                            cents,
+                            startFrame: state.startFrame,
+                            frameCount: state.frameCount,
+                        },
+                    }),
+                );
             };
 
             function onMove(ev: PointerEvent) {
@@ -182,10 +262,31 @@ export function useClipPitchDrag(deps: {
                 );
                 const cents = computePitchDragCents(adjustedY - st.startClientY);
                 st.currentCents = cents;
-                setPitchDragTooltip({
-                    text: formatDragTooltip(cents),
-                    position: { x: ev.clientX, y: ev.clientY },
-                });
+                scheduleTooltip(cents, ev.clientX, ev.clientY);
+                // 拖拽发生：把参数编辑器选区定在 Clip 首尾（与时间轴右键手势同一
+                // 操作），交互焦点（复制/剪切路由与活动表面）随之切到参数侧。
+                if (!st.selectionApplied) {
+                    st.selectionApplied = true;
+                    window.dispatchEvent(
+                        new CustomEvent("hifi:editOp", {
+                            detail: { op: "selectClipParamRange", clipId: st.clipId },
+                        }),
+                    );
+                }
+                // 实时预览桥：把音分偏移推给参数编辑器，画布立即渲染拖拽
+                // 结果（音分不变时跳过，避免事件刷屏）。
+                if (st.publishedCents !== st.currentCents) {
+                    st.publishedCents = st.currentCents;
+                    window.dispatchEvent(
+                        new CustomEvent("hifi:pitchDragPreview", {
+                            detail: {
+                                cents: st.currentCents,
+                                startFrame: st.startFrame,
+                                frameCount: st.frameCount,
+                            },
+                        }),
+                    );
+                }
                 scheduleSend();
             }
 
@@ -202,30 +303,42 @@ export function useClipPitchDrag(deps: {
                     st.sendTimer = null;
                 }
                 setPitchDragTooltip(null);
-                // 未产生偏移或基准帧未就绪：无变更，不落盘（也未开组）。
-                if (!st.base || st.currentCents === 0) return;
+                // 最终结果回灌参数编辑器（清除实时覆盖层并就地把最终偏移
+                // 应用到 paramView，与随后的 epoch 重取数无缝衔接）。
+                // 基准帧未就绪（获取失败）时以 0 偏移收尾：清除预览、回到
+                // 基准，后端未被写入，保持一致。
+                publishCommit(st.base ? st.currentCents : 0);
+                // 基准帧未就绪：从未写入后端、也不可能开组，直接收尾。
+                //
+                // 【不能按 currentCents===0 早退】拖回原点（currentCents===0）
+                // 时后端仍停在最后一个非零预览，且惰性 undo group 已在首次预览
+                // 时打开——此时必须等待在途写入、写回最终值（含 0）并关闭组，
+                // 否则 suppress_checkpoints 永久置位，后续撤销点全被吞掉。
+                if (!st.base) return;
                 try {
                     await st.sendChain;
                     // 最终提交留在 undo group 内（checkpoint:false）：
                     // 组快照（拖拽前）+ 全部预览写入 = 单个撤销步。
-                    await webApi.setParamFrames(
-                        st.rootTrackId,
-                        "pitch",
-                        st.startFrame,
-                        shiftPitchFrames(st.base, st.currentCents / 100),
-                        false,
-                    );
+                    // 末次预览已等于最终值时无需重复写入；currentCents 为 0
+                    // （拖回原点）时必须显式写回，否则音频与 UI 分叉。
+                    if (st.currentCents !== st.sentCents) {
+                        const finalValues = shiftPitchFrames(st.base, st.currentCents / 100);
+                        const writeResult = await webApi.setParamFrames(
+                            st.rootTrackId,
+                            "pitch",
+                            st.startFrame,
+                            finalValues,
+                            false,
+                            new Array<boolean>(finalValues.length).fill(true),
+                        );
+                        if (!writeResult?.ok) throw new Error("pitch drag commit rejected");
+                    }
                 } catch {
                     // 后端写入失败时保留现状；epoch 仍需推进以让编辑器回读。
                 } finally {
-                    if (undoGroupPromise) {
+                    if (undoLease) {
                         try {
-                            await undoGroupPromise;
-                        } catch {
-                            // ignore
-                        }
-                        try {
-                            await webApi.endUndoGroup();
+                            await endParamUndoGroup(undoLease);
                         } catch {
                             // 收尾失败不影响下一次拖拽（组已尽力关闭）。
                         }
@@ -290,6 +403,8 @@ export function useClipPitchDrag(deps: {
                         unregisterAbort();
                         teardown();
                         setPitchDragTooltip(null);
+                        // 清除已派发的实时预览（回到基准）。
+                        publishCommit(0);
                         return;
                     }
                     state.base = (res.edit ?? []).map((v) => Number(v) || 0);
@@ -297,8 +412,15 @@ export function useClipPitchDrag(deps: {
                 } catch {
                     if (dragRef.current === state) {
                         dragRef.current = null;
+                        // 与上方 !res.ok 分支对齐：一次性 abort 闭包必须注销，
+                        // 否则残留在 gestureFocusGuard 的活动集合里（每次
+                        // blur 空跑且无法释放）。
+                        finalized = true;
+                        unregisterAbort();
                         teardown();
                         setPitchDragTooltip(null);
+                        // 清除已派发的实时预览（回到基准）。
+                        publishCommit(0);
                     }
                 }
             })();

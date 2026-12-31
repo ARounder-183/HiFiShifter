@@ -119,6 +119,12 @@ pub enum CapturePlan {
         sample_rate: u32,
         channels: u16,
     },
+    // 【为什么非 Windows/Linux 放行 dead_code】`Application` 是"捕获**另一个应用**的声音"，只有
+    // Windows（WASAPI 进程回环）与 Linux（PipeWire 节点）有对应引擎；macOS 与移动端的
+    // `run_application_capture` 直接回 `recording_error_app_capture_unsupported`，
+    // 因此这个变体的载荷在这些目标上"构造得出、无人读取"。放行的是**载荷字段**，
+    // 不是逻辑 —— 变体本身仍然参与匹配，用户选择该模式时照样拿到明确的错误码。
+    #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
     Application {
         pid: u32,
         sample_rate: u32,
@@ -212,7 +218,7 @@ pub fn run_capture(
             if let Some(queue) = ctx.monitor_queue.clone() {
                 match build_monitor_stream(&output_device, queue) {
                     Ok(stream) => monitor_stream = Some(stream),
-                    Err(err) => eprintln!("[recording] monitor unavailable: {err}"),
+                    Err(err) => log::warn!("[recording] monitor unavailable: {err}"),
                 }
             }
         }
@@ -322,9 +328,10 @@ fn run_cpal_input(
     let (config, sample_format) = pick_input_config(&device, sample_rate, channels, is_loopback)?;
     let channels_in = config.channels as usize;
     let channels_out = channels as usize;
-    let resampler = if config.sample_rate.0 != sample_rate {
+    // cpal 0.18：`SampleRate` 是 `u32` 的类型别名，字段访问 `.0` 不再存在。
+    let resampler = if config.sample_rate != sample_rate {
         Some(RateConverter::new(
-            config.sample_rate.0,
+            config.sample_rate,
             sample_rate,
             channels_out,
             channels_out,
@@ -333,14 +340,19 @@ fn run_cpal_input(
         None
     };
     let resampler = Arc::new(Mutex::new(resampler));
-    let err_callback = |err: cpal::StreamError| {
-        eprintln!("[recording] input stream error: {err}");
+    let err_callback = |err: cpal::Error| {
+        log_error_limited!("[recording] input stream error: {err}");
     };
     let capture_ctx = ctx.clone();
     let capture_resampler = resampler.clone();
+    // 【音频回调里不能打日志】限流日志要格式化 + 全局表，不是实时安全的；回调里
+    // 只做一次原子递增，退出时由非实时线程统一报告。丢包本身仍保留录音（带洞的
+    // take 比删掉整段有用），但"为什么有洞"必须能在日志里查到。
+    let resample_failures = Arc::new(AtomicU32::new(0));
+    let capture_failures = resample_failures.clone();
     let stream = device
         .build_input_stream_raw(
-            &config,
+            config,
             sample_format,
             move |data: &cpal::Data, _: &cpal::InputCallbackInfo| {
                 let samples = decode_input_data(data, channels_in, channels_out);
@@ -351,8 +363,11 @@ fn run_cpal_input(
                     .lock()
                     .unwrap_or_else(|err| err.into_inner());
                 if let Some(converter) = guard.as_mut() {
-                    if let Ok(out) = converter.push_interleaved(&samples, channels_out) {
-                        capture_ctx.push(&out);
+                    match converter.push_interleaved(&samples, channels_out) {
+                        Ok(out) => capture_ctx.push(&out),
+                        Err(_) => {
+                            capture_failures.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                 } else {
                     capture_ctx.push(&samples);
@@ -371,6 +386,10 @@ fn run_cpal_input(
         std::thread::sleep(Duration::from_millis(10));
     }
     drop(stream);
+    let failures = resample_failures.load(Ordering::Relaxed);
+    if failures > 0 {
+        log_error_limited!("[recording] input resampler dropped {failures} packet(s)");
+    }
     // Flush whatever is still sitting in the resampler so the final ~20 ms of
     // audio is not lost.
     if let Ok(mut guard) = resampler.lock() {
@@ -398,8 +417,10 @@ fn resolve_input_device(source: &str) -> Result<cpal::Device, String> {
         .input_devices()
         .map_err(|_| "recording_error_enumeration".to_string())?;
     for device in devices {
-        if let Ok(device_name) = device.name() {
-            if device_name == name {
+        // cpal 0.18：`Device::name()` 换成 `description()`，名称经
+        // `DeviceDescription::name()` 取（同样是人类可读名）。
+        if let Ok(description) = device.description() {
+            if description.name() == name {
                 return Ok(device);
             }
         }
@@ -420,8 +441,10 @@ fn resolve_loopback_device(device_id: &str) -> Result<cpal::Device, String> {
         .output_devices()
         .map_err(|_| "recording_error_enumeration".to_string())?;
     for device in devices {
-        if let Ok(device_name) = device.name() {
-            if device_name == name {
+        // cpal 0.18：`Device::name()` 换成 `description()`，名称经
+        // `DeviceDescription::name()` 取（同样是人类可读名）。
+        if let Ok(description) = device.description() {
+            if description.name() == name {
                 return Ok(device);
             }
         }
@@ -435,7 +458,8 @@ fn pick_input_config(
     channels: u16,
     is_loopback: bool,
 ) -> Result<(cpal::StreamConfig, SampleFormat), String> {
-    let want_rate = cpal::SampleRate(sample_rate);
+    // cpal 0.18：`SampleRate` 是 `u32` 别名，不再是 newtype。
+    let want_rate = sample_rate;
     let mut fallback: Option<(cpal::StreamConfig, SampleFormat)> = None;
 
     if is_loopback {
@@ -501,11 +525,9 @@ fn decode_input_data(data: &cpal::Data, channels_in: usize, channels_out: usize)
         Some(samples.iter().map(|s| s.to_float_sample() as f32).collect())
     } else if let Some(samples) = data.as_slice::<u64>() {
         Some(samples.iter().map(|s| s.to_float_sample() as f32).collect())
-    } else if let Some(samples) = data.as_slice::<f64>() {
-        Some(samples.iter().map(|s| s.to_float_sample() as f32).collect())
     } else {
-        // Unsupported sample format: stay silent to avoid feeding garbage.
-        None
+        data.as_slice::<f64>()
+            .map(|samples| samples.iter().map(|s| s.to_float_sample() as f32).collect())
     };
     decoded
         .map(|samples| convert_channels(&samples, channels_in, channels_out))
@@ -578,7 +600,7 @@ pub(super) fn convert_channels(
 /// High-quality rate conversion used when the capture device cannot deliver
 /// the requested sample rate (cpal paths and the WASAPI fallback).
 pub(super) struct RateConverter {
-    resampler: rubato::SincFixedIn<f32>,
+    resampler: rubato::Async<f32>,
     buffers: Vec<VecDeque<f32>>,
     channels_out: usize,
 }
@@ -592,14 +614,25 @@ impl RateConverter {
     ) -> Result<Self, String> {
         let params = rubato::SincInterpolationParameters {
             sinc_len: 128,
-            f_cutoff: 0.95,
+            // rubato 5 起 `f_cutoff` 是 `Option`：`None` 让重采样器按滤波器长度
+            // 自动选截止频率（官方推荐）。这里保留 0.15 时代显式写下的 0.95，
+            // 以免悄悄改变既有音色。
+            f_cutoff: Some(0.95),
             oversampling_factor: 256,
             interpolation: rubato::SincInterpolationType::Nearest,
             window: rubato::WindowFunction::BlackmanHarris2,
         };
         let ratio = rate_out as f64 / rate_in as f64;
-        let resampler = rubato::SincFixedIn::<f32>::new(ratio, 2.0, params, 1024, channels_in)
-            .map_err(|e| format!("recording_error_resampler:{e}"))?;
+        // rubato 5 把 `SincFixedIn` 并入 `Async`：输入帧数固定 = `FixedAsync::Input`。
+        let resampler = rubato::Async::<f32>::new_sinc(
+            ratio,
+            2.0,
+            &params,
+            1024,
+            channels_in,
+            rubato::FixedAsync::Input,
+        )
+        .map_err(|e| format!("recording_error_resampler:{e}"))?;
         Ok(Self {
             resampler,
             buffers: vec![VecDeque::new(); channels_in],
@@ -615,24 +648,15 @@ impl RateConverter {
         for (index, sample) in samples.iter().enumerate() {
             self.buffers[index % channels_in].push_back(*sample);
         }
+        let channels_out = self.channels_out;
         let mut out = Vec::new();
         loop {
             let needed = rubato::Resampler::input_frames_next(&self.resampler);
             if needed == 0 || self.buffers.iter().any(|buffer| buffer.len() < needed) {
                 break;
             }
-            let mut input = Vec::with_capacity(channels_in);
-            for buffer in self.buffers.iter_mut() {
-                input.push(buffer.drain(..needed).collect::<Vec<f32>>());
-            }
-            let wave = rubato::Resampler::process(&mut self.resampler, &input, None)
-                .map_err(|e| format!("recording_error_resampler:{e}"))?;
-            let out_frames = wave[0].len();
-            for frame in 0..out_frames {
-                for channel in 0..self.channels_out {
-                    out.push(wave[channel][frame]);
-                }
-            }
+            let input = self.drain_chunk(needed);
+            self.resample_into(&input, channels_in, channels_out, &mut out)?;
         }
         Ok(out)
     }
@@ -653,20 +677,54 @@ impl RateConverter {
                 buffer.push_back(0.0);
             }
         }
-        let mut input = Vec::with_capacity(channels_in);
-        for buffer in self.buffers.iter_mut() {
-            input.push(buffer.drain(..needed).collect::<Vec<f32>>());
-        }
+        let input = self.drain_chunk(needed);
         let mut out = Vec::new();
-        if let Ok(wave) = rubato::Resampler::process(&mut self.resampler, &input, None) {
-            let out_frames = wave[0].len();
-            for frame in 0..out_frames {
-                for channel in 0..channels_out {
-                    out.push(wave[channel][frame]);
-                }
-            }
+        // 收尾冲刷失败不能无声：这是最后 ~20 ms 的音频，`let _` 会让它连同
+        // "为什么尾音没了"一起消失（与 push 路径同一条诊断纪律）。
+        if let Err(err) = self.resample_into(&input, channels_in, channels_out, &mut out) {
+            log_error_limited!("[recording] input resampler flush failed: {err}");
         }
         out
+    }
+
+    /// 取走每个声道各 `needed` 帧（planar）。
+    fn drain_chunk(&mut self, needed: usize) -> Vec<Vec<f32>> {
+        self.buffers
+            .iter_mut()
+            .map(|buffer| buffer.drain(..needed).collect::<Vec<f32>>())
+            .collect()
+    }
+
+    /// 喂一批 planar 输入，按 `channels_out` 交织追加到 `out`。
+    ///
+    /// rubato 5 起 `process` 收 `Adapter`（`Vec<Vec<f32>>` 不再直接可用），返回
+    /// 交织的 `InterleavedOwned`；这里显式取前 `channels_out` 个声道，与 0.15
+    /// 时代逐声道取样的语义一致。
+    fn resample_into(
+        &mut self,
+        input: &[Vec<f32>],
+        channels_in: usize,
+        channels_out: usize,
+        out: &mut Vec<f32>,
+    ) -> Result<(), String> {
+        let frames = input.first().map_or(0, Vec::len);
+        let adapter = rubato::audioadapter_buffers::direct::SequentialSliceOfVecs::new(
+            input,
+            channels_in,
+            frames,
+        )
+        .map_err(|e| format!("recording_error_resampler:{e}"))?;
+        let wave = rubato::Resampler::process(&mut self.resampler, &adapter, None)
+            .map_err(|e| format!("recording_error_resampler:{e}"))?;
+        let interleaved = wave.take_data();
+        let channels_in = channels_in.max(1);
+        let out_frames = interleaved.len() / channels_in;
+        for frame in 0..out_frames {
+            for channel in 0..channels_out {
+                out.push(interleaved[frame * channels_in + channel]);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -697,12 +755,12 @@ fn build_monitor_stream(
     queue: Arc<Mutex<VecDeque<f32>>>,
 ) -> Result<cpal::Stream, String> {
     let (config, sample_format) = pick_monitor_config(device)?;
-    let err_callback = |err: cpal::StreamError| {
-        eprintln!("[recording] monitor stream error: {err}");
+    let err_callback = |err: cpal::Error| {
+        log_error_limited!("[recording] monitor stream error: {err}");
     };
     let stream = device
         .build_output_stream_raw(
-            &config,
+            config,
             sample_format,
             move |data: &mut cpal::Data, _: &cpal::OutputCallbackInfo| {
                 if let Some(samples) = data.as_slice_mut::<f32>() {
@@ -746,7 +804,7 @@ fn pick_monitor_config(
                 continue;
             }
             let config = range
-                .try_with_sample_rate(cpal::SampleRate(48_000))
+                .try_with_sample_rate(48_000)
                 .or_else(|| Some(range.with_max_sample_rate()));
             if let Some(config) = config {
                 return Ok((config.into(), SampleFormat::F32));
@@ -774,7 +832,10 @@ pub fn enumerate_devices() -> Vec<AudioDeviceInfo> {
 
     if let Ok(host_inputs) = cpal::default_host().input_devices() {
         for device in host_inputs {
-            let name = device.name().unwrap_or_else(|_| "Unknown".to_string());
+            let name = device
+                .description()
+                .map(|description| description.name().to_string())
+                .unwrap_or_else(|_| "Unknown".to_string());
             devices.push(AudioDeviceInfo {
                 id: format!("input:{name}"),
                 name,
@@ -808,7 +869,10 @@ fn enumerate_cpal_loopback_devices() -> Vec<AudioDeviceInfo> {
     });
     if let Ok(host_outputs) = cpal::default_host().output_devices() {
         for device in host_outputs {
-            let name = device.name().unwrap_or_else(|_| "Unknown".to_string());
+            let name = device
+                .description()
+                .map(|description| description.name().to_string())
+                .unwrap_or_else(|_| "Unknown".to_string());
             devices.push(AudioDeviceInfo {
                 id: format!("loopback:{name}"),
                 name,
@@ -825,7 +889,7 @@ fn enumerate_cpal_loopback_devices() -> Vec<AudioDeviceInfo> {
 pub fn enumerate_applications() -> Vec<AppAudioInfo> {
     #[cfg(target_os = "windows")]
     {
-        return super::wasapi::enumerate_applications();
+        super::wasapi::enumerate_applications()
     }
     #[cfg(target_os = "linux")]
     {
@@ -834,5 +898,58 @@ pub fn enumerate_applications() -> Vec<AppAudioInfo> {
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod rate_converter_tests {
+    use super::RateConverter;
+
+    /// 喂一整秒的恒定输入并冲干净，返回交织输出。
+    fn resample_constant(constant: f32, rate_in: u32, rate_out: u32, channels: usize) -> Vec<f32> {
+        let mut conv =
+            RateConverter::new(rate_in, rate_out, channels, channels).expect("rate converter");
+        let frames_in = rate_in as usize;
+        let interleaved = vec![constant; frames_in * channels];
+        let mut out = conv.push_interleaved(&interleaved, channels).expect("push");
+        out.extend(conv.flush_interleaved(channels, channels));
+        out
+    }
+
+    /// rubato 0.15 → 5.0 是一次 API 重写（`SincFixedIn` → `Async::new_sinc`，
+    /// `process` 改收 `Adapter` 且返回交织缓冲）。这条测试把重采样行为钉住：
+    /// 恒定输入必须还原成同一常量（sinc 滤波器直流增益为 1）。若声道交织或适配器
+    /// 接线错了，中段会出现错位/串声 —— 而录制回退路径没有别的自动化覆盖。
+    #[test]
+    fn rate_converter_preserves_a_constant_signal() {
+        let channels = 2usize;
+        let out = resample_constant(0.25, 48_000, 44_100, channels);
+        assert!(!out.is_empty(), "重采样不得为空");
+        let frames_out = out.len() / channels;
+        // 跳过滤波器延迟影响的头尾，中段应还原为同一常量。
+        for frame in (frames_out / 4)..(frames_out * 3 / 4) {
+            for ch in 0..channels {
+                let v = out[frame * channels + ch];
+                assert!(
+                    (v - 0.25).abs() < 1e-3,
+                    "frame {frame} ch {ch}: {v}（期望 0.25）"
+                );
+            }
+        }
+    }
+
+    /// 输出帧数应约等于输入帧数 × 比率（滤波延迟造成少量偏差）。
+    #[test]
+    fn rate_converter_resamples_at_the_requested_ratio() {
+        let channels = 2usize;
+        let frames_in = 48_000usize;
+        let out = resample_constant(0.0, 48_000, 44_100, channels);
+        let frames_out = out.len() / channels;
+        let expected = (frames_in as f64 * 44_100.0 / 48_000.0).round() as usize;
+        let tolerance = expected / 50 + 512;
+        assert!(
+            frames_out.abs_diff(expected) <= tolerance,
+            "输出 {frames_out} 帧应接近 {expected} 帧（±{tolerance}）"
+        );
     }
 }

@@ -1,0 +1,12 @@
+# Built-in flow: add sinusoidal vibrato to the pitch contour.
+param rate_hz number = 5.5 [0.1..30]
+param depth number = 0.25 [0..12]
+param fade_sec number = 0.045 [0..10]
+
+var vib_fade = min($fade_sec, input.duration_sec * 0.20)
+var vib_start = min($vib_fade, input.duration_sec * 0.20)
+var vib_end = max($vib_start, input.duration_sec * 0.80)
+
+step vibrato rate_hz=$rate_hz depth=$depth attack_sec=$vib_fade release_sec=$vib_fade start_sec=$vib_start end_sec=$vib_end phase_deg=90
+
+output peak_guard_dbfs=-1

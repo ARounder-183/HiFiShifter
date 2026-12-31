@@ -19,6 +19,7 @@
  */
 
 import { waveformApi } from "../services/api/waveform";
+import { effectiveChannels, normalizeChannelMode } from "./channelMode";
 import { decodeWaveformFromBase64, type WaveformMipmapBinary } from "./waveformBinaryCodec";
 import {
     wfDiag_poolAcquire,
@@ -26,11 +27,9 @@ import {
     wfDiag_poolRegister,
     wfDiag_setMipmapSizeFn,
 } from "./waveformDebug";
+import { frontendLog } from "../services/frontendLog";
 
 // ============== 常量 ==============
-
-/** 三级 mipmap 的除数因子 */
-const DIV_FACTORS = [16, 512, 4096] as const;
 
 /**
  * "尚未就绪"重试冷却（毫秒）。
@@ -51,6 +50,26 @@ const SPP_HYSTERESIS_EXIT_SCALE = 0.75;
 const LEVEL_COUNT = 3;
 
 /**
+ * "尚未就绪"自动重试次数上限。
+ *
+ * 后端 `get_or_compute_waveform_peaks_v2` 是**同步阻塞**的：调用即出结果，
+ * 不存在"稍后再来"的中间态，且只有被调用时才会 emit
+ * `waveform_analysis_progress`。于是存在一个死锁：
+ *
+ *   首次请求早于后端就绪 → 拿到空串 → 前端进入 3 秒冷却并等待 refresh()；
+ *   而 refresh() 只能由后端的进度事件驱动，后端又只在**被调用**时才 emit；
+ *   冷却期内前端不会再调用 → 事件永不到达 → refresh() 永不触发。
+ *
+ * 结果就是"波形分析完了却仍然空白，非要用户滚动/缩放才出现"——用户手势是
+ * 唯一能重新触发 getPeaks() 的力量，而且还得等冷却过去（这正是"只有水平
+ * 放得足够大才会加载"的由来）。
+ *
+ * 因此冷却不能是终端态：必须由本模块自己排一次重试，把"等外部事件"改成
+ * "自己回头再问一次"。上限用于兜住真正缺失的文件（否则会无限重试）。
+ */
+const NOT_READY_MAX_RETRY = 5;
+
+/**
  * 文件级 mipmap 缓存的最大 backing-store 字节数。
  *
  * 每个 entry 包含三级 Float32Array，单首 5 分钟立体声歌曲约占数 MB。
@@ -58,18 +77,58 @@ const LEVEL_COUNT = 3;
  */
 const MAX_CACHE_BYTES = 192 * 1024 * 1024;
 
+/**
+ * 空切片的共享零长度视图。
+ *
+ * getSlice / getSliceFromPeaks 在空时间区间上此前每次 `new Float32Array(0)`
+ * ×2（getResampledSlice 的空 interleaved 再 +1）——高频重绘路径上是纯粹的
+ * 年轻代垃圾分配。切片的既有语义就是只读（subarray 视图直通缓存数据，
+ * 调用方从未原地写入），共享同一常量安全。
+ */
+const EMPTY_F32 = new Float32Array(0);
+
 // ============== 类型 ==============
 
 /** 单级 peaks 数据 */
 export interface LevelPeaks {
-    /** 最小值数组 */
+    /**
+     * 跨声道合并包络（逐峰值取各声道 min 的最小值 / max 的最大值）。
+     * 单声道文件即原始数据；立体声文件为合并视图（兼容所有单带消费者）。
+     */
     min: Float32Array;
-    /** 最大值数组 */
     max: Float32Array;
     /** 该级别的除数因子 */
     divisionFactor: number;
     /** 采样率 */
     sampleRate: number;
+    /** 声道数（v2 协议携带；v1 数据视为 1） */
+    channels: 1 | 2;
+    /** 声道 0 的 min/max 视图（零拷贝） */
+    ch0Min: Float32Array;
+    ch0Max: Float32Array;
+    /** 声道 1 的 min/max 视图（单声道时与 ch0 同引用） */
+    ch1Min: Float32Array;
+    ch1Max: Float32Array;
+    /** 零拷贝视图钉住的整个后端 buffer 的字节数（见 waveformBinaryCodec 的说明） */
+    backingBytes: number;
+}
+
+/**
+ * 一份峰值数据的**真实驻留**字节数：零拷贝视图钉住的 backing buffer + 跨声道
+ * 合并包络的两份拷贝（仅立体声 v2 存在拷贝：`min !== ch0Min` 即有拷贝）。
+ *
+ * 【为什么不用 min/max 两份直接相加】ch* 视图钉住整个 buffer：立体声每桶实际
+ * 驻留 ≈ 24N+，只数 8N 会让 192MB 的 LRU 预算实际放行 ~3 倍内存。
+ */
+function residencyBytes(peaks: {
+    min: Float32Array;
+    max: Float32Array;
+    ch0Min: Float32Array;
+    backingBytes: number;
+}): number {
+    const mergedCopies =
+        peaks.min !== peaks.ch0Min ? peaks.min.byteLength + peaks.max.byteLength : 0;
+    return peaks.backingBytes + mergedCopies;
 }
 
 export type WaveformMipmapLevel = 0 | 1 | 2;
@@ -91,11 +150,40 @@ interface FileMipmapCache {
 /** 加载状态回调 */
 export type LoadCallback = (
     sourcePath: string,
-    status: "loading" | "done" | "error",
+    status: "loading" | "done" | "error" | "evicted",
     error?: string,
 ) => void;
 
 // ============== 核心实现 ==============
+
+/**
+ * 后端回答"这条源还没被本会话授权"（旧后端用错误表达"还没轮到"）。
+ *
+ * 【为什么按字符串判】协议没有错误码，只有一句话；这句话是 `check_source` 的固定
+ * 返回。新后端已经改用空载荷表达同一件事，这条分支只为旧后端兜底 —— 但它必须存在，
+ * 否则一次版本错配就足以让波形永久消失。
+ */
+function isSourceNotAuthorizedYet(message: string): boolean {
+    return message.includes("not authorized by this ARA session");
+}
+
+/**
+ * 后端回答「这一级的整级载荷超过了出站预算」（`waveform_mipmap_too_large`）。
+ *
+ * 【为什么必须与「损坏」分开】超限不是这条源有问题，而是这一级太细：332 s 的
+ * 立体声素材在 L0 是 14.7 MB 二进制、base64 之后 19.6 MB，**结构上**不可能塞进
+ * 8 MiB 的出站预算。把它按损坏处理会让用户在那个缩放级别下**永远**看不到波形。
+ * 正确的处置是记住这一级不可用，然后**降到粗一级**—— 波形会以更粗的分辨率出现，
+ * 而不是整段消失。
+ *
+ * 【新后端已经自己降级了】`get_waveform_mipmap_binary` 现在从请求的那一级开始逐级
+ * 变粗，直到放得下；载荷自带 `level` / `division_factor` 头，所以"请求 L0 拿到 L1"
+ * 只是更粗，不会错位。于是这条分支只剩两种情形：连**最粗一级**都放不下（终态），
+ * 以及旧后端。两条都必须留着——否则一次版本错配就让波形消失。
+ */
+function isMipmapPayloadTooLarge(message: string): boolean {
+    return message.includes("waveform_mipmap_too_large");
+}
 
 class WaveformMipmapStoreImpl {
     /** sourcePath → FileMipmapCache */
@@ -124,11 +212,51 @@ class WaveformMipmapStoreImpl {
     /** 池的最大容量（条目数） */
     private static readonly POOL_MAX = 32;
 
+    /**
+     * 缓存代次（全局）：仅 `clear()` 递增 —— 全局作废时所有在途响应一律丢弃。
+     */
+    private globalGeneration = 0;
+
+    /**
+     * 缓存代次（按文件）：仅 `invalidate(sourcePath)` 递增。
+     *
+     * 【为什么必须按文件记账，而不是一个全局代次】
+     * `invalidate()` 是**单文件**语义（换源 / 重算某一个文件）。而打开工程
+     * 或导入音频时，后端会为每个文件各发一次 `waveform_analysis_progress`
+     * done/cached → `refresh()` → `invalidate()`。若代次是全局的，第 k 个
+     * 文件的 invalidate 会把前 k−1 个文件**正在途**的响应一并作废；那些
+     * 文件既没有新请求、也没有任何通知，波形面不会重绘 —— 波形一直空白，
+     * 直到用户滚动/缩放触发全量重建才重新取数。多文件工程/批量导入时每个
+     * 文件都会互相踩，症状因此"更严重"。
+     *
+     * 按文件记账后，作废严格限定在真正被 invalidate 的那一个文件。
+     */
+    private pathGenerations = new Map<string, number>();
+
+    /**
+     * "尚未就绪"自动重试的定时器与已尝试次数，key = `${path}|${level}`。
+     *
+     * 用途见 NOT_READY_MAX_RETRY 的说明：把冷却从终端态改成自愈态。
+     */
+    private notReadyTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    private notReadyAttempts = new Map<string, number>();
+
+    /**
+     * 在途请求的作废令牌：全局代次 + 该文件代次。
+     *
+     * 发起前取值、响应后比对，不一致即表示该响应属于已被作废的旧缓存。
+     */
+    private loadToken(sourcePath: string): string {
+        return `${this.globalGeneration}|${this.pathGenerations.get(sourcePath) ?? 0}`;
+    }
+
     private acquireInterleaved(minLen: number): Float32Array {
         for (let i = 0; i < this.interleavedPool.length; i++) {
             if (this.interleavedPool[i].buffer.byteLength / 4 >= minLen) {
                 const buf = this.interleavedPool[i];
                 this.interleavedPool.splice(i, 1);
+                // 取出即收回所有权标记：该 buffer 可被再次 release 归还。
+                this.pooledInterleavedBuffers.delete(buf.buffer);
                 wfDiag_poolAcquire("interleaved", true);
                 return new Float32Array(buf.buffer, 0, minLen);
             }
@@ -137,10 +265,19 @@ class WaveformMipmapStoreImpl {
         return new Float32Array(minLen);
     }
 
+    /**
+     * 已入池 buffer 的所有权标记：同一视图双重归还会让池里出现两份共享
+     * 同一 backing buffer 的条目，后续两次 acquire 返回互相覆盖的视图。
+     * WeakSet O(1) 查重，不阻止 buffer 被 GC。
+     */
+    private pooledInterleavedBuffers = new WeakSet<ArrayBufferLike>();
+
     releaseInterleaved(buf: Float32Array): void {
-        const accepted =
+        const capacityOk =
             buf.length > 0 && this.interleavedPool.length < WaveformMipmapStoreImpl.POOL_MAX;
+        const accepted = capacityOk && !this.pooledInterleavedBuffers.has(buf.buffer);
         if (accepted) {
+            this.pooledInterleavedBuffers.add(buf.buffer);
             this.interleavedPool.push(new Float32Array(buf.buffer));
         }
         wfDiag_poolRelease("interleaved", accepted);
@@ -194,16 +331,41 @@ class WaveformMipmapStoreImpl {
     }
 
     /**
-     * 当数据超过字节预算时，按 LRU 顺序淘汰最旧的。
-     * 被淘汰条目同步 notify "done" 状态以便 UI 释放任何关联视图缓存（保守做法）。
+     * 当数据超过字节预算时，按 LRU 顺序淘汰最旧的**有字节贡献**的条目。
+     * 被淘汰条目同步 notify "evicted" 状态以便 UI 释放任何关联视图缓存
+     * （几何缓存持有指向被淘汰 buffer 的 subarray 视图，不通知的话视图
+     * 会把 buffer 钉在内存里，cacheBytes 与真实占用背离）。
+     *
+     * 注意：不能用 "done" 通知驱逐 —— "done" 的消费方（波形面）把它解释为
+     * “数据就绪”并强制全量重建，驱逐会因此触发一轮“空白重建 → 重载 →
+     * 再重建”的可感知闪烁。
+     *
+     * 0 字节条目（缺失/损坏文件的负缓存标记）对预算无贡献：淘汰它们
+     * 不会释放任何内存，只会丢掉失败状态，让已损坏文件重新打后端 ——
+     * 因此跳过，让负缓存标记与条目同生共死。
      */
     private evictIfNeeded(): void {
         while (this.cacheBytes > MAX_CACHE_BYTES && this.cache.size > 1) {
-            const oldestKey = this.cache.keys().next().value as string | undefined;
+            let oldestKey: string | undefined;
+            for (const [key, entry] of this.cache) {
+                if (entry.bytes > 0) {
+                    oldestKey = key;
+                    break;
+                }
+            }
             if (!oldestKey) break;
             const oldest = this.cache.get(oldestKey);
             this.cache.delete(oldestKey);
             this.cacheBytes -= oldest?.bytes ?? 0;
+            // 驱逐必须是完整的作废语义（与 invalidate() 对齐）：递增该文件的
+            // 代次 + 摘掉在途登记 + 作废"尚未就绪"重试。否则驱逐时仍在途的
+            // loadLevel 落地后 applyDecoded 会重建刚驱逐的条目——"复活"路径
+            // 绕过一次预算判定（下一轮驱逐仍会收敛，这里修正的是预算语义，
+            // 不是泄漏）。
+            this.pathGenerations.set(oldestKey, (this.pathGenerations.get(oldestKey) ?? 0) + 1);
+            this.releaseInFlight(oldestKey);
+            this.clearNotReadyRetry(oldestKey);
+            this.notify(oldestKey, "evicted");
         }
     }
 
@@ -306,8 +468,8 @@ class WaveformMipmapStoreImpl {
 
         if (endIdx <= startIdx) {
             return {
-                min: new Float32Array(0),
-                max: new Float32Array(0),
+                min: EMPTY_F32,
+                max: EMPTY_F32,
             };
         }
 
@@ -357,22 +519,18 @@ class WaveformMipmapStoreImpl {
         const w = Math.max(1, targetWidth);
 
         // 计算实际的数据时间范围（用于 renderWaveform 的 dataStartSec/dataDurationSec）
-        let dataStartSec = startSec;
-        let dataDurationSec = durationSec;
-        if (peaks) {
-            const { sampleRate, divisionFactor } = peaks;
-            const startIdx = Math.max(0, Math.floor((startSec * sampleRate) / divisionFactor));
-            const endIdx = Math.min(
-                peaks.min.length,
-                Math.ceil(((startSec + durationSec) * sampleRate) / divisionFactor),
-            );
-            dataStartSec = (startIdx * divisionFactor) / sampleRate;
-            dataDurationSec = ((endIdx - startIdx) * divisionFactor) / sampleRate;
-        }
+        const { sampleRate, divisionFactor } = peaks;
+        const startIdx = Math.max(0, Math.floor((startSec * sampleRate) / divisionFactor));
+        const endIdx = Math.min(
+            peaks.min.length,
+            Math.ceil(((startSec + durationSec) * sampleRate) / divisionFactor),
+        );
+        const dataStartSec = (startIdx * divisionFactor) / sampleRate;
+        const dataDurationSec = ((endIdx - startIdx) * divisionFactor) / sampleRate;
 
         if (srcLen === 0) {
             return {
-                interleaved: new Float32Array(0),
+                interleaved: EMPTY_F32,
                 dataStartSec,
                 dataDurationSec,
             };
@@ -488,19 +646,33 @@ class WaveformMipmapStoreImpl {
     /**
      * 获取零拷贝 min/max 视图及其实际时间边界。
      *
-     * 共享 WebGL/Canvas surface 直接消费这两个 subarray，避免每帧构造
+     * 共享 WebGL/Canvas surface 直接消费这些 subarray，避免每帧构造
      * interleaved、gain 和 downsample 中间数组。
+     *
+     * 声道语义（与后端 channel_mode 条件化一致）：
+     * - 有效声道数 = 2（stereo 源 × Normal/Swap）：返回 ch0/ch1 两个平面
+     *   视图（`channels: 2` + `ch1Min/ch1Max`）；Swap 交换两个平面的角色；
+     *   此时 `min/max` 为 ch0 平面（供单带兜底消费）。
+     * - 有效声道数 = 1（mono 源，或 MonoMix/MonoLeft/MonoRight）：返回单带
+     *   视图 —— MonoLeft 取 ch0、MonoRight 取 ch1、其余取跨声道合并包络
+     *   （MonoMix 的混合显示与合并包络在视觉上等价）。
      */
     getBestSliceView(
         sourcePath: string,
         preferredLevel: WaveformMipmapLevel,
         startSec: number,
         durationSec: number,
+        channelMode?: number,
+        sourceChannels?: number,
     ): {
         min: Float32Array;
         max: Float32Array;
         dataStartSec: number;
         dataDurationSec: number;
+        /** 有效声道数：2 时 ch1Min/ch1Max 为第二声道视图 */
+        channels: 1 | 2;
+        ch1Min?: Float32Array;
+        ch1Max?: Float32Array;
     } | null {
         let peaks = this.getPeaks(sourcePath, preferredLevel);
         if (!peaks) peaks = this.getNearestLoadedLevel(sourcePath, preferredLevel);
@@ -514,11 +686,55 @@ class WaveformMipmapStoreImpl {
         );
         if (endIdx <= startIdx) return null;
 
+        const dataStartSec = (startIdx * divisionFactor) / sampleRate;
+        const dataDurationSec = ((endIdx - startIdx) * divisionFactor) / sampleRate;
+        // sourceChannels 的"缺失"在生产路径上表现为 **0** 而非 undefined：
+        // 工程加载把 `source_channels <= 0` 映射为 undefined，sceneBuilder 又
+        // 把缺失元数据强转为 0（`clip.sourceChannels ?? 0`）。于是
+        // `sourceChannels ?? peaks.channels` 拦不住 0 —— effectiveChannels 会
+        // 把 0 当成单声道，立体声 L/R 双带渲染静默退化为合并单带。因此先做
+        // 归一化：非正数一律回退峰值数据自身的 channels（v1 峰值数据报告
+        // channels: 1，下面的第二道闸仍然有效）。
+        const src = sourceChannels != null && sourceChannels > 0 ? sourceChannels : peaks.channels;
+        const effChannels = effectiveChannels(src, channelMode);
+
+        if (effChannels === 2 && peaks.channels === 2) {
+            const mode = normalizeChannelMode(channelMode);
+            // Swap 交换平面角色：主平面为右声道。
+            const [primary, secondary] =
+                mode === 1 ? [peaks.ch1Min, peaks.ch0Min] : [peaks.ch0Min, peaks.ch1Min];
+            const [primaryMax, secondaryMax] =
+                mode === 1 ? [peaks.ch1Max, peaks.ch0Max] : [peaks.ch0Max, peaks.ch1Max];
+            return {
+                min: primary.subarray(startIdx, endIdx),
+                max: primaryMax.subarray(startIdx, endIdx),
+                dataStartSec,
+                dataDurationSec,
+                channels: 2,
+                ch1Min: secondary.subarray(startIdx, endIdx),
+                ch1Max: secondaryMax.subarray(startIdx, endIdx),
+            };
+        }
+
+        // 等效单声道：按模式选择展示平面。
+        const mode = normalizeChannelMode(channelMode);
+        let min = peaks.min;
+        let max = peaks.max;
+        if (peaks.channels === 2) {
+            if (mode === 3) {
+                min = peaks.ch0Min;
+                max = peaks.ch0Max;
+            } else if (mode === 4) {
+                min = peaks.ch1Min;
+                max = peaks.ch1Max;
+            }
+        }
         return {
-            min: peaks.min.subarray(startIdx, endIdx),
-            max: peaks.max.subarray(startIdx, endIdx),
-            dataStartSec: (startIdx * divisionFactor) / sampleRate,
-            dataDurationSec: ((endIdx - startIdx) * divisionFactor) / sampleRate,
+            min: min.subarray(startIdx, endIdx),
+            max: max.subarray(startIdx, endIdx),
+            dataStartSec,
+            dataDurationSec,
+            channels: 1,
         };
     }
 
@@ -566,6 +782,8 @@ class WaveformMipmapStoreImpl {
             if (entry.failedLevels.has(2)) return false;
             // 至少 L2 未加载则需要
             if (entry.levels[2] != null) return false;
+            // 已有单发 loadLevel(2) 在途 → 交给它，避免同一文件双请求。
+            if (this.loadingPromises.has(`${sp}|2`)) return false;
             // 冷却期（上次拿到空结果 = 后端暂未就绪）内不重复请求。
             const until = this.retryCooldownUntil.get(`${sp}|2`);
             return until == null || Date.now() >= until;
@@ -573,8 +791,13 @@ class WaveformMipmapStoreImpl {
 
         if (needed.length === 0) return;
 
-        // 通知进入 loading 状态（仅标记 L2）
+        // 通知进入 loading 状态（仅标记 L2），并把本批次注册进共享去重表：
+        // 否则批预载在途时并发的 loadLevel(2) 找不到已有 Promise，会对
+        // 同一批文件再发一轮相同请求。
+        const registered: string[] = [];
+        const registeredEntries: FileMipmapCache[] = [];
         for (const sp of needed) {
+            if (this.loadingPromises.has(`${sp}|2`)) continue;
             let entry = this.cache.get(sp);
             if (!entry) {
                 entry = {
@@ -590,52 +813,123 @@ class WaveformMipmapStoreImpl {
             }
             entry.loadingLevels.add(2);
             this.notify(sp, "loading");
+            registered.push(sp);
+            registeredEntries.push(entry);
         }
 
-        try {
-            const batchResult = await waveformApi.batchGetWaveformMipmap(needed);
+        if (registered.length === 0) {
+            return;
+        }
 
-            for (const [sourcePath, levels] of Object.entries(batchResult)) {
-                // 仅解码 L2（索引 2），L0/L1 丢弃
-                const l2Base64 = levels[2];
-                if (l2Base64) {
-                    const decoded = decodeWaveformFromBase64(l2Base64);
-                    if (decoded) {
-                        this.applyDecoded(sourcePath, 2, decoded);
-                        this.notify(sourcePath, "done");
-                    } else {
+        // 令牌快照（**发起前**、逐文件）：响应回来时某个文件的缓存可能已被
+        // invalidate()/clear() 作废。旧实现把快照放在 await 之后，于是这个
+        // 校验恒为假、形同虚设。
+        const requestTokens = registered.map((sp) => this.loadToken(sp));
+        let selfPromise: Promise<void> | null = null;
+
+        const batchPromise = (async () => {
+            try {
+                // 只请求 L2：本路径只落地 L2（见下方"仅解码 L2"）。让后端别把
+                // L0/L1 也编码传输、再由前端丢弃 —— L0 单级就是 ≈159MB/小时素材
+                // 的 peaks，base64 后更大，长文件批量预载时纯属浪费。
+                const batchResult = await waveformApi.batchGetWaveformMipmap(registered, [2]);
+
+                // 【逐源结果】后端对每条源各回一条 `{ok, pending, error, data}`。
+                // 整批要么全成功、要么整体报错的旧协议逼着调用方"猜"：一条源被拒绝
+                // （未授权 / 读不出来）时，其余文件只能退回逐个重试。
+                for (const entry of batchResult) {
+                    const sourcePath = entry.path;
+                    const index = registered.indexOf(sourcePath);
+                    if (index >= 0 && this.loadToken(sourcePath) !== requestTokens[index]) {
+                        // 该文件已被作废：丢弃本条响应，并按需补发一次
+                        // （与 loadLevel 同一套语义，避免"丢了就没人再要"）。
+                        this.requeueIfMissing(sourcePath, 2);
+                        continue;
+                    }
+                    // 【终态失败】后端已判定这条源出不了数据：记负缓存并通知 error，
+                    // **绝不排重试** —— 重试只会把同一个错误刷满日志，而波形永远
+                    // 不会出现。它与下面的"尚未就绪"必须走两条不同的路。
+                    if (!entry.ok && !entry.pending) {
+                        const cached = this.cache.get(sourcePath);
+                        if (cached) cached.failedLevels.add(2);
+                        this.notify(sourcePath, "error", entry.error ?? "batch source unavailable");
+                        continue;
+                    }
+                    // 仅解码 L2（索引 2），L0/L1 丢弃。
+                    //
+                    // 单个坏条目必须**逐文件**兜住：这段代码原本与 IPC 调用共用
+                    // 外层 try —— 一个畸形载荷（例如非数组条目）会冲出整个循环，
+                    // finally 删掉全部共享 Promise 后对**每个**已注册文件逐个
+                    // preload 重试（几十个文件 = 重试风暴）。逐文件 try/catch
+                    // 后，坏条目只把**自己**标进 L2 负缓存并通知 error，批次里
+                    // 其余文件照常落地。
+                    try {
+                        const l2Base64 = entry.data?.[2];
+                        if (l2Base64) {
+                            const decoded = decodeWaveformFromBase64(l2Base64);
+                            if (decoded) {
+                                this.applyDecoded(sourcePath, 2, decoded);
+                                this.notify(sourcePath, "done");
+                            } else {
+                                const entry = this.cache.get(sourcePath);
+                                if (entry) entry.failedLevels.add(2);
+                                this.notify(sourcePath, "error", "batch decode L2 failure");
+                            }
+                        } else {
+                            // 无数据 = 后端尚未就绪（波形分析/首次计算未完成；逐源结果里
+                            // 就是 `pending`），是
+                            // **瞬时**条件：绝不能写 failedLevels——否则打开工程
+                            // 瞬间的抢先批量请求会把 L2 永久毒化，波形要等用户
+                            // 滚动/缩放才出现。进入重试冷却；与单发路径一样，
+                            // 必须自己排重试而不能只等 refresh()（见
+                            // NOT_READY_MAX_RETRY 的死锁说明）。
+                            this.retryCooldownUntil.set(
+                                `${sourcePath}|2`,
+                                Date.now() + RETRY_NOT_READY_COOLDOWN_MS,
+                            );
+                            this.notify(sourcePath, "loading");
+                            this.scheduleNotReadyRetry(sourcePath, 2);
+                        }
+                    } catch (err) {
                         const entry = this.cache.get(sourcePath);
                         if (entry) entry.failedLevels.add(2);
-                        this.notify(sourcePath, "error", "batch decode L2 failure");
+                        const msg = err instanceof Error ? err.message : String(err);
+                        this.notify(sourcePath, "error", msg);
                     }
-                } else {
-                    // 空串 = 后端尚未就绪（波形分析/首次计算未完成），是
-                    // **瞬时**条件：绝不能写 failedLevels——否则打开工程
-                    // 瞬间的抢先批量请求会把 L2 永久毒化，波形要等用户
-                    // 滚动/缩放才出现。进入重试冷却，等待 refresh()
-                    // （waveform_analysis_progress done/cached 事件）。
-                    this.retryCooldownUntil.set(
-                        `${sourcePath}|2`,
-                        Date.now() + RETRY_NOT_READY_COOLDOWN_MS,
-                    );
-                    this.notify(sourcePath, "loading");
+                }
+            } catch (err) {
+                frontendLog(
+                    "warn",
+                    "[WaveformMipmapStore] batchPreload failed, falling back to individual preload:",
+                    err,
+                );
+                // 回退前先注销本批次的共享 Promise：loadLevel 以它做去重，
+                // 保留键会让回退路径的 loadLevel(2) 等待本批次自身 → 死锁。
+                for (const sp of registered) {
+                    this.loadingPromises.delete(`${sp}|2`);
+                }
+                const promises = registered.map((sp) => this.preload(sp));
+                await Promise.allSettled(promises);
+            } finally {
+                for (let i = 0; i < registered.length; i += 1) {
+                    // 只清**本批次自己登记的**那个 entry：期间可能已被
+                    // invalidate 并换成新 entry，误清新请求的标记会让它在
+                    // getPeaks 里被判定为"没人在加载"而重复发请求。
+                    registeredEntries[i].loadingLevels.delete(2);
+                    const key = `${registered[i]}|2`;
+                    if (this.loadingPromises.get(key) === selfPromise) {
+                        this.loadingPromises.delete(key);
+                    }
                 }
             }
-        } catch (err) {
-            console.warn(
-                "[WaveformMipmapStore] batchPreload failed, falling back to individual preload:",
-                err,
-            );
-            const promises = needed.map((sp) => this.preload(sp));
-            await Promise.allSettled(promises);
-        } finally {
-            for (const sp of needed) {
-                const entry = this.cache.get(sp);
-                if (entry) {
-                    entry.loadingLevels.delete(2);
-                }
-            }
+        })();
+
+        selfPromise = batchPromise;
+        for (const sp of registered) {
+            this.loadingPromises.set(`${sp}|2`, batchPromise);
         }
+
+        await batchPromise;
     }
 
     /**
@@ -658,6 +952,31 @@ class WaveformMipmapStoreImpl {
         this.retryCooldownUntil.delete(`${sourcePath}|0`);
         this.retryCooldownUntil.delete(`${sourcePath}|1`);
         this.retryCooldownUntil.delete(`${sourcePath}|2`);
+        // 代次递增：本文件（**仅限本文件**）的在途响应作废。
+        this.pathGenerations.set(sourcePath, (this.pathGenerations.get(sourcePath) ?? 0) + 1);
+        // 该文件已被换源/重算：残留的"尚未就绪"重试必须一并作废。
+        this.clearNotReadyRetry(sourcePath);
+        // ★ 在途登记必须同步清除。否则 `refresh()` → `invalidate()` →
+        // `batchPreload()` 的铁三角会被自己的判重挡死：
+        //   - batchPreload 见 `loadingPromises.has(path|2)` 就把该文件滤掉，
+        //     registered 为空 → 一个请求都不发；
+        //   - 而那个在途 Promise 又因为代次不匹配被整包丢弃；
+        //   - 后续 getPeaks() 拿到的也还是这个（必然空转的）旧 Promise。
+        // 结果：该文件既无数据、也无新请求、更无通知 → 波形永久空白。
+        this.releaseInFlight(sourcePath);
+    }
+
+    /**
+     * 丢弃某文件的在途加载登记。
+     *
+     * 只摘掉 `loadingPromises` 里的键（Promise 本身仍在跑，只是它的结果不再
+     * 被采纳 —— 由 `loadToken` 校验兜底），这样紧随其后的 `loadLevel` /
+     * `batchPreload` 能立刻发出新请求，不必等旧 Promise 落地。
+     */
+    private releaseInFlight(sourcePath: string): void {
+        for (let level = 0; level < LEVEL_COUNT; level += 1) {
+            this.loadingPromises.delete(`${sourcePath}|${level}`);
+        }
     }
 
     /**
@@ -710,15 +1029,40 @@ class WaveformMipmapStoreImpl {
         this.retryCooldownUntil.delete(`${sourcePath}|1`);
         this.retryCooldownUntil.delete(`${sourcePath}|2`);
         const entry = this.cacheGet(sourcePath);
-        if (!entry) return;
+        if (!entry) {
+            return;
+        }
         const poisoned = entry.failedLevels.size > 0;
         const nothingLoaded =
             entry.levels[0] == null && entry.levels[1] == null && entry.levels[2] == null;
-        if (poisoned || nothingLoaded) {
-            // 清掉陈旧条目后整体重载（含三级），后端此时应已就绪。
-            this.invalidate(sourcePath);
-            void this.batchPreload([sourcePath]);
-        }
+        if (!poisoned && !nothingLoaded) return;
+
+        // ★ 有加载在途时**绝不能** invalidate。
+        //
+        // 后端每次 `get_or_compute_waveform_peaks_v2` 内存命中都会 emit
+        // `cached`，而 `batch_get_waveform_mipmap` 每个文件各调一次 ——
+        // 也就是说 **"向后端要一次数据"必然触发一次 `cached` 事件**，事件又
+        // 会回到本函数。若此刻数据还没落地就 invalidate：
+        //
+        //   refresh() → invalidate(代次++) → batchPreload 发新请求
+        //     → 后端再 emit `cached` → 再 refresh() → 再 invalidate …
+        //
+        // 每一轮都把上一轮的在途响应按代次作废，**数据永远写不进缓存**，
+        // L0/L1 的在途加载也接连被杀（日志实测：`mipmap.load` 紧跟
+        // `staleDrop` 无限交替，130ms 内二十余轮 IPC）——这就是"波形永不
+        // 出现 + 无论工程大小都一直卡顿"的根源。
+        //
+        // 在途请求要么成功（applyDecoded 清 failedLevels、notify "done"
+        // 驱动重绘），要么空结果走"未就绪自愈重试"。两条路都会收敛，等它
+        // 即可；invalidate 只该发生在真正无人负责该文件数据的时候。
+        const inFlight =
+            entry.loadingLevels.size > 0 ||
+            [0, 1, 2].some((level) => this.loadingPromises.has(`${sourcePath}|${level}`));
+        if (inFlight) return;
+
+        // 清掉陈旧条目后整体重载（含三级），后端此时应已就绪。
+        this.invalidate(sourcePath);
+        void this.batchPreload([sourcePath]);
     }
 
     /**
@@ -728,6 +1072,17 @@ class WaveformMipmapStoreImpl {
         this.cache.clear();
         this.cacheBytes = 0;
         this.interleavedPool.length = 0;
+        // 在途请求与重试冷却一并清空：否则 clear() 之后完成的在途加载会
+        // 通过 applyDecoded 让"已清空"的缓存悄悄复活，冷却键也会残留。
+        this.loadingPromises.clear();
+        this.retryCooldownUntil.clear();
+        for (const timer of this.notReadyTimers.values()) clearTimeout(timer);
+        this.notReadyTimers.clear();
+        this.notReadyAttempts.clear();
+        // 全局代次递增：所有在途响应作废（按文件代次表一并复位，避免残留
+        // 令牌让新加载被误判为过期）。
+        this.globalGeneration += 1;
+        this.pathGenerations.clear();
     }
 
     /**
@@ -767,6 +1122,9 @@ class WaveformMipmapStoreImpl {
         } else {
             this.touchLru(sourcePath);
         }
+        // 闭包内需要稳定引用：`entry` 是 let，TS 不会把窄化结果带进 async
+        // 闭包（原实现只能靠 `entry!` 断言）。
+        const ownedEntry = entry;
 
         // 已加载 → 立即返回
         if (entry.levels[level]) return Promise.resolve();
@@ -787,22 +1145,37 @@ class WaveformMipmapStoreImpl {
 
         entry.loadingLevels.add(level);
         this.notify(sourcePath, "loading");
+        // 在途令牌快照（**必须在发起前取**）：响应回来时该文件的缓存可能
+        // 已被 clear()/invalidate() 作废。
+        const requestToken = this.loadToken(sourcePath);
+        let selfPromise: Promise<void> | null = null;
 
         const promise = (async () => {
+            let stale = false;
             try {
                 const raw = await waveformApi.getWaveformMipmapBinary(sourcePath, level);
+                // 令牌不匹配 = 响应属于已被清除/换源的旧缓存：整体丢弃，
+                // 不得让旧数据复活（也不得重新创建缓存条目）。
+                // 丢弃**不是终态**——见 finally 里的 requeueIfMissing。
+                if (this.loadToken(sourcePath) !== requestToken) {
+                    stale = true;
+                    return;
+                }
                 const decoded = decodeWaveformFromBase64(raw);
 
                 if (decoded) {
                     this.applyDecoded(sourcePath, level, decoded);
+                    this.clearNotReadyRetry(sourcePath, level);
                     this.notify(sourcePath, "done");
                 } else if (raw === "") {
                     // 空串 = 后端尚未就绪（波形分析/首次计算未完成），
                     // 是**瞬时**条件：绝不写 failedLevels（否则打开工程
                     // 瞬间的抢先请求会把该级别永久毒化，波形要等用户
-                    // 滚动/缩放才出现）。进入重试冷却，等待 refresh()。
+                    // 滚动/缩放才出现）。进入重试冷却——但**不能只等
+                    // refresh()**：见 NOT_READY_MAX_RETRY，必须自己排重试。
                     this.retryCooldownUntil.set(retryKey, Date.now() + RETRY_NOT_READY_COOLDOWN_MS);
                     this.notify(sourcePath, "loading");
+                    this.scheduleNotReadyRetry(sourcePath, level);
                 } else {
                     // 非空但解码失败 = 数据损坏，视为永久失败。
                     const current = this.cache.get(sourcePath);
@@ -811,17 +1184,107 @@ class WaveformMipmapStoreImpl {
                 }
             } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
+                if (isMipmapPayloadTooLarge(msg)) {
+                    // 这一级太大，不是这条源坏了：拉黑**这一级**（不再重犯），并立刻
+                    // 请求粗一级。降级之后用户仍然看得到波形，只是分辨率更粗。
+                    const current = this.cache.get(sourcePath);
+                    if (current) current.failedLevels.add(level);
+                    this.notify(sourcePath, "error", msg);
+                    if (level < 2) {
+                        void this.loadLevel(sourcePath, (level + 1) as 0 | 1 | 2);
+                    }
+                    return;
+                }
+                if (isSourceNotAuthorizedYet(msg)) {
+                    // 旧后端用一条**错误**回答"这条源还没被授权"。它与"文件真的不可用"
+                    // 不是一回事：写成 failedLevels 会让波形永久消失到重载为止 —— 用户
+                    // 报的"新导入的 Clip 不显示波形、重载后才恢复"正是这条路径。按
+                    // "尚未就绪"处理，与新后端的空载荷走同一条冷却 + 有界重试。
+                    this.retryCooldownUntil.set(retryKey, Date.now() + RETRY_NOT_READY_COOLDOWN_MS);
+                    this.notify(sourcePath, "loading");
+                    this.scheduleNotReadyRetry(sourcePath, level);
+                    return;
+                }
                 const current = this.cache.get(sourcePath);
                 if (current) current.failedLevels.add(level);
                 this.notify(sourcePath, "error", msg);
             } finally {
-                entry!.loadingLevels.delete(level);
-                this.loadingPromises.delete(promiseKey);
+                ownedEntry.loadingLevels.delete(level);
+                // 只摘掉**自己**的登记：作废路径可能已经清掉旧键并登记了新
+                // 请求，无条件 delete 会把新请求连坐掉（又一次“无人重试”）。
+                if (this.loadingPromises.get(promiseKey) === selfPromise) {
+                    this.loadingPromises.delete(promiseKey);
+                }
+                if (stale) this.requeueIfMissing(sourcePath, level);
             }
         })();
 
+        selfPromise = promise;
         this.loadingPromises.set(promiseKey, promise);
         return promise;
+    }
+
+    /**
+     * 清掉某个（或某文件全部）级别的"尚未就绪"重试状态。
+     *
+     * 数据到手、缓存条目作废、整体清空时都必须调用，否则定时器会在之后
+     * 把已经不需要的重试重新点起来。
+     */
+    private clearNotReadyRetry(sourcePath: string, level?: 0 | 1 | 2): void {
+        if (level == null) {
+            for (let l = 0; l < LEVEL_COUNT; l += 1) {
+                this.clearNotReadyRetry(sourcePath, l as 0 | 1 | 2);
+            }
+            return;
+        }
+        const key = `${sourcePath}|${level}`;
+        const timer = this.notReadyTimers.get(key);
+        if (timer != null) {
+            clearTimeout(timer);
+            this.notReadyTimers.delete(key);
+        }
+        this.notReadyAttempts.delete(key);
+    }
+
+    /**
+     * 为"后端暂未就绪"排一次自动重试（有界）。
+     *
+     * 冷却到点后先摘掉冷却键（否则 loadLevel 会立刻被冷却挡回去），再补发
+     * 一次请求；成功则 notify "done"，波形面随即重绘——全程不需要用户操作。
+     */
+    private scheduleNotReadyRetry(sourcePath: string, level: 0 | 1 | 2): void {
+        const key = `${sourcePath}|${level}`;
+        if (this.notReadyTimers.has(key)) return;
+        const attempts = this.notReadyAttempts.get(key) ?? 0;
+        if (attempts >= NOT_READY_MAX_RETRY) return;
+        this.notReadyAttempts.set(key, attempts + 1);
+        const timer = setTimeout(() => {
+            this.notReadyTimers.delete(key);
+            this.retryCooldownUntil.delete(key);
+            this.requeueIfMissing(sourcePath, level);
+        }, RETRY_NOT_READY_COOLDOWN_MS + 50);
+        this.notReadyTimers.set(key, timer);
+    }
+
+    /**
+     * 过期响应被丢弃后的补发。
+     *
+     * 【为什么必须有它】只丢不补 = 终态：既没有数据、也没有通知，波形面
+     * 永远等不到重绘时机，波形要等用户滚动/缩放触发全量重建才出现 —— 正是
+     * 本修复要根治的症状（"分析完成后波形仍空白"）。
+     *
+     * 【什么时候不补】缓存里已经没有该条目时说明没人再需要它（invalidate/
+     * clear 之后尚未有人重新登记），补发会把刚作废的旧数据重新拉回来，
+     * 违背代次机制的初衷，故直接放弃。
+     */
+    private requeueIfMissing(sourcePath: string, level: 0 | 1 | 2): void {
+        const entry = this.cache.get(sourcePath);
+        if (!entry || entry.levels[level]) return;
+        if (entry.failedLevels.has(level)) return;
+        if (entry.loadingLevels.has(level)) return;
+        const cooldownUntil = this.retryCooldownUntil.get(`${sourcePath}|${level}`);
+        if (cooldownUntil != null && Date.now() < cooldownUntil) return;
+        void this.loadLevel(sourcePath, level);
     }
 
     /**
@@ -847,14 +1310,22 @@ class WaveformMipmapStoreImpl {
         entry.failedLevels.delete(clampedLevel);
         this.retryCooldownUntil.delete(`${sourcePath}|${clampedLevel}`);
         const previous = entry.levels[clampedLevel];
-        const previousBytes = previous ? previous.min.byteLength + previous.max.byteLength : 0;
-        const nextBytes = decoded.min.byteLength + decoded.max.byteLength;
-        entry.levels[clampedLevel] = {
+        // 记账口径 = 真实驻留（backing buffer + 立体声合并拷贝），见 residencyBytes。
+        const previousBytes = previous ? residencyBytes(previous) : 0;
+        const next: LevelPeaks = {
             min: decoded.min,
             max: decoded.max,
             divisionFactor: decoded.divisionFactor,
             sampleRate: decoded.sampleRate,
+            channels: decoded.channels,
+            ch0Min: decoded.ch0Min,
+            ch0Max: decoded.ch0Max,
+            ch1Min: decoded.ch1Min,
+            ch1Max: decoded.ch1Max,
+            backingBytes: decoded.backingBytes,
         };
+        const nextBytes = residencyBytes(next);
+        entry.levels[clampedLevel] = next;
         entry.bytes += nextBytes - previousBytes;
         this.cacheBytes += nextBytes - previousBytes;
         this.evictIfNeeded();
@@ -876,8 +1347,8 @@ class WaveformMipmapStoreImpl {
 
         if (endIdx <= startIdx) {
             return {
-                min: new Float32Array(0),
-                max: new Float32Array(0),
+                min: EMPTY_F32,
+                max: EMPTY_F32,
             };
         }
 
@@ -908,7 +1379,11 @@ class WaveformMipmapStoreImpl {
     /**
      * 通知所有监听器
      */
-    private notify(sourcePath: string, status: "loading" | "done" | "error", error?: string): void {
+    private notify(
+        sourcePath: string,
+        status: "loading" | "done" | "error" | "evicted",
+        error?: string,
+    ): void {
         for (const cb of this.listeners) {
             try {
                 cb(sourcePath, status, error);
@@ -927,17 +1402,3 @@ wfDiag_setMipmapSizeFn(() => waveformMipmapStore.size);
 
 // ── 诊断：注册 interleaved 池 ──
 wfDiag_poolRegister("interleaved", () => waveformMipmapStore["interleavedPool"].length);
-
-/**
- * 获取三级 mipmap 的除数因子表
- */
-export function getDivisionFactors(): readonly [number, number, number] {
-    return DIV_FACTORS;
-}
-
-/**
- * 获取 spp 阈值表
- */
-export function getSppThresholds(): readonly [number, number] {
-    return SPP_THRESHOLDS;
-}

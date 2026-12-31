@@ -144,33 +144,30 @@ fn write_wav_thread(
     let mut writer =
         WavWriter::create(path, spec).map_err(|err| format!("recording_error_create_wav:{err}"))?;
 
-    loop {
-        match rx.recv() {
-            Ok(WriterMsg::Data(chunk)) => {
-                if bit_depth == 32 {
-                    for sample in &chunk {
-                        writer
-                            .write_sample(sample.clamp(-1.0, 1.0))
-                            .map_err(|err| format!("recording_error_write_wav:{err}"))?;
-                    }
-                } else if bit_depth == 16 {
-                    for sample in &chunk {
-                        let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
-                        writer
-                            .write_sample(value)
-                            .map_err(|err| format!("recording_error_write_wav:{err}"))?;
-                    }
-                } else {
-                    let scale = ((1i64 << 23) - 1) as f32;
-                    for sample in &chunk {
-                        let value = (sample.clamp(-1.0, 1.0) * scale).round() as i32;
-                        writer
-                            .write_sample(value)
-                            .map_err(|err| format!("recording_error_write_wav:{err}"))?;
-                    }
-                }
+    // `Ok(WriterMsg::Finish)` 与通道关闭都终止循环 —— 与原先的
+    // `loop { match … }` 逐字等价，只是少了一层匹配。
+    while let Ok(WriterMsg::Data(chunk)) = rx.recv() {
+        if bit_depth == 32 {
+            for sample in &chunk {
+                writer
+                    .write_sample(sample.clamp(-1.0, 1.0))
+                    .map_err(|err| format!("recording_error_write_wav:{err}"))?;
             }
-            Ok(WriterMsg::Finish) | Err(_) => break,
+        } else if bit_depth == 16 {
+            for sample in &chunk {
+                let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+                writer
+                    .write_sample(value)
+                    .map_err(|err| format!("recording_error_write_wav:{err}"))?;
+            }
+        } else {
+            let scale = ((1i64 << 23) - 1) as f32;
+            for sample in &chunk {
+                let value = (sample.clamp(-1.0, 1.0) * scale).round() as i32;
+                writer
+                    .write_sample(value)
+                    .map_err(|err| format!("recording_error_write_wav:{err}"))?;
+            }
         }
     }
 
@@ -259,13 +256,38 @@ fn meter_loop(
 }
 
 pub fn start(state: &AppState, start_sec: f64) -> Result<RecordingStartedInfo, String> {
-    let mut recording_guard = state
-        .recording
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    if recording_guard.is_some() {
+    // 以 CAS 抢占启动权：设备就绪等待最长 8s，这期间绝不能持有
+    // `recording` 锁，否则 meter 轮询（current_state，同步命令）会阻塞
+    // 整个等待期。CAS + Drop 守卫覆盖全部提前返回路径。
+    if state
+        .recording_starting
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_err()
+    {
         return Err("recording_error_already_active".to_string());
     }
+    struct StartingGuard<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for StartingGuard<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+    let _starting_guard = StartingGuard(&state.recording_starting);
+
+    {
+        let recording_guard = state
+            .recording
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if recording_guard.is_some() {
+            return Err("recording_error_already_active".to_string());
+        }
+    } // 锁在此释放，之后的慢操作（设备就绪等待）不占用它
 
     let settings = load_settings(state);
     let output_path = resolve_output_path(state, &settings)?;
@@ -326,12 +348,20 @@ pub fn start(state: &AppState, start_sec: f64) -> Result<RecordingStartedInfo, S
         Ok(Err(_)) | Err(_) => {
             stop_signal.store(true, Ordering::Relaxed);
             let _ = writer_tx.send(WriterMsg::Finish);
-            let _ = thread_join.join();
+            // 先收割捕获线程：run_capture 的返回值是**唯一**带真实失败原因的地方
+            // （设备解析、WASAPI init 等失败都发生在 ready_tx 首次发送之前，
+            // ready_rx 只会收到 Disconnected）。此前这里丢弃 join 结果，把一切
+            // 启动失败都报告成 "start timeout" —— 用户对着"超时"提示去查一个
+            // 根本没有超时的设备故障（拔掉的麦克风、失效的默认设备）。
+            let capture_error = match thread_join.join() {
+                Ok(Err(err)) => Some(err),
+                Ok(Ok(())) | Err(_) => None,
+            };
             let _ = writer_join.join();
             let _ = std::fs::remove_file(&output_path);
             let error = match readiness {
                 Ok(Err(err)) => err,
-                _ => "recording_error_start_timeout".to_string(),
+                _ => capture_error.unwrap_or_else(|| "recording_error_start_timeout".to_string()),
             };
             return Err(error);
         }
@@ -346,18 +376,25 @@ pub fn start(state: &AppState, start_sec: f64) -> Result<RecordingStartedInfo, S
         meter_loop(app_handle, meter_stop, meter_level, meter_peak, started_at)
     });
 
-    *recording_guard = Some(ActiveRecording {
-        start_sec,
-        output_path: output_path.clone(),
-        started_at,
-        stop_signal,
-        level,
-        peak,
-        thread_join: Some(thread_join),
-        writer_tx: Some(writer_tx),
-        writer_join: Some(writer_join),
-        meter_join: Some(meter_join),
-    });
+    // 安装 ActiveRecording（CAS 已互斥并发 start，此处直接写入）
+    {
+        let mut recording_guard = state
+            .recording
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        recording_guard.replace(ActiveRecording {
+            start_sec,
+            output_path: output_path.clone(),
+            started_at,
+            stop_signal,
+            level,
+            peak,
+            thread_join: Some(thread_join),
+            writer_tx: Some(writer_tx),
+            writer_join: Some(writer_join),
+            meter_join: Some(meter_join),
+        });
+    }
 
     Ok(RecordingStartedInfo {
         start_sec,
@@ -366,13 +403,18 @@ pub fn start(state: &AppState, start_sec: f64) -> Result<RecordingStartedInfo, S
 }
 
 pub fn stop(state: &AppState) -> Result<RecordingFinishedInfo, String> {
-    let mut recording_guard = state
-        .recording
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    let mut active = recording_guard
-        .take()
-        .ok_or_else(|| "recording_error_not_active".to_string())?;
+    // take 出 ActiveRecording 后立即释放锁：join 捕获/写盘线程可能耗时
+    // （WASAPI/COM 拆解），甚至被卡死的捕获线程会无限等待 —— 不能让
+    // current_state（meter 轮询，同步命令）和其余录音命令同步阻塞。
+    let mut active = {
+        let mut recording_guard = state
+            .recording
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        recording_guard
+            .take()
+            .ok_or_else(|| "recording_error_not_active".to_string())?
+    };
 
     active.stop_signal.store(true, Ordering::Relaxed);
     let thread_result = match active.thread_join.take() {
@@ -382,6 +424,17 @@ pub fn stop(state: &AppState) -> Result<RecordingFinishedInfo, String> {
         None => Ok(()),
     };
     if let Err(err) = thread_result {
+        // 【先收写盘线程，再删文件】捕获线程失败时写盘线程还活着、WAV 句柄还开着：
+        // 此处直接删在 Windows 上是 sharing violation（错误被 `let _` 吞掉），随后
+        // `ActiveRecording::drop` 会把半截文件 finalize 落盘 —— 结果是"报了错、
+        // 却留下一个坏文件"，与删除的本意相反。与 Drop 同序：先 Finish → join，
+        // 句柄关闭后再删（此时文件必然可删）。
+        if let Some(tx) = active.writer_tx.take() {
+            let _ = tx.send(WriterMsg::Finish);
+        }
+        if let Some(join) = active.writer_join.take() {
+            let _ = join.join();
+        }
         let _ = std::fs::remove_file(&active.output_path);
         return Err(err);
     }
@@ -390,10 +443,13 @@ pub fn stop(state: &AppState) -> Result<RecordingFinishedInfo, String> {
         let _ = tx.send(WriterMsg::Finish);
     }
 
-    let writer_result = match active.writer_join.take() {
-        Some(join) => join
-            .join()
-            .map_err(|_| "recording_error_writer_panic".to_string())?,
+    // 【panic 分支也要清理半截文件】此前 panic 走 `?` 直接返回，磁盘上留下一个
+    // 已 finalize 或写了一半的 WAV（与下面两条失败分支的卫生纪律不一致）。
+    let writer_result: Result<(), String> = match active.writer_join.take() {
+        Some(join) => match join.join() {
+            Ok(result) => result,
+            Err(_) => Err("recording_error_writer_panic".to_string()),
+        },
         None => Ok(()),
     };
     if let Err(err) = writer_result {

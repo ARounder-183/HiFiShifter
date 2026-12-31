@@ -1,3 +1,5 @@
+import { MIN_SAFE_PX_PER_SEC } from "../constants";
+
 /**
  * 水平时间轴的“虚拟滚动范围”。
  *
@@ -61,6 +63,7 @@ function clampNumber(value: number, min: number, max: number): number {
 
 /**
  * 统一的水平滚轮缩放计算（以“秒”为单位，轨道视图与参数编辑器共用）。
+ * 水平缩放没有人为上下限（只有 1e-9 的数值保护，防除零）。
  *
  * - 未启用“基于播放光标缩放”：以鼠标所在位置为锚点；
  * - 启用后：播放光标在画面内以光标当前位置为锚点，不在画面内则校正到画面正中心；
@@ -75,8 +78,6 @@ export function resolveHorizontalWheelZoom(args: {
     playheadZoomEnabled: boolean;
     playheadSec: number | null;
     anchorScreenX: number;
-    minPxPerSec: number;
-    maxPxPerSec: number;
     /** 有效滚动位置的最小值；轨道视图为 0，参数编辑器同步时为 -偏移。 */
     minScrollLeft?: number;
     /** 参数编辑器相对轨道视图的水平屏幕偏移（同步对齐用）；轨道视图传 0。 */
@@ -91,15 +92,16 @@ export function resolveHorizontalWheelZoom(args: {
         playheadZoomEnabled,
         playheadSec,
         anchorScreenX,
-        minPxPerSec,
-        maxPxPerSec,
         minScrollLeft,
         anchorOffsetPx,
     } = args;
     if (!Number.isFinite(basePxPerSec) || basePxPerSec <= 0) return null;
     if (!Number.isFinite(factor) || factor <= 0) return null;
 
-    const nextPxPerSec = clampNumber(basePxPerSec * factor, minPxPerSec, maxPxPerSec);
+    // 不设人为上下限：水平缩放只有非有限输入与 1e-9 的数值保护（0 / 负值会除零）。
+    const rawNextPxPerSec = basePxPerSec * factor;
+    if (!Number.isFinite(rawNextPxPerSec)) return null;
+    const nextPxPerSec = Math.max(MIN_SAFE_PX_PER_SEC, rawNextPxPerSec);
     if (Math.abs(nextPxPerSec - basePxPerSec) < 1e-9) return null;
 
     const viewport = Math.max(1, viewportWidth);
@@ -108,8 +110,17 @@ export function resolveHorizontalWheelZoom(args: {
 
     let nextScrollLeft: number;
     if (playheadZoomEnabled && playheadSec != null) {
+        // 缩放中心 = 播放光标的**真实**位置。这里不得把它钳制到 [0, totalSec]：
+        // 播放光标可以合法地落在工程末端之后（点击工程右侧空白区、播放越过
+        // 最后一个 clip、播放中的视觉插值），钳回末端会把中心“钉”在工程末端
+        // ——结果 scrollLeft = totalSec*nextPps - playheadScreenX 永远比允许的
+        // 最大滚动位置（totalSec*nextPps）偏左一个屏幕偏移，无论怎样缩放都到
+        // 不了允许的右端；且“光标在画面内”分支锚定的内容点从播放光标变成了
+        // 工程末端，首个缩放步进就会向左跳变。
+        // 中心只需防非法值；范围约束由末尾对**结果**的 clamp
+        // （maxScrollLeft = 工程宽度，见 resolveTimelineScrollRange）承担。
         nextScrollLeft = resolvePlayheadZoomScrollLeft({
-            playheadSec: clampNumber(playheadSec, 0, totalSec),
+            playheadSec: Number.isFinite(playheadSec) ? Math.max(0, playheadSec) : 0,
             basePxPerSec,
             baseScrollLeft,
             nextPxPerSec,
@@ -137,27 +148,5 @@ export function resolveHorizontalWheelZoom(args: {
     return {
         nextPxPerSec,
         nextScrollLeft: clampNumber(nextScrollLeft, minScroll, range.maxScrollLeft),
-    };
-}
-
-/**
- * Resolve the placement for a viewport-sized canvas that renders local
- * coordinates. The wrapper is inside scrolled content, so it must follow the
- * native scroll offset; the canvas model still consumes the exact requested
- * scroll to avoid losing the fractional zoom anchor.
- */
-export function resolveCanvasViewportOffset(args: {
-    requestedScrollLeft: number;
-    actualScrollLeft: number;
-    viewportWidth: number;
-}): { leftPx: number; localScrollLeftPx: number } {
-    const actual = Number.isFinite(args.actualScrollLeft)
-        ? args.actualScrollLeft
-        : args.requestedScrollLeft;
-    const requested = Number.isFinite(args.requestedScrollLeft) ? args.requestedScrollLeft : actual;
-    const leftPx = Math.max(0, actual);
-    return {
-        leftPx,
-        localScrollLeftPx: requested,
     };
 }

@@ -1,0 +1,277 @@
+/**
+ * 音高曲线数学（纯函数，无 React、无 DOM）：音符事件 → **逐帧音高数组**，
+ * 以及 Loop 回绕描述与回绕/媒体边界标记的 clip 局部时间求解。
+ *
+ * 【为什么住在 `features/midiEditor` 而不是 `timeline/runtime`】它曾经只服务
+ * 时间轴，因此名字里带"MIDI"却住在时间轴目录下。现在**三个**表面共用它：
+ * 时间轴 body 的派生线、参数编辑器的参考虚线、MIDI 卷帘的派生线。住在时间轴
+ * 目录下等于宣告"只有时间轴用"，于是下一个需要它的人会再写一份 —— 那份错位
+ * 的实现（`midiPitchSourcePaint`）正是第五轮要拆掉的东西。
+ *
+ * 【"无音高"的哨兵是 `NaN`，不是 0】0 是一个合法音高（C-1）。用 0 当哨兵意味着
+ * "C-1 与静音不可区分"，而绘制端又恰好用 `> 0` 判空 —— 于是一条 C-1 的派生行
+ * 会整段消失。`NaN` 让 `Number.isFinite` 成为唯一的判据。
+ *
+ * 【与其他模块的关系】
+ * - 这些算法**逐字来自 `components/waveform/MidiPitchTrackCanvas.tsx`**（该组件
+ *   随内核改造成为孤儿：唯一挂载点 `TrackLane` 被删除，曲线因此一度丢失）。
+ *   **不要重写**：`generateMidiCurveFromNotes` 与后端
+ *   `audio_engine::engine::emit_clip_pitch_data_for_clip` 的 MIDI 分支逐帧对齐
+ *   （帧周期、trim 窗口、playbackRate 拉伸、reversed 镜像、Loop 锚点回绕、
+ *   fillGaps 全部同一套数学）。任何"等价重写"都不会报错，只会让轨道折线与
+ *   后端推送曲线 / 实际音频之间出现**恒定相位差**——极难归因。
+ * - 回绕/边界标记的锚点数学与 `utils/loopRender.ts` 的 `modEuclid` /
+ *   `resolveClipContentDurationSec` 是**同一套**（消费窗口的派生源终点
+ *   `resolveSourceEndSec` 由模型侧 `timelineCanvasModel` 在调用本模块前求出）：
+ *   周期 D 的取值链必须与波形分段、引擎音符放置保持一致（三条路径各推一份
+ *   就会相位错开）。本模块只负责"求解标记位置"，绘制仍走
+ *   `loopRender.drawLoopMarkers`。
+ * - 上游消费者：`runtime/timelineCanvasModel.ts`（投影为像素）→
+ *   `runtime/timelineCanvasRenderer.ts`（细节层落笔）。
+ */
+
+import { resolveLoopMarkerSpecs } from "../../utils/loopMarkers";
+import type { LoopCycleDescriptor } from "../../utils/loopRender";
+import { projectCurveToClip } from "./midiCurveDomain";
+import { withStage } from "../../services/mainThreadBeacon";
+
+// ========================================
+// 常量
+// ========================================
+
+/**
+ * 音高曲线帧周期（毫秒）。
+ *
+ * **必须与后端 `emit_clip_pitch_data_for_clip` 的 `frame_period_ms = 5.0` 一致**：
+ * 帧周期同时决定曲线的时间跨度（`length × fp`）与 x 投影，两侧不一致会让折线
+ * 相对音频整体缩放错位。
+ */
+export const FRAME_PERIOD_MS = 5;
+
+/**
+ * clip 调色板色名 → 折线描边色（半透明，压在 clip 体色块上仍可辨认）。
+ *
+ * 色名集合与 `sessionTypes.ClipInfo["color"]` 一致；未知色名回退见
+ * `strokeColorForClip`。
+ */
+export const CLIP_COLOR_TO_STROKE: Record<string, string> = {
+    blue: "rgba(96, 165, 250, 0.85)",
+    violet: "rgba(167, 139, 250, 0.85)",
+    emerald: "rgba(52, 211, 153, 0.85)",
+    amber: "rgba(251, 191, 36, 0.85)",
+    cyan: "rgba(34, 211, 238, 0.85)",
+};
+
+// ========================================
+// 工具函数
+// ========================================
+
+/**
+ * 取 clip 的音高折线描边色。
+ *
+ * 流程：按 clip 自身的调色板色名查 `CLIP_COLOR_TO_STROKE`；未知 / 缺省色名
+ * 回退为青色（与波形层缺省色一致的观感）。
+ *
+ * @param clip 只要求 `color` 字段（clip 调色板色名）。
+ * @returns CSS 颜色串。
+ */
+export function strokeColorForClip(clip: { color: string }): string {
+    return CLIP_COLOR_TO_STROKE[clip.color] ?? "rgba(34, 211, 238, 0.78)";
+}
+
+/*
+ * Loop 回绕描述（`LoopCycleDescriptor` / `resolveLoopCycleDescriptor`）已搬到
+ * `utils/loopRender` —— 它与 `modEuclid` / `resolveClipContentDurationSec` 是
+ * 同一套锚点数学，而 Loop 标记的共享实现（`utils/loopMarkers`）也要用它。
+ * 这里只做**转发**，调用方不必改 import。
+ */
+export { resolveLoopCycleDescriptor } from "../../utils/loopRender";
+export type { LoopCycleDescriptor } from "../../utils/loopRender";
+
+/**
+ * 从 MIDI note data 即时生成音高曲线。
+ * 逻辑与后端 emit_clip_pitch_data_for_clip 的 MIDI 分支一致，
+ * 支持 source range trim、playbackRate 拉伸、reversed 倒放，
+ * 以及 Loop（循环源）：按媒体时长的锚点回绕重复铺满
+ * （`loopCycle` 为 null 时走非循环路径）。
+ *
+ * 流程：先按 `clipLengthSec / FRAME_PERIOD_MS` 分配目标帧数组（`NaN` = 无音高），
+ * 再逐音符把所有命中帧写为音高值（同帧取更高音：`noteValue > curve[frame]`），
+ * 最后可选 fillGaps 用前一个有效音高填满首尾之间的空隙。
+ *
+ * 特殊说明：
+ * - 帧索引一律 `Math.round(sec / pr * 1000 / fp)`，与后端**同一取整方式**；
+ *   改成 floor/ceil 会引入最多半帧的相位差。
+ * - Loop 分支按 `cycleFrames` 步进重复写入，且**不能**用窗口比较过滤音符：
+ *   split 产生的"环绕窗口"（start > end）会把所有音符误判为越界而全部丢弃。
+ * - 非 Loop 分支的可见性以 `[sourceStartSec, sourceEndSec)` 为准；倒放在窗口内
+ *   做镜像（`srcTotalLen - rel`），与后端一致。
+ *
+ * @param notes 音符事件（startSec / endSec / note）。
+ * @param clipLengthSec clip 长度（秒）→ 决定输出帧数。
+ * @param sourceStartSec 消费窗口起点（源域秒）——非 Loop 正放 = 起点锚定；
+ *        倒放由调用方传入 `[se − len·r, se]` 的派生窗口起点。
+ * @param sourceEndSec 消费窗口终点（源域秒）。
+ * @param playbackRate 播放倍率（非有限值 / <=0 时按 1 处理）。
+ * @param reversed 是否倒放。
+ * @param fillGaps 是否用前一个有效音高填满音符之间的空隙（后端
+ *        `fill_gaps_in_pitch_edit` 同逻辑）。
+ * @param loopCycle Loop 回绕描述；null = 非循环。
+ * @param budget.framePeriodMs 帧周期（毫秒）；缺省 `FRAME_PERIOD_MS`。
+ *        【为什么允许放大】帧周期同时决定数组长度与 x 投影：600 s 以上的片段在
+ *        5 ms 下是 12 万个槽位，而它**每帧**都会重建。放大帧周期是唯一一种
+ *        「只降分辨率、不截断内容」的降级方式（见 `midiPreviewBudget`）。
+ *        调用方必须用**同一个值**做 x 投影，否则曲线会横向缩放错位。
+ * @returns 逐帧音高数组（`NaN` 表示该帧无音高；**不要**用 `> 0` 判空）。
+ */
+export function generateMidiCurveFromNotes(
+    notes: ReadonlyArray<{
+        readonly startSec: number;
+        readonly endSec: number;
+        readonly note: number;
+    }>,
+    clipLengthSec: number,
+    sourceStartSec: number,
+    sourceEndSec: number,
+    playbackRate: number,
+    reversed: boolean,
+    fillGaps: boolean,
+    loopCycle: LoopCycleDescriptor | null,
+    budget?: { readonly framePeriodMs?: number },
+): number[] {
+    /*
+     * 实现在 `midiCurveDomain.projectCurveToClip`：先把每枚音符压成一个
+     * `[startFrame, endFrame)` 区间，再逐帧扫描取最大值。代价从
+     * `Σ 音符长度` 降到 `音符数 log 音符数 + 帧数` —— Slip 期间这条曲线
+     * **每帧**都要重建，差别就是「卡死」与「看不见」的区别。
+     *
+     * 本函数保留为**稳定入口**：三个表面（时间轴派生线、参数编辑器参考虚线、
+     * MIDI 卷帘派生线）都从这里取曲线，换实现不该让调用方跟着改。
+     */
+    return projectCurveToClip({
+        notes,
+        clipLengthSec,
+        sourceStartSec,
+        sourceEndSec,
+        playbackRate,
+        reversed,
+        fillGaps,
+        loopCycle,
+        framePeriodMs: budget?.framePeriodMs,
+    });
+}
+
+/**
+ * 曲线生成缓存（F6 性能修复）：
+ * generateMidiCurveFromNotes 在每个绘制帧对每个可见 MIDI clip 全量重算 ——
+ * 分配 lengthSec×200 的数组（10000s clip ⇒ 2M 元素），且 Loop 分支按重复
+ * 周期放大写入量。绘制帧之间同一 clip 的（notes 引用, 几何参数）几乎总是
+ * 不变，直接复用上次结果即可。
+ *
+ * 缓存键：notes 数组**引用**（WeakMap 随 clip 释放，无泄漏）+ 几何参数串。
+ * 每个 notes 引用最多保留 4 份几何变体（拖拽编辑时的中间态）。
+ */
+const midiCurveCache = new WeakMap<
+    ReadonlyArray<{ readonly startSec: number; readonly endSec: number; readonly note: number }>,
+    Map<string, number[]>
+>();
+export const MIDI_CURVE_CACHE_MAX_PER_NOTES = 4;
+
+/**
+ * 带缓存的 `generateMidiCurveFromNotes`。
+ *
+ * 流程：按 notes 引用取内层 Map → 拼几何参数键（长度 / 窗口 / 速率 / 倒放 /
+ * fillGaps / 回绕描述）→ 命中即返回，未命中则计算并按 LRU（插入序淘汰最早一份）
+ * 压到每 notes 最多 `MIDI_CURVE_CACHE_MAX_PER_NOTES` 份。
+ *
+ * 特殊说明：键里**必须**包含全部影响结果的参数——漏掉任一项（典型是
+ * `fillGaps`、`loopCycle` 或 `framePeriodMs`）会让拖拽中的中间态复用上一次的曲线。
+ *
+ * @param budget.framePeriodMs 帧周期预算（见 `generateMidiCurveFromNotes`）；
+ *        它同时进缓存键 —— 否则「超长片段被降到 10 ms」之后，缩放回来仍会拿到
+ *        那份 10 ms 的曲线，x 投影随之整体错位。
+ * @returns 逐帧音高数组（可能是缓存里的同一引用，调用方不得就地改写）。
+ */
+export function getCachedMidiCurve(
+    notes: ReadonlyArray<{
+        readonly startSec: number;
+        readonly endSec: number;
+        readonly note: number;
+    }>,
+    clipLengthSec: number,
+    sourceStartSec: number,
+    sourceEndSec: number,
+    playbackRate: number,
+    reversed: boolean,
+    fillGaps: boolean,
+    loopCycle: LoopCycleDescriptor | null,
+    budget?: { readonly framePeriodMs?: number },
+): number[] {
+    let inner = midiCurveCache.get(notes);
+    if (!inner) {
+        inner = new Map();
+        midiCurveCache.set(notes, inner);
+    }
+    const framePeriodMs =
+        Number.isFinite(Number(budget?.framePeriodMs)) && Number(budget?.framePeriodMs) > 0
+            ? Number(budget?.framePeriodMs)
+            : FRAME_PERIOD_MS;
+    const key =
+        `${clipLengthSec}|${sourceStartSec}|${sourceEndSec}|${playbackRate}|` +
+        `${reversed ? 1 : 0}|${fillGaps ? 1 : 0}|${framePeriodMs}|` +
+        (loopCycle
+            ? `${loopCycle.cycleSec}|${loopCycle.fwdAnchorSec}|${loopCycle.revAnchorEndSec}|${loopCycle.cycleFromMedia ? 1 : 0}`
+            : "null");
+    const hit = inner.get(key);
+    if (hit) return hit;
+    /*
+     * 阶段归因：只在**未命中**时进入受控块。命中是绘制帧的常态，那时不该为一个
+     * 纯 Map 查找写两次信标 —— 而曲线真算起来是「逐帧数组分配 + Loop 平铺」，
+     * 正是最需要被单独指认的那一段。
+     */
+    const curve = withStage("midi.curve", () =>
+        generateMidiCurveFromNotes(
+            notes,
+            clipLengthSec,
+            sourceStartSec,
+            sourceEndSec,
+            playbackRate,
+            reversed,
+            fillGaps,
+            loopCycle,
+            { framePeriodMs },
+        ),
+    );
+    if (inner.size >= MIDI_CURVE_CACHE_MAX_PER_NOTES) {
+        const oldest = inner.keys().next().value;
+        if (oldest !== undefined) inner.delete(oldest);
+    }
+    inner.set(key, curve);
+    return curve;
+}
+
+export function resolveClipLoopMarkerOffsetsSec(args: {
+    loopEnabled: boolean;
+    reversed: boolean;
+    lengthSec: number;
+    playbackRate: number;
+    sourceStartSec: number;
+    sourceEndSec: number;
+    sourcePath?: string | null;
+    midiNoteData?: ReadonlyArray<{ endSec: number }> | null;
+    midiTakeNoteData?: ReadonlyArray<{ endSec: number }> | null;
+    midiTakeLengthSec?: number | null;
+    loopPeriodSec?: number | null;
+    durationFrames?: number | null;
+    sourceSampleRate?: number | null;
+    durationSec?: number | null;
+    fromLocalSec?: number;
+    toLocalSec?: number;
+}): number[] {
+    /*
+     * 【薄包装】锚点数学只有一份：`utils/loopMarkers.resolveLoopMarkerSpecs`。
+     * 波形面（WebGL）与细节层（Canvas2D）都调它，这里只把 spec 投影成秒数组，
+     * 保持既有调用方的签名。
+     */
+    return resolveLoopMarkerSpecs(args).map((marker) => marker.localSec);
+}

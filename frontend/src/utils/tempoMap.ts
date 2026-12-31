@@ -14,6 +14,7 @@
  * 变化点处的拍号为 null 时表示“跟随之前的拍号”（0 位置初始点必须显式携带拍号）。
  */
 
+import { MAX_DOUBLINGS, growStepUntilSpacing, reportLoopGuard } from "./loopBudget.ts";
 import type { ScaleLike } from "./musicalScales.ts";
 import {
     SCALE_KEYS,
@@ -78,6 +79,27 @@ export interface TempoAtSec {
 export interface TempoGridLine {
     sec: number;
     isBar: boolean;
+    /**
+     * 弱线的**全局单调**索引（沿时间递增，无 Tempo Map 时与均匀网格同义）。
+     *
+     * 【为什么必须由生成方给出】标尺标签的栅格必须按索引判定
+     * （`index % stride === 0`），不能按"秒 ÷ 步长是否整除"判定：
+     * - Swing 会把奇数索引的线整体平移最多半步，按秒判定时这些线的拍值不再是
+     *   整数，于是永远拿不到标签 —— 标签间距被悄悄放大一倍（实测 swing 50%
+     *   时出现 2.00× 的空洞）；
+     * - Tempo Map 下段内秒位与拍不是线性关系，按秒整除判定同样不可靠。
+     *
+     * 【为什么是全局而不是段内】网格虽然逐段局部对齐（每个变化点处重新起拍），
+     * 但索引若在每段重新从 0 编号，`index % stride === 0` 就会让**每个段起点**
+     * （index 恒为 0）无条件获得标签、完全忽略 `minLabelSpacingPx`：变化点区与
+     * 尾段的真实栅格首尾拼接，标尺在"某段之内"显得空白。索引全局单调后，段起点
+     * 只在其恰好落在栅格上时才带标签；变化点标签改由 `buildTimelineTicks` §4 显式
+     * 补充（见 `TempoGridLine` 的消费者）。
+     *
+     * 小节线（`isBar`）若恰好落在弱线栅格上，也带上等价的弱线索引；否则为
+     * `undefined`（不参与标签栅格，只作为网格强线）。
+     */
+    index?: number;
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -99,6 +121,36 @@ export function createTempoPointId(): string {
 export function clampBpm(bpm: number): number {
     if (!Number.isFinite(bpm)) return 120;
     return Math.min(TEMPO_BPM_MAX, Math.max(TEMPO_BPM_MIN, bpm));
+}
+
+/**
+ * 两份 Tempo Map 是否**语义相同**（用于回声幂等：相同则保留旧引用）。
+ *
+ * 【为什么需要】后端回声会用一个**新的** `tempoMap` 对象替换状态里的引用，而标尺
+ * 刻度的 memo 依赖该引用 —— 滚轮 / 拖拽这类连续手势里，每次提交都会因此多出一次
+ * 全量重算（标尺"抽搐"的放大器之一）。后端没有真正改动地图时，保留旧引用即可。
+ *
+ * 比较**不含 `id`**：id 是前端内部标识，跨一次后端往返可能重新生成，用它比较会让
+ * 守卫永远失效（那比没有守卫更糟：看起来有幂等，实际每次都判定为"变了"）。
+ */
+export function isSameTempoMap(a: TempoMap | null, b: TempoMap | null): boolean {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    if (a.points.length !== b.points.length) return false;
+    for (let i = 0; i < a.points.length; i += 1) {
+        const left = a.points[i];
+        const right = b.points[i];
+        if (Math.abs(left.positionSec - right.positionSec) > 1e-9) return false;
+        if (Math.abs(left.bpm - right.bpm) > 1e-9) return false;
+        const leftSig = left.timeSignature ?? null;
+        const rightSig = right.timeSignature ?? null;
+        if ((leftSig?.numerator ?? null) !== (rightSig?.numerator ?? null)) return false;
+        if ((leftSig?.denominator ?? null) !== (rightSig?.denominator ?? null)) return false;
+        if (JSON.stringify(left.scale ?? null) !== JSON.stringify(right.scale ?? null)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 export function clampNumerator(numerator: number): number {
@@ -150,6 +202,33 @@ export function normalizeTimeSignature(
 export function formatTempoBpm(bpm: number): string {
     const rounded = Math.round(bpm * 1000) / 1000;
     return String(rounded);
+}
+
+/**
+ * 把滚轮步进应用到变化点文本的 **BPM 部分**，其余文本**原样保留**。
+ *
+ * 【为什么是"替换前导数字"而不是"解析后再序列化"】内联输入框里的文本可能包含
+ * 用户手打的、解析器无法识别的片段（音阶别名、注释性文字）。若按解析结果重建
+ * 文本，这些内容会被抹掉 —— 而用户的要求恰恰是"保留其他参数不变"。只替换开头
+ * 那个数字 token，其余部分逐字符保留，"不变"是字面成立的。
+ *
+ * @param direction +1 增大、-1 减小。
+ * @param step 步长（普通 1，精细调整修饰键下 0.1）。
+ * @returns 新文本；文本不以数字开头、或已到 BPM 边界（值不变）时返回 `null`。
+ */
+export function applyWheelToTempoText(
+    text: string,
+    direction: 1 | -1,
+    step: number,
+): string | null {
+    const match = /^(\s*)(\d+(?:\.\d+)?)([\s\S]*)$/.exec(text);
+    if (!match) return null;
+    const [, leading, numberText, rest] = match;
+    const current = Number(numberText);
+    if (!Number.isFinite(current)) return null;
+    const next = clampBpm(Math.round((current + direction * step) * 1000) / 1000);
+    if (Math.abs(next - current) < 1e-9) return null;
+    return `${leading}${formatTempoBpm(next)}${rest}`;
 }
 
 /** 拍号显示文本，如 "4/4"、"3/4"。 */
@@ -354,52 +433,29 @@ export const DEFAULT_TIME_SIGNATURE: TempoTimeSignature = { numerator: 4, denomi
  * 计算每个变化点“生效拍号”的一趟扫描结果（与 points 等长）：
  * 从前往后携带最近一个显式拍号；0 位置点必须显式（规范化保证），
  * 因此任何位置都有确定的值。
+ *
+ * 结果按 map 引用缓存（WeakMap）：TempoMap 是不可变更新（每次编辑产生新
+ * 引用），而该函数被标尺/网格热路径每帧数百次调用，逐次 map 重建数组
+ * 是纯浪费。
  */
+const effectiveTimeSignaturesCache = new WeakMap<TempoMap, TempoTimeSignature[]>();
+
 export function effectiveTimeSignatures(map: TempoMap): TempoTimeSignature[] {
+    const cached = effectiveTimeSignaturesCache.get(map);
+    if (cached) return cached;
     let carry: TempoTimeSignature | null = null;
-    return map.points.map((point) => {
+    const result = map.points.map((point) => {
         if (point.timeSignature) carry = point.timeSignature;
         return carry ?? DEFAULT_TIME_SIGNATURE;
     });
+    effectiveTimeSignaturesCache.set(map, result);
+    return result;
 }
 
 /** 下标处变化点的生效拍号（跟随之前的拍号时解析为实际值）。 */
 export function effectiveTimeSignatureAt(map: TempoMap, index: number): TempoTimeSignature {
     const safeIndex = Math.min(Math.max(0, index), map.points.length - 1);
     return effectiveTimeSignatures(map)[safeIndex];
-}
-
-/** 某绝对秒位置生效的拍号；无 Tempo Map 时退化为工程基准值。 */
-export function timeSignatureAtSec(
-    map: TempoMap | null,
-    sec: number,
-    fallback: { beatsPerBar: number; denominator?: number },
-): TempoTimeSignature {
-    if (!map || map.points.length === 0) {
-        return {
-            numerator: clampNumerator(fallback.beatsPerBar || 4),
-            denominator: clampDenominator(fallback.denominator ?? 4),
-        };
-    }
-    return effectiveTimeSignatureAt(map, pointIndexAtSec(map, sec));
-}
-
-/**
- * 查询某个变化点“之前”生效的拍号（用于“跟随之前的拍号”文案与解析）：
- * 0 位置初始点之前的拍号即工程基准记录；其它位置返回其前一个点的生效拍号。
- */
-export function previousTimeSignatureAtSec(
-    map: TempoMap | null,
-    positionSec: number,
-    fallback: { beatsPerBar: number; denominator?: number },
-): TempoTimeSignature {
-    if (positionSec <= 1e-9) {
-        return {
-            numerator: clampNumerator(fallback.beatsPerBar || 4),
-            denominator: clampDenominator(fallback.denominator ?? 4),
-        };
-    }
-    return timeSignatureAtSec(map, positionSec - 1e-6, fallback);
 }
 
 export function tempoAtSec(
@@ -411,8 +467,9 @@ export function tempoAtSec(
         const beatsPerBar = clampNumerator(fallback.beatsPerBar || 4);
         return { bpm: clampBpm(fallback.bpm), numerator: beatsPerBar, denominator: 4 };
     }
-    const point = map.points[pointIndexAtSec(map, sec)];
-    const sig = effectiveTimeSignatureAt(map, pointIndexAtSec(map, sec));
+    const idx = pointIndexAtSec(map, sec);
+    const point = map.points[idx];
+    const sig = effectiveTimeSignatures(map)[idx];
     return {
         bpm: point.bpm,
         numerator: sig.numerator,
@@ -570,13 +627,29 @@ export function buildBeatCache(map: TempoMap, fallbackBpm: number): TempoMapBeat
     return { map, fallbackBpm: safeBpm, pointBeats, beatRates };
 }
 
+// 进程级 memo：secToBeat / beatToSec / beatToBarBeat 会被标尺刻度格式化
+// 每帧调用上百次，直接调 buildBeatCache 意味着每帧 O(N)×数百次的数组
+// 分配。TempoMap 在编辑时走不可变更新（新建 map/points），因此按
+// map + points 引用 + fallbackBpm 缓存是安全的。
+const beatCacheMemo = new WeakMap<TempoMap, TempoMapBeatCache>();
+
+function getBeatCache(map: TempoMap, fallbackBpm: number): TempoMapBeatCache {
+    const cached = beatCacheMemo.get(map);
+    if (cached && cached.fallbackBpm === fallbackBpm && cached.map.points === map.points) {
+        return cached;
+    }
+    const built = buildBeatCache(map, fallbackBpm);
+    beatCacheMemo.set(map, built);
+    return built;
+}
+
 /** 秒 → 全局拍。无 Tempo Map 时退化为恒定 BPM。 */
 export function secToBeat(map: TempoMap | null, sec: number, fallbackBpm: number): number {
     const safeSec = Math.max(0, sec);
     if (!map || map.points.length === 0) {
         return (safeSec * Math.max(1, fallbackBpm || 120)) / 60;
     }
-    const cache = buildBeatCache(map, fallbackBpm);
+    const cache = getBeatCache(map, fallbackBpm);
     const idx = pointIndexAtSec(map, safeSec);
     const point = map.points[idx];
     return cache.pointBeats[idx] + (safeSec - point.positionSec) * cache.beatRates[idx];
@@ -588,7 +661,7 @@ export function beatToSec(map: TempoMap | null, beat: number, fallbackBpm: numbe
     if (!map || map.points.length === 0) {
         return (safeBeat * 60) / Math.max(1, fallbackBpm || 120);
     }
-    const cache = buildBeatCache(map, fallbackBpm);
+    const cache = getBeatCache(map, fallbackBpm);
     const { points } = map;
     for (let i = points.length - 1; i >= 0; i -= 1) {
         if (safeBeat >= cache.pointBeats[i] - 1e-9) {
@@ -628,7 +701,7 @@ export function beatToBarBeat(
         return { bar: barIndex + 1, beat: beatIndex + 1, sub: inBar - beatIndex };
     }
 
-    const cache = buildBeatCache(map, fallbackBpm);
+    const cache = getBeatCache(map, fallbackBpm);
     const { points } = map;
     // 每段生效拍号（跟随之前的拍号时解析为实际值）。
     const segmentSigs = effectiveTimeSignatures(map);
@@ -667,24 +740,9 @@ export function beatToBarBeat(
         const leftover = segLen - fullBars * bpb;
         bar += fullBars + (leftover > 1e-9 ? 1 : 0);
     }
-
-    // 超出工程末尾：按最后一段外推。
-    const lastIndex = points.length - 1;
-    const bpb = Math.max(1, beatsPerBarOf(segmentSigs[lastIndex]));
-    const rel = safeBeat - cache.pointBeats[lastIndex];
-    let fullBars = Math.floor(rel / bpb);
-    const inBar = rel - fullBars * bpb;
-    let beatIndex = Math.floor(inBar);
-    let sub = inBar - beatIndex;
-    if (sub > 1 - 1e-9) {
-        beatIndex += 1;
-        sub = 0;
-        if (beatIndex >= bpb) {
-            fullBars += 1;
-            beatIndex = 0;
-        }
-    }
-    return { bar: bar + fullBars, beat: beatIndex + 1, sub };
+    // 末段的 segEndBeat 为 Infinity，循环必然在末段内 return ——
+    // 此处不可达（旧版在这里有一段"超出工程末尾外推"的死代码）。
+    return { bar, beat: 1, sub: 0 };
 }
 
 /** 秒 → 小节.拍.余量。 */
@@ -724,9 +782,25 @@ export function snapSecToTempoGrid(
     const point = map.points[idx];
     const bpm = Math.max(1, point.bpm);
     const localBeat = (safeSec - point.positionSec) * (bpm / 60);
-    const snappedLocal = Math.max(0, Math.round(localBeat / safeStep) * safeStep);
+    let snappedLocal = Math.max(0, Math.round(localBeat / safeStep) * safeStep);
+    // 就近取整可能越过段末（落进下一段的地界），而可见网格线只在段内
+    // 生成 —— 钳到段末保证吸附落点始终落在一条可见网格线上。
+    const nextPoint = map.points[idx + 1];
+    if (nextPoint) {
+        const segEndBeat = ((nextPoint.positionSec - point.positionSec) * bpm) / 60;
+        snappedLocal = Math.min(snappedLocal, segEndBeat);
+    }
     return point.positionSec + (snappedLocal * 60) / bpm;
 }
+
+/**
+ * 一次生成最多允许的网格线条数。
+ *
+ * 【为什么需要它】"范围有限"不等于"范围小"：视口跨度由 `像素 / pxPerSec` 得到，
+ * 一个被钳到 1e-9 的 `pxPerSec` 仍然给出天文数字的跨度。上限让最坏情况变成
+ * "网格画得比该有的粗"，而不是"主线程停在那里"。
+ */
+const MAX_GRID_LINES = 4_000;
 
 /**
  * 生成 [startSec, endSec] 范围内的网格线（弱网格 + 小节强网格）。
@@ -748,15 +822,47 @@ export function buildTempoGridLines(args: {
     strongStride?: number;
 }): TempoGridLine[] {
     const { startSec, endSec, map, stepBeats, fallbackBpm, fallbackBeatsPerBar } = args;
-    if (endSec < startSec) return [];
     const safeStep = Math.max(1e-9, stepBeats);
+    /*
+     * 【为什么必须挡住非有限范围 —— 这是 2026-12-05 那次 42 秒卡死的形状】
+     *
+     * 下面两处生成都是 `for (k = first; k <= last; k += 1)`，而 `first` / `last` 由
+     * `范围 / step` 算出。一旦范围是 `Infinity`（上游把 `像素 / pxPerSec` 算成了
+     * `Infinity`，例如 `pxPerSec` 恰好是 0），`Infinity <= Infinity` 恒真、
+     * `Infinity + 1 === Infinity` —— 循环**永不结束**，一次不分配、不留日志，
+     * 只是把主线程按住。而它在渲染期跑，没有抢占也没有超时。
+     *
+     * 现场读数与之逐条吻合：主线程连续 42 252 ms 没有发出一次心跳，最后停在
+     * `history.checkpoint`（`depth=0`，即不在任何 `withStage` 作用域内），进程
+     * 再没恢复。
+     */
+    if (
+        !Number.isFinite(startSec) ||
+        !Number.isFinite(endSec) ||
+        !Number.isFinite(safeStep) ||
+        endSec < startSec
+    ) {
+        reportLoopGuard("tempoMap.buildTempoGridLines.range", { startSec, endSec, stepBeats });
+        return [];
+    }
     const swingPercent = Math.max(0, Math.min(100, args.swingPercent ?? 0));
     const strongStride = Math.max(1, Math.floor(args.strongStride ?? 1));
     const lines: TempoGridLine[] = [];
 
-    const add = (sec: number, isBar: boolean) => {
+    const add = (sec: number, isBar: boolean, index?: number) => {
         if (!Number.isFinite(sec) || sec < startSec - 1e-9 || sec > endSec + 1e-9) return;
-        lines.push({ sec, isBar });
+        lines.push(index === undefined ? { sec, isBar } : { sec, isBar, index });
+    };
+    /**
+     * 某个拍位若恰好落在弱线栅格上，返回它的弱线索引；否则 `undefined`。
+     *
+     * 小节线用：让"同时是小节起点"的弱线在合并后仍携带索引（标签栅格只认索引），
+     * 同时不让落在栅格之外的小节线混进标签序列。
+     */
+    const weakIndexOfBeat = (beat: number, step: number): number | undefined => {
+        const ratio = beat / step;
+        const rounded = Math.round(ratio);
+        return Math.abs(ratio - rounded) < 1e-9 ? rounded : undefined;
     };
     const swingAt = (segBpm: number, index: number) => {
         if (swingPercent <= 0 || index % 2 === 0) return 0;
@@ -769,10 +875,17 @@ export function buildTempoGridLines(args: {
         const endBeat = secToBeat(null, endSec, fallbackBpm);
         const firstIndex = Math.floor(startBeat / safeStep - 1e-9);
         const lastIndex = Math.ceil(endBeat / safeStep + 1e-9);
-        for (let index = firstIndex; index <= lastIndex; index += 1) {
+        // 【条数上限是最后一道闸】范围已经验过有限，但"有限"不等于"小"：一个被钳到
+        // 1e-9 的 `pxPerSec` 仍然给出天文数字的视口跨度。上限让最坏情况变成"画粗了"
+        // 而不是"卡死了"。
+        for (
+            let index = firstIndex;
+            index <= lastIndex && lines.length < MAX_GRID_LINES;
+            index += 1
+        ) {
             if (index < 0) continue;
             const beat = index * safeStep;
-            add(beatToSec(null, beat, fallbackBpm) + swingAt(fallbackBpm, index), false);
+            add(beatToSec(null, beat, fallbackBpm) + swingAt(fallbackBpm, index), false, index);
         }
         const bpb = Math.max(
             1,
@@ -780,8 +893,12 @@ export function buildTempoGridLines(args: {
         );
         const firstBarIndex = Math.floor(startBeat / bpb + 1e-9);
         const lastBarIndex = Math.ceil(endBeat / bpb - 1e-9);
-        for (let k = firstBarIndex; k <= lastBarIndex; k += 1) {
-            add(beatToSec(null, k * bpb, fallbackBpm), true);
+        // 【这条循环同样必须有上限】它此前被漏掉了：`endSec` 极大时 `lastBarIndex`
+        // 可以是 6e11，而每一次 `add()` 都真的落一条线 —— 实测直接把测试进程的堆
+        // 打爆（4 GB，`Ineffective mark-compacts near heap limit`）。
+        for (let k = firstBarIndex; k <= lastBarIndex && lines.length < MAX_GRID_LINES; k += 1) {
+            const barBeat = k * bpb;
+            add(beatToSec(null, barBeat, fallbackBpm), true, weakIndexOfBeat(barBeat, safeStep));
         }
         lines.sort((a, b) => a.sec - b.sec);
         return lines;
@@ -803,22 +920,37 @@ export function buildTempoGridLines(args: {
 
         const localStartBeat = (clampedStart - segment.startSec) / segSecPerBeat;
         const localEndBeat = (clampedEnd - segment.startSec) / segSecPerBeat;
+        // 段起点在**全局拍**坐标上的位置。网格按段内局部对齐（每个变化点处重新
+        // 起拍），但索引必须全局单调 —— 若每段都从 0 重新编号，标尺标签判定
+        // `index % stride === 0` 会让每个段起点（index 恒为 0）无条件获得标签，
+        // 栅格在变化点处断裂（见 `TempoGridLine.index`）。
+        const segStartBeat = secToBeat(map, segment.startSec, fallbackBpm);
+        const segWeakOffset = Math.round(segStartBeat / safeStep);
 
         // 弱网格线（段内 stepBeats 的整数倍）。
         const firstWeak = Math.ceil(localStartBeat / safeStep - 1e-9);
         const lastWeak = Math.floor(localEndBeat / safeStep + 1e-9);
-        for (let k = firstWeak; k <= lastWeak; k += 1) {
+        for (let k = firstWeak; k <= lastWeak && lines.length < MAX_GRID_LINES; k += 1) {
             if (k < 0) continue;
-            add(segment.startSec + k * safeStep * segSecPerBeat + swingAt(segBpm, k), false);
+            add(
+                segment.startSec + k * safeStep * segSecPerBeat + swingAt(segBpm, k),
+                false,
+                segWeakOffset + k,
+            );
         }
 
         // 强网格线（段内小节边界；段起点本身也是对齐点）。
         const firstBar = Math.ceil(localStartBeat / segBpb - 1e-9);
         const lastBar = Math.floor(localEndBeat / segBpb + 1e-9);
-        for (let k = firstBar; k <= lastBar; k += 1) {
+        for (let k = firstBar; k <= lastBar && lines.length < MAX_GRID_LINES; k += 1) {
             if (k < 0) continue;
             if (k % strongStride !== 0) continue;
-            add(segment.startSec + k * segBpb * segSecPerBeat, true);
+            const barBeat = k * segBpb;
+            add(
+                segment.startSec + barBeat * segSecPerBeat,
+                true,
+                weakIndexOfBeat(segStartBeat + barBeat, safeStep),
+            );
         }
     }
 
@@ -961,13 +1093,18 @@ export function removeTempoPoint(map: TempoMap, id: string): TempoMap | null {
  * - BPM 继承该位置当前生效值；拍号默认“跟随之前的拍号”（timeSignature: null）；
  * - 音阶默认“跟随工程音阶”（scale: null）。
  * 首次创建（map 为 null）时，0 位置初始点即工程基准记录：携带工程 BPM/拍号/音阶。
+ *
+ * 返回 `created` 表示是否真的插入了新点：当目标位置与既有过近点
+ * （< 1e-6s）冲突时，`point` 为该**既有点**且 `created` 为 false ——
+ * 调用方应选中/编辑返回的 point，而不是拿一个未插入的“幽灵点”进入
+ * 选中/内联编辑状态（旧实现会让 UI 呈现一个不存在的新点）。
  */
 export function createTempoPointAt(
     map: TempoMap | null,
     sec: number,
     fallback: { bpm: number; beatsPerBar: number; denominator?: number },
     opts?: { projectScale?: ScaleLike; projectScaleName?: string },
-): { map: TempoMap; point: TempoPoint } {
+): { map: TempoMap; point: TempoPoint; created: boolean } {
     const at = tempoAtSec(map, sec, fallback);
     const point: TempoPoint = {
         id: createTempoPointId(),
@@ -994,57 +1131,18 @@ export function createTempoPointAt(
             // 新建位置即 0：直接以工程基准点作为初始点（必须显式携带拍号/音阶，
             // 否则后续序列化会把 numerator/denominator 写成 null，后端按 4/4 物化，
             // 与工程基准（如 3/4）不一致）。
-            return { map: { points: [first] }, point: first };
+            return { map: { points: [first] }, point: first, created: true };
         }
-        return { map: { points: [first, point] }, point };
+        return { map: { points: [first, point] }, point, created: true };
     }
-    return { map: insertTempoPoint(map, point), point };
-}
-
-/**
- * 时间轴上产生 Tempo Map 数据时同步的“工程基准值”：
- * 始终取 0 位置点的 BPM / 每小节拍数 / 拍号分母，保证删除 Tempo Map 后工程回退一致。
- */
-export function tempoMapFallbackValues(
-    map: TempoMap | null,
-    fallback: { bpm: number; beatsPerBar: number; denominator?: number },
-): { bpm: number; beatsPerBar: number; denominator: number } {
-    if (map && map.points.length > 0) {
-        const first = map.points[0];
-        const sig = first.timeSignature ?? { numerator: 4, denominator: 4 };
-        return {
-            bpm: first.bpm,
-            beatsPerBar: sig.numerator,
-            denominator: sig.denominator,
-        };
+    const nextMap = insertTempoPoint(map, point);
+    if (nextMap.points.includes(point)) {
+        return { map: nextMap, point, created: true };
     }
-    return {
-        bpm: fallback.bpm,
-        beatsPerBar: fallback.beatsPerBar,
-        denominator: clampDenominator(fallback.denominator ?? 4),
-    };
-}
-
-/** 将 map 中 0 位置点的 BPM/拍号替换为给定工程值（保持其他点不变）。 */
-export function withProjectFallbackValues(
-    map: TempoMap | null,
-    fallback: { bpm: number; beatsPerBar: number; denominator?: number },
-): TempoMap | null {
-    if (!map || map.points.length === 0) return map;
-    const first = map.points[0];
-    return {
-        points: [
-            {
-                ...first,
-                bpm: clampBpm(fallback.bpm),
-                timeSignature: {
-                    numerator: clampNumerator(fallback.beatsPerBar || 4),
-                    denominator: clampDenominator(fallback.denominator ?? 4),
-                },
-            },
-            ...map.points.slice(1),
-        ],
-    };
+    // 插入被拒（与既有过近点冲突）：返回既有点本身。
+    const existing =
+        map.points.find((p) => Math.abs(p.positionSec - point.positionSec) < 1e-6) ?? point;
+    return { map: nextMap, point: existing, created: false };
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -1121,10 +1219,15 @@ export function buildTempoGridLineXsForViewport(args: {
         secToBeat(tempoMap, startSec + viewportSpanSec, fallbackBpm) -
             secToBeat(tempoMap, startSec, fallbackBpm),
     );
-    let weakStep = Math.max(1e-9, stepBeats);
-    while (spanBeats / weakStep > MAX_WEAK) {
-        weakStep *= 2;
-    }
+    // `spanBeats / weakStep <= MAX_WEAK` ⇔ `weakStep >= spanBeats / MAX_WEAK`。
+    // 用有界放大替换裸 `while`：`MAX_WEAK` 为 0 或 `spanBeats` 非有限时，裸循环
+    // 在数学上不会终止（见 `utils/loopBudget`）。
+    let weakStep = growStepUntilSpacing({
+        step: Math.max(1e-9, stepBeats),
+        unit: 1,
+        target: spanBeats / MAX_WEAK,
+        label: "tempoMap.gridLines.step",
+    });
     // 强网格（小节线）抽取步长：按工程拍号近似估算每小节拍数。
     const bpbEst = Math.max(
         1,
@@ -1149,14 +1252,30 @@ export function buildTempoGridLineXsForViewport(args: {
 
     let weakLines = buildLines();
     // 兜底：分段对齐可能让估算偏少，仍保留按实际条数加倍的逻辑。
-    while (weakLines.filter((l) => !l.isBar).length > MAX_WEAK) {
+    //
+    // 【为什么必须有次数上限】这两轮循环的判据是**重建之后的结果条数**，而不是
+    // 一个可以直接验算的标量：只要 `buildLines()` 的条数不随步长严格减半（例如被
+    // 内部的强线/段边界主导），判据就永远成立 —— 而每一轮都会重新生成整份数组。
+    // 那是一条"每轮分配一次、永不收敛"的循环，比单纯空转更贵。上限让它必然结束，
+    // 并在被截断时留下读数（`ui.loop.guard`）。
+    let densityGuard = 0;
+    while (weakLines.filter((l) => !l.isBar).length > MAX_WEAK && densityGuard < MAX_DOUBLINGS) {
+        densityGuard += 1;
         weakStep *= 2;
         weakLines = buildLines();
     }
+    if (densityGuard >= MAX_DOUBLINGS) {
+        reportLoopGuard("tempoMap.gridLines.weakDensity", { MAX_WEAK, weakStep });
+    }
     // 不同段拍号/速度会让强线估算失准，同样按实际条数加粗抽取步长。
-    while (weakLines.filter((l) => l.isBar).length > MAX_STRONG) {
+    densityGuard = 0;
+    while (weakLines.filter((l) => l.isBar).length > MAX_STRONG && densityGuard < MAX_DOUBLINGS) {
+        densityGuard += 1;
         strongStride *= 2;
         weakLines = buildLines();
+    }
+    if (densityGuard >= MAX_DOUBLINGS) {
+        reportLoopGuard("tempoMap.gridLines.strongDensity", { MAX_STRONG, strongStride });
     }
     const weak = dedupeSorted(weakLines.filter((l) => !l.isBar).map((l) => l.sec * pxPerSec));
     const strong = dedupeSorted(weakLines.filter((l) => l.isBar).map((l) => l.sec * pxPerSec));

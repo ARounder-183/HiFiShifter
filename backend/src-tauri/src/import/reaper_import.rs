@@ -6,18 +6,50 @@ use crate::audio_utils::try_read_audio_header_only;
 use crate::midi_import::MidiNoteEvent;
 use crate::models::PitchRange;
 use crate::reaper_parser::{
-    self, reaper_fade_auto_length_sec, reaper_fade_effective_length_sec,
-    reaper_fade_manual_length_sec, stretch_segments_from_markers, ReaperData, ReaperEnvelope,
+    self, item_time_to_take_env_u, reaper_fade_auto_length_sec, reaper_fade_effective_length_sec,
+    reaper_fade_manual_length_sec, stretch_segments_full_cover, ReaperData, ReaperEnvelope,
     ReaperItem, ReaperMidiEvent, ReaperMidiSourceData, ReaperTake, ReaperTrack,
 };
 use crate::state::{
     Clip, PitchAnalysisAlgo, TempoPointData, TimelineState, Track, TrackParamsState,
 };
+use hifishifter_kernel::midi_take::{MidiExpressionEvent, MidiExpressionKind};
+use hifishifter_kernel::take_geometry::ForwardWindow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 /// 帧周期（秒）
 const FRAME_PERIOD: f64 = 0.005;
+
+/// RPP 数值防御上限（秒）：损坏 / 伪造数据的极端 POSITION / LENGTH /
+/// 包络点位置不得把帧向量 resize 到不可分配的规模（24h ≈ 1.7e7 帧）。
+/// 合法工程远低于该值；超界输入按上限处理并表现为内容截断。
+const MAX_IMPORT_ITEM_SEC: f64 = 86_400.0;
+const MAX_IMPORT_FRAME_IDX: usize = (MAX_IMPORT_ITEM_SEC / FRAME_PERIOD) as usize;
+
+fn clamp_import_position(v: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(-MAX_IMPORT_ITEM_SEC, MAX_IMPORT_ITEM_SEC)
+    } else {
+        0.0
+    }
+}
+
+fn clamp_import_length(v: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(0.0, MAX_IMPORT_ITEM_SEC)
+    } else {
+        0.0
+    }
+}
+
+/// 帧号钳制：把任意有限秒值折进安全的帧下标范围。
+fn clamp_import_frame(sec: f64) -> usize {
+    if !sec.is_finite() {
+        return 0;
+    }
+    ((sec / FRAME_PERIOD).floor().max(0.0) as usize).min(MAX_IMPORT_FRAME_IDX)
+}
 
 /// 分段重叠上限（秒）
 const SEGMENT_OVERLAP_MAX_SEC: f64 = 0.1;
@@ -53,14 +85,18 @@ fn is_audio_supported(path: &str) -> bool {
     crate::media::is_media_extension(Path::new(path))
 }
 
-/// 将 Reaper 的线性音量倍率转换为 HiFiShifter 的增益（0.0–4.0）。
+/// 将 Reaper 的线性音量倍率转换为 HiFiShifter 的增益。
 ///
-/// REAPER 的音量是线性倍率（0.5 = −6 dB、1.0 = 0 dB、2.0 = +6 dB），
-/// item trim 与 take volume 相乘后最高可达 +24 dB（16×）；负值表示相位
-/// 反转。HiFiShifter 的 gain 支持 [0, 4]（0..+12 dB）且无反相概念：
-/// 负值取绝对值保留响度，超出上限截断到 4.0。
+/// REAPER 的音量是线性倍率（0.5 = −6 dB、1.0 = 0 dB、2.0 = +6 dB），item trim 与
+/// take volume 相乘后最高可达 **+24 dB（16x）** —— 而 HiFiShifter 的 gain 值域
+/// （`hifishifter_kernel::gain`）正是按这个上限定的，所以超过 +12 dB 的 item
+/// 现在能**如实导入**。此前这里的上界是 4.0（+12 dB），与它自己上面这句注释矛盾，
+/// 于是 REAPER 工程里一切超过 +12 dB 的 item 在导入后都被静默压小 12 dB。
+///
+/// REAPER 用负的 take volume 表达**相位反转**，而 HiFiShifter 没有反相概念：
+/// 负值取绝对值保留响度（既有语义，不变）。
 fn convert_volume(vol: f64) -> f32 {
-    (vol.abs() as f32).clamp(0.0, 4.0)
+    crate::gain::clamp_gain(vol.abs() as f32)
 }
 
 /// 将 REAPER fade 数组换算为（浮点形状 id, 曲率）。
@@ -68,82 +104,6 @@ fn convert_volume(vol: f64) -> f32 {
 /// 历史：旧实现把形状数字映射到内部命名曲线枚举（"sine"/"exponential"…），
 /// v4 起 Clip 直接保存 REAPER 的形状/曲率原值，无需再经过命名枚举中转。
 use super::reaper_parser::reaper_fade_shape_dir;
-
-fn derive_fades_from_item_volume_envelope(
-    item: &ReaperItem,
-    item_length: f64,
-) -> (Option<f64>, Option<f64>) {
-    let mut points: Vec<(f64, f64)> = item
-        .envelopes
-        .iter()
-        .filter(|env| {
-            let t = env.env_type.to_uppercase();
-            env.act.first().copied().unwrap_or(1) != 0 && (t.contains("VOLENV") || t == "VOLENV")
-        })
-        .flat_map(|env| {
-            env.points.iter().filter_map(|pt| {
-                if pt.len() >= 2 {
-                    let t = pt[0];
-                    let v = pt[1];
-                    if t.is_finite() && v.is_finite() {
-                        Some((t.clamp(0.0, item_length.max(0.0)), v))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            })
-        })
-        .collect();
-
-    if points.len() < 2 || item_length <= 0.0 {
-        return (None, None);
-    }
-
-    points.sort_by(|a, b| a.0.total_cmp(&b.0));
-
-    let peak = points
-        .iter()
-        .map(|(_, v)| *v)
-        .fold(f64::NEG_INFINITY, f64::max);
-    if !peak.is_finite() || peak <= 0.0 {
-        return (None, None);
-    }
-
-    // Reaper item volume envelope does not always plateau at exactly 1.0
-    // (e.g. when item/take gain is already attenuated). Use a relative peak.
-    let unity_threshold = peak * 0.98;
-    let edge_sec = item_length.mul_add(0.05, 0.0).max(0.05);
-
-    let first = points.first().copied();
-    let last = points.last().copied();
-
-    let fade_in = first.and_then(|(t0, v0)| {
-        if t0 <= edge_sec && v0 < unity_threshold {
-            points
-                .iter()
-                .find(|(t, v)| *t > t0 && *v >= unity_threshold)
-                .map(|(t, _)| t.clamp(0.0, item_length))
-        } else {
-            None
-        }
-    });
-
-    let fade_out = last.and_then(|(t1, v1)| {
-        if item_length - t1 <= edge_sec && v1 < unity_threshold {
-            points
-                .iter()
-                .rev()
-                .find(|(t, v)| *t < t1 && *v >= unity_threshold)
-                .map(|(t, _)| (item_length - *t).clamp(0.0, item_length))
-        } else {
-            None
-        }
-    });
-
-    (fade_in, fade_out)
-}
 
 /// 计算 item 的淡入淡出，拆分为「手动淡化长度」与「自动交叉淡化长度」。
 ///
@@ -155,6 +115,11 @@ fn derive_fades_from_item_volume_envelope(
 /// 因此这里把二者分别解析出来：手动值写入 `fade_in_sec / fade_out_sec`，
 /// 自动值写入 `auto_fade_in_sec / auto_fade_out_sec`。这样当 clip 被分开
 /// （自动交叉淡化归零）后，REAPER 原来的手动淡化长度能正确恢复。
+///
+/// 注意：take 音量包络（VOLENV）不再用于"推导淡化"——包络现在被真实导入
+/// 为轨道音量参数线（边缘 ramp 即曲线值，听感等价且保真更高）；旧的
+/// env→fade 启发式是包络不被支持时代的补偿，已删除。淡化只来自
+/// FADEIN/FADEOUT 行。
 fn effective_item_fades(
     item: &ReaperItem,
     take: &ReaperTake,
@@ -164,7 +129,7 @@ fn effective_item_fades(
 
     // 淡化的存在性与“来源选择”（take 优先，其次 item）按“有效长度”判定
     // （自动交叉淡化生效时用自动长度，否则用手动长度）。
-    let (mut fade_in_manual, fade_in_auto);
+    let (fade_in_manual, fade_in_auto);
     if reaper_fade_effective_length_sec(&take.fade_in) > 1e-9 {
         fade_in_manual = reaper_fade_manual_length_sec(&take.fade_in);
         fade_in_auto = reaper_fade_auto_length_sec(&take.fade_in);
@@ -172,28 +137,13 @@ fn effective_item_fades(
         fade_in_manual = reaper_fade_manual_length_sec(&item.fade_in);
         fade_in_auto = reaper_fade_auto_length_sec(&item.fade_in);
     }
-    let (mut fade_out_manual, fade_out_auto);
+    let (fade_out_manual, fade_out_auto);
     if reaper_fade_effective_length_sec(&take.fade_out) > 1e-9 {
         fade_out_manual = reaper_fade_manual_length_sec(&take.fade_out);
         fade_out_auto = reaper_fade_auto_length_sec(&take.fade_out);
     } else {
         fade_out_manual = reaper_fade_manual_length_sec(&item.fade_out);
         fade_out_auto = reaper_fade_auto_length_sec(&item.fade_out);
-    }
-
-    // 显式 FADEIN/FADEOUT 完全缺失（手动与自动都为 0）时才从音量包络推导；
-    // 包络推导出的淡化没有 REAPER 的自动标记，一律作为手动淡化。
-    let (env_fade_in, env_fade_out) =
-        derive_fades_from_item_volume_envelope(item, item_length.max(0.0));
-    if fade_in_manual <= 1e-9 && fade_in_auto <= 1e-9 {
-        if let Some(v) = env_fade_in {
-            fade_in_manual = v.clamp(0.0, max_len.max(0.0));
-        }
-    }
-    if fade_out_manual <= 1e-9 && fade_out_auto <= 1e-9 {
-        if let Some(v) = env_fade_out {
-            fade_out_manual = v.clamp(0.0, max_len.max(0.0));
-        }
     }
 
     (
@@ -204,106 +154,46 @@ fn effective_item_fades(
     )
 }
 
-fn compute_take_source_bounds_sec(
+/// 从解析出的 RPP take 构造**共享**的 take 几何输入。
+///
+/// 【为什么只做适配、不在这里算窗口】窗口解算（含倒放的镜像复原）是 App 与 ARA
+/// 插件**必须逐位一致**的一段数学，已收口到
+/// [`hifishifter_kernel::take_geometry`]。此前两侧各写一份，插件的近似实现让同一个
+/// 工程在两个前端听感不同（用户报障："倒放的 Take，其 Offset 逻辑不对，方向与
+/// REAPER 完全相反"）。这里只负责把宿主类型拆成纯数据，内核侧保持零宿主依赖。
+fn take_geometry(
     take: &ReaperTake,
-    source_duration_sec: Option<f64>,
-) -> (f64, f64, bool) {
-    let section_start = take
-        .source
-        .as_ref()
-        .and_then(|src| src.section_start_sec)
-        .unwrap_or(0.0);
-    let section_length = take
-        .source
-        .as_ref()
-        .and_then(|src| src.section_length_sec)
-        .filter(|len| len.is_finite() && *len > 0.0);
-
-    let mut min_bound = 0.0;
-    let mut max_bound = f64::INFINITY;
-    let has_section = take
-        .source
-        .as_ref()
-        .and_then(|src| src.section_start_sec)
-        .is_some();
-
-    if has_section {
-        min_bound = section_start.max(0.0);
-        if let Some(section_len) = section_length {
-            max_bound = (section_start + section_len).max(min_bound);
-        }
-    }
-
-    if let Some(total_sec) = source_duration_sec.filter(|v| v.is_finite() && *v > 0.0) {
-        max_bound = max_bound.min(total_sec);
-    }
-
-    (min_bound, max_bound, has_section)
-}
-
-fn compute_take_source_anchor_sec(
-    take: &ReaperTake,
-    min_bound: f64,
-    max_bound: f64,
-    has_section: bool,
+    item_length_sec: f64,
+    media_duration_sec: Option<f64>,
     is_reversed: bool,
-) -> f64 {
-    let section_start = take
-        .source
-        .as_ref()
-        .and_then(|src| src.section_start_sec)
-        .unwrap_or(0.0);
-    let soffs_nonneg = take.s_offs.max(0.0);
-
-    let primary_anchor = if has_section {
-        if is_reversed {
-            max_bound - soffs_nonneg
-        } else {
-            section_start + soffs_nonneg
-        }
-    } else if is_reversed {
-        if max_bound.is_finite() {
-            max_bound - soffs_nonneg
-        } else {
-            take.s_offs
-        }
-    } else {
-        // 兼容 REAPER 左延伸 item（负 SOFFS = 前导静音）：正放无 SECTION 时
-        // 保留原始符号，仅在媒体时长已知时对上界钳制。引擎侧以
-        // pre-silence / Loop 回绕锚点两种方式都原生支持负 source_start。
-        take.s_offs.clamp(-1_000_000.0, max_bound)
-    };
-
-    let mut anchor = if has_section || is_reversed {
-        primary_anchor.clamp(min_bound, max_bound)
-    } else {
-        // 正放无 SECTION：下界允许为负（前导静音），只做有限性兜底。
-        if primary_anchor.is_finite() {
-            primary_anchor
-        } else {
-            0.0
-        }
-    };
-
-    if has_section {
-        // 兼容部分工程里 SOFFS 已经是绝对源坐标的写法。
-        let alt_anchor = soffs_nonneg.clamp(min_bound, max_bound);
-        let primary_span = if is_reversed {
-            anchor - min_bound
-        } else {
-            max_bound - anchor
-        };
-        let alt_span = if is_reversed {
-            alt_anchor - min_bound
-        } else {
-            max_bound - alt_anchor
-        };
-        if alt_span > primary_span {
-            anchor = alt_anchor;
-        }
+    is_loop: bool,
+) -> hifishifter_kernel::take_geometry::TakeGeometry {
+    use hifishifter_kernel::take_geometry::TakeGeometry;
+    let section = take.source.as_ref().and_then(|source| {
+        source.section_start_sec.and_then(|start_sec| {
+            // 【为什么按 MODE 位判】`MODE 1/3` 是"整份媒体"（宿主忽略 STARTPOS/
+            // LENGTH），把这两个字段当段边界会让镜像轴从 D 缩成段长，倒放 take 整体
+            // 平移 `2·soffs − D`（读数表见 `take_geometry` 的模块文档）。
+            hifishifter_kernel::take_geometry::section_from_rpp(
+                source.section_mode,
+                start_sec,
+                source.section_length_sec,
+            )
+        })
+    });
+    TakeGeometry {
+        start_offset_sec: take.s_offs,
+        item_length_sec,
+        // 保留符号：App 用 `play_rate < 0` 作为倒放的来源之一。
+        play_rate_signed: take.play_rate.first().copied().unwrap_or(1.0),
+        media_duration_sec,
+        section,
+        // 【为什么是 `Some`】App 的方向判据是 `play_rate < 0 || section_mode_reversed`
+        // （`MODE` 的**位**，不是 `> 0`），两个来源都在 `.rpp` 里读得到 ——
+        // 这一侧永远**知道**方向。
+        reversed: Some(is_reversed),
+        loop_enabled: is_loop,
     }
-
-    anchor
 }
 
 fn reaper_take_volume(values: &[f64], explicit_take: bool) -> f64 {
@@ -320,25 +210,40 @@ fn reaper_take_volume(values: &[f64], explicit_take: bool) -> f64 {
         .unwrap_or(1.0)
 }
 
-fn take_linear_gain(item: &ReaperItem, take: &ReaperTake) -> f64 {
-    // REAPER 的可听增益 = item trim（VOLPAN[0]，item 级） × take volume
-    // （VOLPAN[2] / TAKEVOLPAN[1]）。只取 take volume 会丢掉用户在 item
-    // 音量把手上设置的音量（REAPER 把它写进 trim）。
-    let explicit_take = item
-        .takes
-        .iter()
-        .any(|candidate| std::ptr::eq(candidate, take));
-    let trim = item
-        .default_take
+/// item 级的 **trim**（`VOLPAN[0]`，即 REAPER 的 item 增益 / `D_VOL`）。
+///
+/// 【为什么要与 take 音量分开】用户在 REAPER 时间轴的旋钮上拧的是 **item** 增益，
+/// take 增益是另一个旋钮。此前这里把两者乘成一个数写进 `ClipTake.gain`，导出时只能
+/// 猜一层，于是"在 HiFiShifter 里拧的增益"回到 REAPER 就落到 take 上。
+fn item_trim_gain(item: &ReaperItem) -> f64 {
+    item.default_take
         .vol_pan
         .first()
         .copied()
         .filter(|v| v.is_finite())
-        .unwrap_or(1.0);
+        .unwrap_or(1.0)
+}
 
-    let vol = reaper_take_volume(&take.vol_pan, explicit_take);
+fn take_linear_gain(item: &ReaperItem, take: &ReaperTake, take_volume_overridden: bool) -> f64 {
+    // REAPER 的可听增益 = item trim（VOLPAN[0]，item 级） × take volume
+    // （VOLPAN[2] / TAKEVOLPAN[1]）。只取 take volume 会丢掉用户在 item
+    // 音量把手上设置的音量（REAPER 把它写进 trim）。
+    //
+    // take_volume_overridden：该 take 存在激活的 VOLENV——REAPER 的绝对
+    // 包络语义下包络取代 take 音量钮（item trim 不受影响），因此钮值按
+    // 1.0 中性化，包络本身晋升为轨道音量曲线，避免双重施加。
+    let explicit_take = item
+        .takes
+        .iter()
+        .any(|candidate| std::ptr::eq(candidate, take));
+    let vol = if take_volume_overridden {
+        1.0
+    } else {
+        reaper_take_volume(&take.vol_pan, explicit_take)
+    };
     if vol != 0.0 {
-        return trim * vol;
+        // **只返回 take 音量**：item trim 由 `item_trim_gain` 单独进 `Clip::clip_gain`。
+        return vol;
     }
 
     // 兼容部分 Reaper 多 Take 工程：非主 take 的 TAKEVOLPAN 可能写成 0，
@@ -349,10 +254,15 @@ fn take_linear_gain(item: &ReaperItem, take: &ReaperTake) -> f64 {
 
     let fallback = reaper_take_volume(&item.default_take.vol_pan, false);
     if fallback != 0.0 {
-        trim * fallback
+        fallback
     } else {
         0.0
     }
+}
+
+/// 该 take 是否存在激活的音量包络（绝对语义 → take 音量钮被取代）。
+fn take_volume_envelope_active(take: &ReaperTake) -> bool {
+    find_active_envelope(&take.envelopes, VOL_ENV_TYPES).is_some()
 }
 
 /// 返回 REAPER Item 中 active take 在 `[default_take] + takes` 列表中的下标。
@@ -389,12 +299,12 @@ fn build_audio_clip_take(
     } else {
         crate::config::loop_new_clips_default()
     };
+    // 该 take 自身存在激活 VOLENV 时其音量钮被取代（各 take 独立判定）。
+    let take_volume_overridden = take_volume_envelope_active(take);
     let raw_play_rate = take.play_rate.first().copied().unwrap_or(1.0);
-    let source_section_reversed = take
-        .source
-        .as_ref()
-        .map(|src| src.section_mode > 0)
-        .unwrap_or(false);
+    let source_section_reversed = take.source.as_ref().is_some_and(|src| {
+        hifishifter_kernel::take_geometry::section_mode_reversed(src.section_mode)
+    });
     let item_reversed = raw_play_rate < 0.0 || source_section_reversed;
     let play_rate = raw_play_rate.abs().max(0.01);
 
@@ -408,6 +318,7 @@ fn build_audio_clip_take(
     let mut duration_sec = None;
     let mut duration_frames = None;
     let mut source_sample_rate = None;
+    let mut source_channels: Option<u16> = None;
     let mut pitch_range = None;
     if !raw_path.is_empty() && Path::new(&audio_path).exists() {
         if !is_audio_supported(&audio_path) {
@@ -416,6 +327,11 @@ fn build_audio_clip_take(
             duration_sec = Some(info.duration_sec);
             duration_frames = Some(info.total_frames);
             source_sample_rate = Some(info.sample_rate);
+            source_channels = if info.channels > 0 {
+                Some(info.channels)
+            } else {
+                None
+            };
             pitch_range = Some(PitchRange {
                 min: -24.0,
                 max: 24.0,
@@ -427,35 +343,33 @@ fn build_audio_clip_take(
         skipped_files.push(raw_path.clone());
     }
 
-    let (mut source_start, mut source_end) = compute_item_source_window_sec(
-        take,
-        item.length.max(0.0) * play_rate,
-        duration_sec,
-        item_reversed,
-        item_loop,
-    );
-    // 兜底：与 flat/active 导入路径一致 —— 窗口被 SECTION/SOFFS 组合裁成
-    // 零长度时回退到基于锚点的正向区间，避免 inactive take 切过去即静音。
-    if source_end - source_start <= 1e-9 {
-        let consumed = item.length.max(0.0) * play_rate;
-        let (min_bound, max_bound, has_section) =
-            compute_take_source_bounds_sec(take, duration_sec);
-        let anchor =
-            compute_take_source_anchor_sec(take, min_bound, max_bound, has_section, item_reversed);
-        let (fallback_start, fallback_end) = if item_reversed {
-            let end = anchor;
-            let start = (end - consumed).max(min_bound).min(end);
-            (start, end)
-        } else {
-            let start = anchor;
-            let end = (start + consumed).min(max_bound).max(start);
-            (start, end)
-        };
-        if fallback_end - fallback_start > source_end - source_start {
-            source_start = fallback_start;
-            source_end = fallback_end;
+    // 源窗口由共享解算给出（含倒放的镜像复原）。**不再有"零长度兜底"**：
+    // 那个兜底算出的区间与主路径逐位相同（倒放分支公式一模一样；正放分支只多钳
+    // 一次上界，而退化时本来就没超上界），因此是死代码。退化只在"宿主报了越界
+    // 镜像读数"或"正放 Loop 锚点被钳到段末端"时出现，见
+    // `hifishifter_kernel::take_geometry` 的边界测试。
+    let geometry = take_geometry(take, item.length, duration_sec, item_reversed, item_loop);
+    let window = match geometry.forward_source_window() {
+        Some(window) => window,
+        None => {
+            // 【None 是合法输入，不是不变式破坏】倒放 take 的媒体时长**并不总是可得**
+            // ——源文件缺失 / 头解析失败时上面只记 skipped_files 就继续，duration_sec
+            // 保持 None，于是镜像轴（max_bound）不存在，倒放锚点解不出窗口。此前这里
+            // `expect`，一次这样的导入会让整条命令以 panic 收场（guard_command 兜住
+            // 不崩进程，但整个工程导入失败）。按内核契约降级：**保留宿主镜像坐标并
+            // 留读数** —— 窗口退回 [SOFFS, SOFFS + 消耗量]（与正向未知时长时内核
+            // 内部的退化同形），reversed 读数原样保留，不编造镜像轴。
+            ForwardWindow::new(
+                take.s_offs.max(0.0),
+                take.s_offs.max(0.0) + geometry.consumed_sec(),
+            )
+            // item 长度为 NaN 等退化输入连这个窗口也给不出：按"无内容"处理
+            // （该 take 渲染为静音）。0..0 恒构成窗口，expect 承载的只是
+            // "逻辑上不可达"。
+            .unwrap_or_else(|| ForwardWindow::new(0.0, 0.0).expect("0..0 is always a window"))
         }
-    }
+    };
+    let (source_start, source_end) = (window.start(), window.end());
 
     let name = if take.name.trim().is_empty() {
         clip_name_from_path(&audio_path)
@@ -464,9 +378,11 @@ fn build_audio_clip_take(
     };
 
     crate::state::ClipTake {
+        content_id: None,
+        content_identity: None,
         id: new_clip_id().replace("clip_", "take_"),
         name,
-        gain: convert_volume(take_linear_gain(item, take)),
+        gain: convert_volume(take_linear_gain(item, take, take_volume_overridden)),
         source_path: if raw_path.is_empty() {
             None
         } else {
@@ -486,57 +402,23 @@ fn build_audio_clip_take(
         playback_rate: (play_rate as f32).clamp(0.1, 10.0),
         reversed: item_reversed,
         loop_enabled: item_loop,
+        channel_mode: crate::channel_mode::TakeChannelMode::from_reaper_chanmode(take.chan_mode)
+            .raw(),
+        source_channels,
+        // REAPER 的 `CHANMODE` 是素材自带的权威字段，不是我们的推断：封印为
+        // "用户决定"，自动声道扫描永不改写（见 `channel_policy` 的生效边界表）。
+        // 记下导入的原始模式，使封印可信。
+        channel_decision: Some(crate::channel_decision::ChannelDecisionRecord::user(
+            crate::channel_mode::TakeChannelMode::from_reaper_chanmode(take.chan_mode).raw(),
+        )),
         midi_note_data: None,
         midi_fill_gaps: false,
+        syllable_analysis: None,
+        game_block_baseline: None,
         stretch_markers: Vec::new(),
         envelopes: None,
-    }
-}
 
-fn compute_item_source_window_sec(
-    take: &ReaperTake,
-    consumed_sec: f64,
-    source_duration_sec: Option<f64>,
-    is_reversed: bool,
-    is_loop: bool,
-) -> (f64, f64) {
-    let (min_bound, max_bound, has_section) =
-        compute_take_source_bounds_sec(take, source_duration_sec);
-
-    let consumed = consumed_sec.max(0.0);
-    let anchor =
-        compute_take_source_anchor_sec(take, min_bound, max_bound, has_section, is_reversed);
-
-    if is_loop {
-        // LOOP=1（循环源，REAPER "Loop source" 语义）：
-        // 源窗口取"锚点 → 可用边界"的完整区间（正向到媒体/SECTION 末尾，
-        // 反向回退到区间起点），不被 ITEM LENGTH 钳制 —— 超出窗口的播放
-        // 时间由引擎/渲染按该窗口周期回绕产生循环内容。
-        if is_reversed {
-            let start = min_bound.min(anchor);
-            return (start, anchor);
-        }
-        let end = if max_bound.is_finite() {
-            max_bound.max(anchor)
-        } else {
-            // 媒体时长未知时退化为按消耗量截取（无回绕素材可用）。
-            anchor + consumed
-        };
-        return (anchor, end);
-    }
-
-    if is_reversed {
-        let end = anchor;
-        let start = (end - consumed).max(min_bound).min(end);
-        (start, end)
-    } else {
-        // 非 Loop 正放：派生窗口 —— 终点 = 起点 + 消耗量，**不**按媒体时长
-        // 钳制。REAPER 中 LENGTH 大于可用源的 item 其超出部分为静音尾巴，
-        // 导入必须保真（渲染管线自行把越界区间处理为静音；派生模型下
-        // source_end 与 length 保持一致，Slip/拖边的语义才成立）。
-        let start = anchor;
-        let end = start + consumed;
-        (start, end)
+        midi_take: None,
     }
 }
 
@@ -549,10 +431,43 @@ pub struct ReaperImportResult {
 }
 
 /// 导入 Reaper 工程文件（.rpp）。
-pub fn import_rpp(path: &Path) -> Result<ReaperImportResult, String> {
+///
+/// `as_pitch_source` 决定工程里的 MIDI item 是否**作为音高来源**（给音频当参考线，
+/// 覆盖 pitch 曲线）。**为什么用后置改写而不是把参数一路传下去**：来源只是
+/// `MidiTakeData` 上的一个字段，转换过程对两种情况完全相同；把参数塞进 6 层私有
+/// 函数只会让每个调用点都要多传一个它们并不关心的值。
+pub fn import_rpp(path: &Path, as_pitch_source: bool) -> Result<ReaperImportResult, String> {
     let data = reaper_parser::parse_rpp_file(path)?;
     let rpp_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    convert_reaper_data(data, Some(rpp_dir), 120.0)
+    let mut result = convert_reaper_data(data, Some(rpp_dir), 120.0)?;
+    apply_midi_import_pitch_source(&mut result, as_pitch_source);
+    Ok(result)
+}
+
+/// 把导入结果里的 MIDI 内容整体设成 / 取消音高来源。
+///
+/// 同时刷新 legacy 镜像：`midi_note_data` 只对"作为来源"的 take 有意义，
+/// 取消来源后必须清掉（与 `ClipTake::sync_legacy_midi_mirror` 同一套语义），
+/// 否则前端的兼容读取会看到一份"不是来源、却还带着音高参考音符"的片段。
+fn apply_midi_import_pitch_source(result: &mut ReaperImportResult, as_pitch_source: bool) {
+    let source = as_pitch_source.then(hifishifter_kernel::midi_take::PitchSourceOptions::default);
+    for clip in &mut result.timeline.clips {
+        let Some(data) = clip.midi_take.as_mut() else {
+            continue;
+        };
+        data.pitch_source = source.map_or_else(
+            Default::default,
+            hifishifter_kernel::midi_take::PitchSourceState::enabled_with,
+        );
+        if source.is_some() {
+            data.preview.enabled = false;
+        }
+    }
+    for clip in &mut result.timeline.clips {
+        if clip.midi_take.is_some() {
+            clip.sync_legacy_midi_mirror();
+        }
+    }
 }
 
 /// 导入 Reaper 剪贴板数据。
@@ -565,16 +480,23 @@ pub fn import_reaper_clipboard(
     playhead_sec: f64,
     selected_track_idx: usize,
     ordered_track_ids: &[String],
+    ordered_track_volumes: &[f32],
     project_bpm: f64,
+    next_track_order: i32,
+    as_pitch_source: bool,
 ) -> Result<ReaperImportResult, String> {
     let reaper_data = reaper_parser::parse_clipboard_bytes(data)?;
-    convert_reaper_data_clipboard(
+    let mut result = convert_reaper_data_clipboard(
         reaper_data,
         playhead_sec,
         selected_track_idx,
         ordered_track_ids,
+        ordered_track_volumes,
         project_bpm,
-    )
+        next_track_order,
+    )?;
+    apply_midi_import_pitch_source(&mut result, as_pitch_source);
+    Ok(result)
 }
 
 /// 剪贴板导入逻辑：
@@ -585,7 +507,9 @@ fn convert_reaper_data_clipboard(
     playhead_sec: f64,
     selected_track_idx: usize,
     ordered_track_ids: &[String],
+    ordered_track_volumes: &[f32],
     project_bpm: f64,
+    next_track_order: i32,
 ) -> Result<ReaperImportResult, String> {
     if data.is_track_data {
         // 有 Track 信息，创建新轨道；clipboard 数据可能无 TEMPO 行，传入 fallback BPM
@@ -597,9 +521,29 @@ fn convert_reaper_data_clipboard(
             playhead_sec,
             selected_track_idx,
             ordered_track_ids,
+            ordered_track_volumes,
             project_bpm,
+            next_track_order,
         )
     }
+}
+
+/// 测试辅助（仅 test 构建）：把已解析的剪贴板数据按 item 模式导入单一目标轨
+///（推子 1.0），供导出↔导入往返测试使用。
+#[cfg(test)]
+pub(crate) fn test_import_items_for_round_trip(
+    data: ReaperData,
+    playhead_sec: f64,
+) -> Result<ReaperImportResult, String> {
+    convert_reaper_items_to_existing_tracks(
+        data,
+        playhead_sec,
+        0,
+        &["track_1".to_string()],
+        &[1.0],
+        120.0,
+        0,
+    )
 }
 
 /// 将纯 Item 剪贴板数据粘贴到现有轨道。
@@ -611,7 +555,9 @@ fn convert_reaper_items_to_existing_tracks(
     playhead_sec: f64,
     selected_track_idx: usize,
     ordered_track_ids: &[String],
+    ordered_track_volumes: &[f32],
     project_bpm: f64,
+    next_track_order: i32,
 ) -> Result<ReaperImportResult, String> {
     let mut skipped_files: Vec<String> = Vec::new();
     let mut clips: Vec<Clip> = Vec::new();
@@ -623,17 +569,24 @@ fn convert_reaper_items_to_existing_tracks(
     // track_id → pitch offset accumulator
     let mut pitch_offset_by_track: std::collections::HashMap<String, Vec<PitchFrameAccumulator>> =
         std::collections::HashMap::new();
+    // track_id → take 包络晋升 / ENVSEG 段曲线累积器
+    let mut curves_by_track: std::collections::HashMap<String, CurveAccum> =
+        std::collections::HashMap::new();
 
-    // 当前已有轨道的最大 order，用于分配新轨道 order
-    let mut next_order = ordered_track_ids.len() as i32;
+    // 自动新建轨道的起始 order：order 允许稀疏，不能假设它等于轨道数
+    // （调用方传入 max(next_track_order, 现有最大 order + 1)），
+    // 否则新建轨道可能插进显示序列中部而非"下方扩展"。
+    let mut next_order = next_track_order.max(ordered_track_ids.len() as i32);
 
     // 计算所有 item 中最小的 position，用于 offset 到 playhead
+    // （空 item 集合 → INFINITY → 不可数 → offset 取 0；不能用 f64::MAX
+    // 兜底，那会算出 ~-1.8e308 的垃圾偏移把包络段整体丢弃）。
     let min_position = data
         .tracks
         .iter()
         .flat_map(|t| t.items.iter())
         .map(|item| item.position)
-        .fold(f64::MAX, f64::min);
+        .fold(f64::INFINITY, f64::min);
     let time_offset = if min_position.is_finite() {
         playhead_sec - min_position
     } else {
@@ -674,22 +627,117 @@ fn convert_reaper_items_to_existing_tracks(
             tid
         };
 
-        let track_pitch_accum = pitch_offset_by_track
-            .entry(target_track_id.clone())
-            .or_default();
+        {
+            let track_pitch_accum = pitch_offset_by_track
+                .entry(target_track_id.clone())
+                .or_default();
+            let track_curves_accum = curves_by_track.entry(target_track_id.clone()).or_default();
 
-        for item in &reaper_track.items {
-            process_item(
-                item,
-                &target_track_id,
-                None, // no base dir for clipboard
-                time_offset,
-                &mut clips,
-                &mut skipped_files,
-                track_pitch_accum,
-                project_bpm,
-                &mut reaper_group_map,
-            );
+            for item in &reaper_track.items {
+                process_item(
+                    item,
+                    &target_track_id,
+                    None, // no base dir for clipboard
+                    time_offset,
+                    &mut clips,
+                    &mut skipped_files,
+                    track_pitch_accum,
+                    track_curves_accum,
+                    project_bpm,
+                    &mut reaper_group_map,
+                );
+            }
+        }
+
+        // ── ENVSEG 轨道包络段（item 剪贴板携带的轨道包络） ──
+        // REAPER 复制 item 时把覆盖其跨度的轨道包络写成 <ENVSEG <TYPE> +
+        // SEG_RANGE 段；坐标为段内相对时间（项目位置 = seg_range[0] + PT）。
+        // 附带 SEG_RANGE 的视为段；无 SEG_RANGE 的裸 ENVSEG/普通类型块按
+        // 绝对工程秒解释。
+        for env in &reaper_track.envelopes {
+            if !envelope_is_active(env) {
+                continue;
+            }
+            let kind = if env_type_matches(&env.env_type, VOL_ENV_TYPES) {
+                Some("volume")
+            } else if env_type_matches(&env.env_type, PAN_ENV_TYPES) {
+                Some("pan")
+            } else if env_type_matches(&env.env_type, MUTE_ENV_TYPES) {
+                Some(MUTE_GATE_KEY)
+            } else {
+                None
+            };
+            let Some(key) = kind else {
+                continue;
+            };
+            let mut points = if key == "pan" {
+                reaper_pan_env_points(env)
+            } else {
+                reaper_env_points(env)
+            };
+            if points.is_empty() {
+                continue;
+            }
+            // ENVSEG 段的 VOLENV2 是绝对量；HiFiShifter 曲线相对轨道推子 →
+            // 相对化除法（take 晋升曲线在 process_item 中已是相对量，不经此处）。
+            if key == "volume" {
+                let track_volume = ordered_track_volumes
+                    .get(target_track_idx)
+                    .copied()
+                    .unwrap_or(1.0);
+                if track_volume.abs() < 1e-6 {
+                    log::warn!(
+                        "reaper_import: target track volume ~0, ENVSEG volume kept absolute"
+                    );
+                } else {
+                    points = points
+                        .into_iter()
+                        .map(|(p, v, s)| (p, v / track_volume as f64, s))
+                        .collect();
+                }
+            }
+            let curves = curves_by_track.entry(target_track_id.clone()).or_default();
+            match env.seg_range.as_ref() {
+                Some(range) => {
+                    // 原生 REAPER 语义（样例 ClipboardData/20260908-025849）：
+                    // SEG_RANGE = [起秒, 终秒, 起QN, 终QN]（第二字段是**终点**
+                    // 而非长度），PT 为**工程绝对秒**。
+                    //
+                    // M2（主路径，原生形态）：seg_start > 0 且所有点 ≥ seg_start
+                    // → 点为绝对工程秒，相对化平移 seg_start（段随 items 一起
+                    // 平移 time_offset）。
+                    //
+                    // M1（回退，旧/第三方形态）：点 < seg_start → 点为段内
+                    // 相对时间，段起点 = seg_range[0]。
+                    let seg_start = range.first().copied().unwrap_or(0.0).max(0.0);
+                    let absolute =
+                        seg_start > 1e-6 && points.iter().all(|(p, _, _)| *p >= seg_start - 1e-6);
+                    let points = if absolute {
+                        points
+                            .into_iter()
+                            .map(|(p, v, s)| (p - seg_start, v, s))
+                            .collect()
+                    } else {
+                        points
+                    };
+                    let span_start = seg_start + time_offset;
+                    // SEG_RANGE[1]：> seg_start → 终点（原生）；≤ seg_start →
+                    // 长度（旧形态回退）。缺省回退到点跨度。
+                    let span_end = match range.get(1).copied() {
+                        Some(end) if end.is_finite() && end > seg_start + 1e-9 => end + time_offset,
+                        Some(len) if len.is_finite() && len > 0.0 => span_start + len,
+                        _ => span_start + points.last().map(|(p, _, _)| *p).unwrap_or(0.0),
+                    };
+                    overwrite_accum_span(curves, key, &points, span_start, span_end, span_start);
+                }
+                None => {
+                    // 无 SEG_RANGE：绝对工程秒（+ 光标对齐偏移）。
+                    let span_start =
+                        (points.first().map(|(p, _, _)| *p).unwrap_or(0.0) + time_offset).max(0.0);
+                    let span_end = points.last().map(|(p, _, _)| *p).unwrap_or(0.0) + time_offset;
+                    overwrite_accum_span(curves, key, &points, span_start, span_end, 0.0);
+                }
+            }
         }
     }
 
@@ -709,23 +757,30 @@ fn convert_reaper_items_to_existing_tracks(
         let offset_frames = build_pitch_frames(accum, total_frames);
         // 只在有非零偏移时才记录
         if offset_frames.iter().any(|&v| v.abs() > 1e-6) {
-            params_by_root_track.insert(
-                track_id.clone(),
-                TrackParamsState {
+            params_by_root_track
+                .entry(track_id.clone())
+                .or_insert_with(|| TrackParamsState {
                     frame_period_ms,
-                    pitch_orig: Vec::new(),
-                    pitch_edit: Vec::new(),
-                    pitch_edit_user_modified: false,
-                    has_pitch_adjustment_active: false,
-                    tension_orig: Vec::new(),
-                    tension_edit: Vec::new(),
-                    pitch_orig_key: None,
-                    pending_pitch_offset: Some(offset_frames),
-                    extra_curves: Default::default(),
-                    extra_params: Default::default(),
-                },
-            );
+                    ..TrackParamsState::default()
+                })
+                .pending_pitch_offset = Some(offset_frames);
         }
+    }
+
+    // take 包络晋升 + ENVSEG 段 → extra_curves（MUTE 门控乘入 volume）。
+    for (track_id, accum) in &curves_by_track {
+        let curves = build_extra_curves_from_accum(accum, total_frames);
+        if curves.is_empty() {
+            continue;
+        }
+        params_by_root_track
+            .entry(track_id.clone())
+            .or_insert_with(|| TrackParamsState {
+                frame_period_ms,
+                ..TrackParamsState::default()
+            })
+            .extra_curves
+            .extend(curves);
     }
 
     let mut timeline = TimelineState {
@@ -734,6 +789,8 @@ fn convert_reaper_items_to_existing_tracks(
         selected_track_id: None,
         selected_clip_id: None,
         bpm: 120.0,
+        bar_offset_sec: 0.0,
+        pickup_beats: 0.0,
         playhead_sec: 0.0,
         project_sec: project_end,
         params_by_root_track,
@@ -752,7 +809,11 @@ fn convert_reaper_items_to_existing_tracks(
     Ok(ReaperImportResult {
         timeline,
         skipped_files,
-        beats_per_bar: data.tempo.as_ref().map(|t| t.beats_per_bar).unwrap_or(4),
+        beats_per_bar: data
+            .tempo
+            .as_ref()
+            .map(|t| t.beats_per_bar.clamp(1, 32))
+            .unwrap_or(4),
         tempo_map: None,
     })
 }
@@ -849,9 +910,7 @@ fn build_tempo_map_from_reaper(
 
     push(0.0, initial_bpm, initial_numerator, initial_denominator);
 
-    let Some(envelope) = data.tempo_envelope.as_ref() else {
-        return None;
-    };
+    let envelope = data.tempo_envelope.as_ref()?;
     if envelope.points.is_empty() {
         return None;
     }
@@ -905,9 +964,20 @@ fn convert_reaper_data(
     let mut track_order: i32 = 0;
     let mut reaper_group_map: HashMap<i32, Vec<String>> = HashMap::new();
 
-    // track_id → pitch accumulator
+    // track_id → pitch accumulator / take 包络晋升曲线累积器
     let mut pitch_data_by_track: std::collections::HashMap<String, Vec<PitchFrameAccumulator>> =
         std::collections::HashMap::new();
+    let mut curves_by_track: std::collections::HashMap<String, CurveAccum> =
+        std::collections::HashMap::new();
+    // track_id → 轨道包络（vol, pan, mute gate），待 total_frames 已知后覆写
+    let mut track_envs_by_track: std::collections::HashMap<
+        String,
+        (
+            Option<ReaperEnvelope>,
+            Option<ReaperEnvelope>,
+            Option<ReaperEnvelope>,
+        ),
+    > = std::collections::HashMap::new();
 
     // 从解析的 TEMPO 中获取 BPM（无则用 fallback），后续 MIDI 转换需要
     let bpm = data.tempo.as_ref().map(|t| t.bpm).unwrap_or(fallback_bpm);
@@ -919,9 +989,31 @@ fn convert_reaper_data(
     let depths = compute_track_depths(&data.tracks);
     let parent_ids = compute_parent_ids(&depths, &track_ids);
 
+    // 轨道包络预检：REAPER 绝对包络语义下，激活的 VOLENV2 取代轨道推子、
+    // PANENV2 取代声像钮（静态 pan 常量曲线随之抑制）。
+    let track_vol_envs: Vec<Option<ReaperEnvelope>> = data
+        .tracks
+        .iter()
+        .map(|t| find_active_envelope(&t.envelopes, VOL_ENV_TYPES).cloned())
+        .collect();
+    let track_pan_envs: Vec<Option<ReaperEnvelope>> = data
+        .tracks
+        .iter()
+        .map(|t| find_active_envelope(&t.envelopes, PAN_ENV_TYPES).cloned())
+        .collect();
+    let track_gate_envs: Vec<Option<ReaperEnvelope>> = data
+        .tracks
+        .iter()
+        .map(|t| find_active_envelope(&t.envelopes, MUTE_ENV_TYPES).cloned())
+        .collect();
+
     for (i, reaper_track) in data.tracks.iter().enumerate() {
         let track_id = &track_ids[i];
-        let volume = if !reaper_track.vol_pan.is_empty() {
+        // VOLENV2 激活 → 推子被包络取代，Track.volume 中性化为 1.0，
+        // 包络值全量进 volume 曲线（构建阶段覆写），避免双重施加。
+        let volume = if track_vol_envs[i].is_some() {
+            1.0
+        } else if !reaper_track.vol_pan.is_empty() {
             convert_volume(reaper_track.vol_pan[0])
         } else {
             0.9
@@ -947,6 +1039,7 @@ fn convert_reaper_data(
         });
 
         let mut track_pitch_accum: Vec<PitchFrameAccumulator> = Vec::new();
+        let mut track_curves_accum: CurveAccum = BTreeMap::new();
 
         for item in &reaper_track.items {
             process_item(
@@ -957,13 +1050,28 @@ fn convert_reaper_data(
                 &mut hs_clips,
                 &mut skipped_files,
                 &mut track_pitch_accum,
+                &mut track_curves_accum,
                 bpm,
                 &mut reaper_group_map,
             );
         }
 
+        // 轨道包络（绝对语义 + hold 全程覆盖）暂存，待 total_frames 已知后
+        // 统一覆写 take 晋升数据（见下方轨道包络覆写段）。
+        track_envs_by_track.insert(
+            track_id.clone(),
+            (
+                track_vol_envs[i].clone(),
+                track_pan_envs[i].clone(),
+                track_gate_envs[i].clone(),
+            ),
+        );
+
         if !track_pitch_accum.is_empty() {
             pitch_data_by_track.insert(track_id.clone(), track_pitch_accum);
+        }
+        if !track_curves_accum.is_empty() {
+            curves_by_track.insert(track_id.clone(), track_curves_accum);
         }
 
         track_order += 1;
@@ -980,6 +1088,45 @@ fn convert_reaper_data(
     let frame_period_ms = FRAME_PERIOD * 1000.0;
     let total_frames = ((project_end * 1000.0 / frame_period_ms).ceil() as usize).max(1);
 
+    // 轨道包络优先（绝对语义 + hold 全程覆盖）：覆写 take 晋升数据。
+    // 轨道包络点是工程绝对秒，直接采样整条轨道帧域 [0, project_end]。
+    for (track_id, (vol_env, pan_env, gate_env)) in &track_envs_by_track {
+        if vol_env.is_none() && pan_env.is_none() && gate_env.is_none() {
+            continue;
+        }
+        let accum = curves_by_track.entry(track_id.clone()).or_default();
+        if let Some(env) = vol_env {
+            overwrite_accum_span(
+                accum,
+                "volume",
+                &reaper_env_points(env),
+                0.0,
+                project_end,
+                0.0,
+            );
+        }
+        if let Some(env) = pan_env {
+            overwrite_accum_span(
+                accum,
+                "pan",
+                &reaper_pan_env_points(env),
+                0.0,
+                project_end,
+                0.0,
+            );
+        }
+        if let Some(env) = gate_env {
+            overwrite_accum_span(
+                accum,
+                MUTE_GATE_KEY,
+                &reaper_env_points(env),
+                0.0,
+                project_end,
+                0.0,
+            );
+        }
+    }
+
     for track in &hs_tracks {
         if let Some(points) = pitch_data_by_track.get(&track.id) {
             if points.is_empty() {
@@ -992,6 +1139,7 @@ fn convert_reaper_data(
                 params_by_root_track.insert(
                     track.id.clone(),
                     TrackParamsState {
+                        pitch_assembly_partial: false,
                         frame_period_ms,
                         pitch_orig: Vec::new(),
                         pitch_edit: Vec::new(),
@@ -1000,19 +1148,57 @@ fn convert_reaper_data(
                         tension_orig: Vec::new(),
                         tension_edit: Vec::new(),
                         pitch_orig_key: None,
+                        pitch_layout_key: None,
                         pending_pitch_offset: Some(offset_frames),
+                        dyn_orig: Vec::new(),
+                        dyn_orig_key: None,
+                        dyn_orig_source_key: None,
                         extra_curves: Default::default(),
                         extra_params: Default::default(),
+                        // 【导入是一条新轨的起点】没有"被用户删掉的参数"、没有已投影的
+                        // 指纹、也没有在等原线的时刻 —— 三样都必须是空的，否则下一次
+                        // 合成会以为"用户删过这个参数"或"这条线早就投影过"。
+                        extra_params_removed: Default::default(),
+                        pitch_projection_fingerprint: None,
+                        pitch_orig_pending_since_ms: None,
+                        param_block_edits: Default::default(),
+                        param_block_view: None,
                     },
                 );
             }
         }
     }
 
+    // take/轨道包络晋升曲线 → extra_curves（MUTE 门控乘入 volume）。
+    for track in &hs_tracks {
+        let Some(accum) = curves_by_track.get(&track.id) else {
+            continue;
+        };
+        let curves = build_extra_curves_from_accum(accum, total_frames);
+        if curves.is_empty() {
+            continue;
+        }
+        let entry = params_by_root_track
+            .entry(track.id.clone())
+            .or_insert_with(|| TrackParamsState {
+                frame_period_ms,
+                ..TrackParamsState::default()
+            });
+        entry.extra_curves.extend(curves);
+    }
+
     // REAPER 轨道 pan（VOLPAN 第二个值）导入为共通声像曲线；
+    // REAPER 声像符号与 HiFiShifter 相反，因此在此边界翻一次符号。
     // 音量（VOLPAN 第一个值）已经作为 Track.volume 导入，无需重复。
+    // PANENV2 激活时取代声像钮 → 静态 pan 常量曲线被抑制（上面已由
+    // 包络覆写写入动态 pan 曲线）。
     for (i, reaper_track) in data.tracks.iter().enumerate() {
-        let pan = reaper_track.vol_pan.get(1).copied().unwrap_or(0.0);
+        if track_pan_envs[i].is_some() {
+            continue;
+        }
+        let pan = crate::reaper_pan::reaper_pan_to_hifi(
+            reaper_track.vol_pan.get(1).copied().unwrap_or(0.0),
+        );
         if !(pan.is_finite() && pan.abs() > 1e-9) {
             continue;
         }
@@ -1030,7 +1216,7 @@ fn convert_reaper_data(
             .entry("pan".to_string())
             .or_insert_with(|| vec![0.0f32; total_frames]);
         pan_curve.resize(total_frames, 0.0);
-        pan_curve.fill(pan.clamp(-1.0, 1.0) as f32);
+        pan_curve.fill(pan as f32);
     }
 
     let mut timeline = TimelineState {
@@ -1039,6 +1225,8 @@ fn convert_reaper_data(
         selected_track_id: None,
         selected_clip_id: None,
         bpm,
+        bar_offset_sec: 0.0,
+        pickup_beats: 0.0,
         playhead_sec: 0.0,
         project_sec: project_end,
         params_by_root_track,
@@ -1057,7 +1245,11 @@ fn convert_reaper_data(
     Ok(ReaperImportResult {
         timeline,
         skipped_files,
-        beats_per_bar: data.tempo.as_ref().map(|t| t.beats_per_bar).unwrap_or(4),
+        beats_per_bar: data
+            .tempo
+            .as_ref()
+            .map(|t| t.beats_per_bar.clamp(1, 32))
+            .unwrap_or(4),
         tempo_map,
     })
 }
@@ -1073,6 +1265,9 @@ struct PitchFrameAccumulator {
 /// 处理一个 Reaper Item，生成一个或多个 HiFiShifter Clip。
 ///
 /// `time_offset`: 时间偏移量（用于将剪贴板数据对齐到光标位置），.rpp 导入时为 0。
+///
+/// `pitch_accum` / `curves_accum`：本 item 活跃 take 的音高偏移与
+/// VOL/PAN/MUTE 包络晋升数据（按目标轨道累积，构建阶段转成帧曲线）。
 fn process_item(
     item: &ReaperItem,
     track_id: &str,
@@ -1081,6 +1276,7 @@ fn process_item(
     clips: &mut Vec<Clip>,
     skipped_files: &mut Vec<String>,
     pitch_accum: &mut Vec<PitchFrameAccumulator>,
+    curves_accum: &mut BTreeMap<String, Vec<CurveFrameAccumulator>>,
     project_bpm: f64,
     reaper_group_map: &mut HashMap<i32, Vec<String>>,
 ) {
@@ -1092,11 +1288,13 @@ fn process_item(
             // 混合 take 的 item（MIDI active + 音频 inactive）当前只导入
             // active take：显式记录这一限制，避免静默丢数据无人察觉。
             if !item.takes.is_empty() {
-                eprintln!(
+                log::warn!(
                     "reaper_import: item at {} has {} non-active take(s) dropped (mixed MIDI/audio takes are not fully supported yet)",
                     item.position, item.takes.len()
                 );
             }
+            // MIDI take 的包络（v1 边界）不消费：HiFiShifter 的音高线依赖
+            // 音频分析（pitch_orig），MIDI take 无音频可分析，偏移无落点。
             if let Some(ref midi_data) = src.midi_source {
                 process_midi_item(
                     item,
@@ -1144,18 +1342,26 @@ fn process_item(
     let duration_sec = audio_info.as_ref().map(|info| info.duration_sec);
     let duration_frames = audio_info.as_ref().map(|info| info.total_frames);
     let source_sr = audio_info.as_ref().map(|info| info.sample_rate);
+    // 源声道数（header 探针可得；0 = 未知 → None）。
+    let source_channels_hdr: Option<u16> = audio_info
+        .as_ref()
+        .map(|info| info.channels)
+        .filter(|c| *c > 0);
+    // 活跃 take 的声道模式（REAPER CHANMODE 原始值）。
+    let active_take_chan_mode = take.chan_mode;
 
     // 获取 take 参数
     let raw_play_rate = take.play_rate.first().copied().unwrap_or(1.0);
-    let source_section_reversed = take
-        .source
-        .as_ref()
-        .map(|src| src.section_mode > 0)
-        .unwrap_or(false);
+    let source_section_reversed = take.source.as_ref().is_some_and(|src| {
+        hifishifter_kernel::take_geometry::section_mode_reversed(src.section_mode)
+    });
     let item_reversed = raw_play_rate < 0.0 || source_section_reversed;
     let play_rate = raw_play_rate.abs().max(0.01);
     let item_pitch_semitones = take.play_rate.get(2).copied().unwrap_or(0.0); // 整体音高偏移
-    let take_gain = take_linear_gain(item, take);
+                                                                              // 活跃 take 存在激活 VOLENV 时其音量钮被取代（绝对包络语义），
+                                                                              // 包络本身由 write_take_envelope_frames 晋升为轨道音量曲线。
+    let take_volume_overridden = take_volume_envelope_active(take);
+    let take_gain = take_linear_gain(item, take, take_volume_overridden);
     let item_muted = item.mute.first().copied().unwrap_or(0) != 0;
     // LOOP 标记：REAPER 显式写出时以其为准；缺失（极老工程/第三方生成器）
     // 时回退到"为新的音频块启用循环"设置。
@@ -1165,8 +1371,11 @@ fn process_item(
         crate::config::loop_new_clips_default()
     };
     let s_offs = take.s_offs; // source offset (seconds)
-    let item_pos = item.position; // timeline position (seconds)
-    let item_length = item.length; // visible length (seconds)
+
+    // 防御性钳制：损坏 / 伪造 RPP 的极端 POSITION/LENGTH 不得进入下游
+    // 帧向量分配（合法工程远低于一天）。
+    let item_pos = clamp_import_position(item.position);
+    let item_length = clamp_import_length(item.length);
     let (manual_fade_in_sec, manual_fade_out_sec, auto_fade_in_sec, auto_fade_out_sec) =
         effective_item_fades(item, take, item_length.max(0.0));
     // 形状/曲率与长度使用同一 take-vs-item 优先规则。
@@ -1182,18 +1391,48 @@ fn process_item(
         reaper_fade_shape_dir(&item.fade_out)
     };
 
-    // 获取音高包络（如果有）
-    let pitch_envelope = find_pitch_envelope(&item.envelopes);
+    // 获取活跃 take 的包络（只取活跃 take；item 直属包络 = 默认 take 的包络）。
+    // 时间基准：take 媒体时间 u，经 take_env_u_to_item_time 映射到 item 时间线。
+    let take_envs = item.active_take_envelopes();
+    let pitch_envelope = find_active_envelope(take_envs, PITCH_ENV_TYPES);
+    let take_vol_env = if take_volume_overridden {
+        find_active_envelope(take_envs, VOL_ENV_TYPES)
+    } else {
+        None
+    };
+    let take_pan_env = find_active_envelope(take_envs, PAN_ENV_TYPES);
+    let take_mute_env = find_active_envelope(take_envs, MUTE_ENV_TYPES);
 
     // ─── 处理 Stretch Markers ───
-    let segments = stretch_segments_from_markers(&item.stretch_markers);
+    // 拉伸标记是 Take 属性：先有标记、后有 Item 裁断。分段映射以全部标记
+    // 为锚点（含窗口外锚点），再按 item 窗口裁断出各段；倒放 take 的标记
+    // 源坐标在构建时镜像回原始媒体坐标。缺媒体时长（无法镜像）时回退到
+    // 单 clip 路径，显式告警避免静默丢速率。
+    if item_reversed
+        && !item.stretch_markers.is_empty()
+        && !duration_sec.is_some_and(|d| d.is_finite() && d > 0.0)
+    {
+        log::warn!(
+            "reaper_import: reversed item at {} has {} stretch marker(s) but media duration is unknown; ignoring markers",
+            item.position,
+            item.stretch_markers.len()
+        );
+    }
+    let segments = stretch_segments_full_cover(
+        &item.stretch_markers,
+        s_offs,
+        play_rate,
+        item_length,
+        duration_sec,
+        item_reversed,
+    );
 
     if !segments.is_empty() {
         // 有 stretch markers：拆分为多段
         // v4 边界：拆段路径按 active take 展开成多个单 take 段 Clip，
         // 其余 take 无法随之拆分、被静默丢弃 —— 显式告警避免无人察觉。
         if !item.takes.is_empty() {
-            eprintln!(
+            log::warn!(
                 "reaper_import: item at {} has {} non-active take(s) dropped (stretch-marker items import the active take only)",
                 item.position, item.takes.len()
             );
@@ -1208,25 +1447,13 @@ fn process_item(
             .map(|seg| (seg.offset_length() / play_rate).max(0.001))
             .collect();
         let mut current_timeline_pos = item_pos + time_offset;
-        let mut cumulative_source_pos: f64 = 0.0;
-        let (source_min_bound, source_max_bound, has_source_section) =
-            compute_take_source_bounds_sec(take, duration_sec);
-        let source_anchor = compute_take_source_anchor_sec(
-            take,
-            source_min_bound,
-            source_max_bound,
-            has_source_section,
-            item_reversed,
-        );
 
         for (seg_idx, seg) in segments.iter().enumerate() {
             let seg_avg_rate = seg.velocity_average().max(0.01);
             let effective_rate = seg_avg_rate * play_rate;
             let seg_timeline_duration = seg_timeline_durations[seg_idx];
-            // 源消耗量 = 时间线时长 × 播放速率
-            let seg_source_duration = seg_timeline_duration * effective_rate;
 
-            // 分段重叠与淡入淡出
+            // 分段重叠与淡入淡出（重叠伸入相邻段的内容，总是可行的）
             let want_pre = if seg_idx > 0 {
                 segment_overlap_sec(seg_timeline_durations[seg_idx - 1], seg_timeline_duration)
             } else {
@@ -1237,41 +1464,24 @@ fn process_item(
             } else {
                 0.0
             };
-            let actual_pre_src = (want_pre * effective_rate).min(cumulative_source_pos);
+            let actual_pre_src = want_pre * effective_rate;
             let actual_post_src = want_post * effective_rate;
             let actual_pre_tl = actual_pre_src / effective_rate;
             let actual_post_tl = actual_post_src / effective_rate;
 
+            // 段源窗口由标记映射直接给出（原始媒体坐标，start ≤ end）。
+            // 倒放段：时间线推进时源位置自 end 向 start 递减，pre 重叠
+            // 伸向时间线上更早一段的内容 = 窗口高端之外，post 反之。
             let (clip_src_start, clip_src_end) = if item_reversed {
-                let raw_start =
-                    source_anchor - cumulative_source_pos - seg_source_duration - actual_post_src;
-                let raw_end = source_anchor - cumulative_source_pos + actual_pre_src;
-                let start = raw_start.max(source_min_bound).min(source_max_bound);
-                let end = raw_end.max(start).min(source_max_bound);
-                (start, end)
+                (
+                    seg.src_start - actual_post_src,
+                    (seg.src_end + actual_pre_src).max(seg.src_start - actual_post_src),
+                )
             } else {
-                // 正放：允许段起点为负（REAPER 左延伸 item = 前导静音），
-                // 仅对上界与有限性做钳制；下界不再强制 ≥0。
-                let raw_start =
-                    (s_offs + cumulative_source_pos - actual_pre_src).min(source_max_bound);
-                let start = if raw_start.is_finite() {
-                    raw_start
-                } else {
-                    0.0
-                };
-                let raw_end =
-                    s_offs + cumulative_source_pos + seg_source_duration + actual_post_src;
-                // 派生窗口：终点不按媒体时长钳制（超出部分 = 静音尾巴）。
-                let clamped_end = if raw_end.is_finite() { raw_end } else { start };
-                let end = clamped_end.max(start);
-                // 整段完全落在媒体起点之前的病态 item：回退为非负窗口，
-                // 避免零长度/全负窗口。
-                if end - start <= 1e-9 {
-                    let fallback_start = start.max(0.0);
-                    (fallback_start, end.max(fallback_start))
-                } else {
-                    (start, end)
-                }
+                (
+                    seg.src_start - actual_pre_src,
+                    (seg.src_end + actual_post_src).max(seg.src_start - actual_pre_src),
+                )
             };
             let clip_start = current_timeline_pos - actual_pre_tl;
             let clip_length = (seg_timeline_duration + actual_pre_tl + actual_post_tl).max(0.001);
@@ -1281,6 +1491,9 @@ fn process_item(
             let clip_index = clips.len();
 
             clips.push(Clip {
+                content_id: None,
+                content_identity: None,
+                loop_period_sec: None,
                 takes: vec![],
                 active_take_id: None,
                 id: clip_id.clone(),
@@ -1308,6 +1521,7 @@ fn process_item(
                     max: 24.0,
                 }),
                 gain: convert_volume(take_gain),
+                clip_gain: convert_volume(item_trim_gain(item)),
                 muted: item_muted,
                 // 兼容 REAPER 左延伸 item：负 SOFFS 保留为前导静音
                 // （引擎/离线渲染/音高分析均原生支持负 source_start_sec）。
@@ -1316,6 +1530,12 @@ fn process_item(
                 playback_rate: (effective_rate as f32).clamp(0.1, 10.0),
                 clip_playback_rate: 1.0,
                 reversed: item_reversed,
+                // 活跃 take 的声道模式（REAPER CHANMODE → 本工程 0..=4）。
+                channel_mode: crate::channel_mode::TakeChannelMode::from_reaper_chanmode(
+                    take.chan_mode,
+                )
+                .raw(),
+                source_channels: source_channels_hdr,
                 loop_enabled: item_loop,
                 // REAPER SNAPOFFS = 相对 item 起点的偏移（项目时间轴秒）。
                 // 拉伸分段只落在第一段；越界钳制到段长。
@@ -1330,6 +1550,8 @@ fn process_item(
                 fade_out_shape: 0.0,
                 fade_in_dir: 0.0,
                 fade_out_dir: 0.0,
+                fade_in_s: 0.0,
+                fade_out_s: 0.0,
                 fade_in_curve: String::new(),
                 fade_out_curve: String::new(),
                 auto_fade_in_sec: 0.0,
@@ -1339,6 +1561,7 @@ fn process_item(
                 formant_morph: None,
                 midi_note_data: None,
                 midi_fill_gaps: false,
+                midi_take: None,
             });
             if let Some(gid) = item.group_id {
                 reaper_group_map.entry(gid).or_default().push(clip_id);
@@ -1347,21 +1570,7 @@ fn process_item(
             segment_actual_pre_tl.push(actual_pre_tl);
             segment_actual_post_tl.push(actual_post_tl);
 
-            // 写入 pitch 偏移数据
-            write_pitch_for_clip(
-                pitch_accum,
-                clip_start,
-                clip_length,
-                clip_src_start,
-                effective_rate,
-                item_pitch_semitones,
-                pitch_envelope.as_ref(),
-                item_pos + time_offset,
-                item_length,
-            );
-
             current_timeline_pos += seg_timeline_duration;
-            cumulative_source_pos += seg_source_duration;
         }
 
         for seg_idx in 0..seg_count {
@@ -1423,42 +1632,25 @@ fn process_item(
             }
         }
     } else {
-        // 无 stretch markers：使用 take 的 play_rate
+        // 无 stretch markers：使用 take 的 play_rate。窗口同样由共享解算给出
+        // （见 `take_geometry`），两条导入路径不可能再分叉。
         let effective_rate = play_rate;
-        let (mut source_start, mut source_end) = compute_item_source_window_sec(
-            take,
-            item_length * effective_rate,
-            duration_sec,
-            item_reversed,
-            item_loop,
-        );
-
-        // 兜底：若窗口被裁成零长度，回退到基于 SOFFS 的正向区间，避免导入后静音。
-        if source_end - source_start <= 1e-9 {
-            let consumed = item_length * effective_rate;
-            let (min_bound, max_bound, has_section) =
-                compute_take_source_bounds_sec(take, duration_sec);
-            let anchor = compute_take_source_anchor_sec(
-                take,
-                min_bound,
-                max_bound,
-                has_section,
-                item_reversed,
-            );
-            let (fallback_start, fallback_end) = if item_reversed {
-                let end = anchor;
-                let start = (end - consumed).max(min_bound).min(end);
-                (start, end)
-            } else {
-                let start = anchor;
-                let end = (start + consumed).min(max_bound).max(start);
-                (start, end)
-            };
-            if fallback_end - fallback_start > source_end - source_start {
-                source_start = fallback_start;
-                source_end = fallback_end;
+        let geometry = take_geometry(take, item_length, duration_sec, item_reversed, item_loop);
+        let window = match geometry.forward_source_window() {
+            Some(window) => window,
+            None => {
+                // 与 build_audio_clip_take 的降级同一契约：倒放 + 媒体时长读不到
+                // （源文件缺失 / 头解析失败只记 skipped）时镜像轴不存在，按内核
+                // 契约"保留宿主镜像坐标并留读数"退回 [SOFFS, SOFFS + 消耗量]，
+                // 不编造镜像轴（此前 `expect` 会让整条导入命令 panic）。
+                ForwardWindow::new(
+                    take.s_offs.max(0.0),
+                    take.s_offs.max(0.0) + geometry.consumed_sec(),
+                )
+                .unwrap_or_else(|| ForwardWindow::new(0.0, 0.0).expect("0..0 is always a window"))
             }
-        }
+        };
+        let (source_start, source_end) = (window.start(), window.end());
         // 构造全部 take（default + 显式 TAKE 块），active take 由选择规则决定。
         let mut hs_takes: Vec<crate::state::ClipTake> = Vec::new();
         for reaper_take in std::iter::once(&item.default_take).chain(item.takes.iter()) {
@@ -1479,10 +1671,32 @@ fn process_item(
         } else {
             hs_takes[active_take_idx].name.clone()
         };
+        // 非活跃 take 的包络当前不进 ClipTake（v4 边界）：留痕避免静默
+        // 丢用户数据（活跃 take 的包络已晋升为轨道曲线 / PITCHENV）。
+        let dropped_take_envs: usize = (if active_take_idx != 0 {
+            item.default_take.envelopes.len()
+        } else {
+            0
+        }) + item
+            .takes
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| *idx + 1 != active_take_idx)
+            .map(|(_, t)| t.envelopes.len())
+            .sum::<usize>();
+        if dropped_take_envs > 0 {
+            log::warn!(
+                "reaper_import: item at {} drops {dropped_take_envs} envelope(s) on non-active take(s) (ClipTake has no envelope container yet)",
+                item.position
+            );
+        }
         let clip_id = new_clip_id();
         let clip_start = item_pos + time_offset;
 
         let mut clip = Clip {
+            content_id: None,
+            content_identity: None,
+            loop_period_sec: None,
             takes: hs_takes,
             active_take_id,
             id: clip_id.clone(),
@@ -1506,6 +1720,7 @@ fn process_item(
                 max: 24.0,
             }),
             gain: convert_volume(take_gain),
+            clip_gain: convert_volume(item_trim_gain(item)),
             muted: item_muted,
             // 兼容 REAPER 左延伸 item：负 SOFFS 保留为前导静音
             // （引擎/离线渲染/音高分析均原生支持负 source_start_sec）。
@@ -1514,6 +1729,13 @@ fn process_item(
             playback_rate: (effective_rate as f32).clamp(0.1, 10.0),
             clip_playback_rate: 1.0,
             reversed: item_reversed,
+            // 活跃 take 的声道模式占位：sync_take_from_flat 会把该投影写回
+            // 活跃 take，故必须取活跃 take 的真实值而非 0。
+            channel_mode: crate::channel_mode::TakeChannelMode::from_reaper_chanmode(
+                active_take_chan_mode,
+            )
+            .raw(),
+            source_channels: source_channels_hdr,
             loop_enabled: item_loop,
             // REAPER SNAPOFFS：相对 item 起点的偏移，钳制到 Clip 长度。
             snap_offset_sec: item.snap_offs.max(0.0).min(item_length.max(0.0)),
@@ -1525,6 +1747,10 @@ fn process_item(
             fade_out_shape,
             fade_in_dir,
             fade_out_dir,
+            // RPP 只携带旧轴（`D_FADE*DIR`）；新轴的 S 参数不在 `.rpp` 里，
+            // 按 0 补齐（与独立 App 的"无此轴"语义一致）。
+            fade_in_s: 0.0,
+            fade_out_s: 0.0,
             fade_in_curve: String::new(),
             fade_out_curve: String::new(),
             auto_fade_in_sec,
@@ -1534,6 +1760,8 @@ fn process_item(
             formant_morph: None,
             midi_note_data: None,
             midi_fill_gaps: false,
+
+            midi_take: None,
         };
         // active take 的投影以现有计算（含零窗口兜底）为准写回。
         clip.sync_take_from_flat();
@@ -1542,134 +1770,357 @@ fn process_item(
         if let Some(gid) = item.group_id {
             reaper_group_map.entry(gid).or_default().push(clip_id);
         }
+    }
 
-        // 写入 pitch 偏移数据
-        write_pitch_for_clip(
-            pitch_accum,
-            clip_start,
-            item_length,
-            source_start,
-            effective_rate,
-            item_pitch_semitones,
-            pitch_envelope.as_ref(),
-            clip_start,
-            item_length,
+    // ─── 写入 take 包络晋升数据（pitch / volume / pan / mute gate） ───
+    // 音高与包络使用同一全局 u↔t 仿射映射（take 速率，见 reaper_parser
+    // 的唯一转换点），与拉伸分段无关；帧范围 = item 时间线跨度（分段
+    // clip 恰好铺满该跨度，故逐 item 写一次即可）。
+    write_take_envelope_frames(
+        pitch_accum,
+        curves_accum,
+        item_pos + time_offset,
+        item_length,
+        play_rate,
+        item_pitch_semitones,
+        pitch_envelope,
+        take_vol_env,
+        take_pan_env,
+        take_mute_env,
+    );
+}
+
+// ─── 包络类型匹配与采样 ───
+
+pub(crate) const PITCH_ENV_TYPES: &[&str] = &["PITCHENV"];
+pub(crate) const VOL_ENV_TYPES: &[&str] = &["VOLENV", "VOLENV2"];
+pub(crate) const PAN_ENV_TYPES: &[&str] = &["PANENV", "PANENV2"];
+pub(crate) const MUTE_ENV_TYPES: &[&str] = &["MUTEENV", "MUTEENV2"];
+
+/// 曲线 key：静音门控（内部中间 key，构建阶段乘入 volume 后剥离）。
+const MUTE_GATE_KEY: &str = "@mute_gate";
+
+fn env_type_matches(env_type: &str, kinds: &[&str]) -> bool {
+    kinds.iter().any(|k| env_type.eq_ignore_ascii_case(k))
+}
+
+/// `ACT` 首值判定（缺省 1 = 激活，REAPER 剪贴板 ENVSEG 段常无 ACT 行）。
+fn envelope_is_active(env: &ReaperEnvelope) -> bool {
+    env.act.first().copied().unwrap_or(1) != 0
+}
+
+/// 在包络列表中查找第一个「类型匹配 + 激活 + 有点」的包络。
+///
+/// 注意只匹配精确类型别名：旧实现的 `contains("PITCH") || == "ENVSEG"`
+/// 会把 ENVSEG 误判为音高包络（ENVSEG 是剪贴板轨道包络段的块名，不是
+/// 音高包络）。
+fn find_active_envelope<'a>(
+    envs: &'a [ReaperEnvelope],
+    kinds: &[&str],
+) -> Option<&'a ReaperEnvelope> {
+    envs.iter().find(|env| {
+        env_type_matches(&env.env_type, kinds) && envelope_is_active(env) && !env.points.is_empty()
+    })
+}
+
+/// 将包络 PT 行预处理为 (位置, 值, 形状) 三元组（按位置升序）。
+pub(crate) fn reaper_env_points(env: &ReaperEnvelope) -> Vec<(f64, f64, i32)> {
+    let mut points: Vec<(f64, f64, i32)> = env
+        .points
+        .iter()
+        .filter(|pt| pt.len() >= 2)
+        .filter(|pt| pt[0].is_finite() && pt[1].is_finite())
+        .map(|pt| (pt[0], pt[1], pt.get(2).copied().unwrap_or(0.0) as i32))
+        .collect();
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    points
+}
+
+/// 声像包络点：先走通用 reaper_env_points，再在 REAPER 边界翻符号。
+/// 只给 pan 使用；音量 / MUTE 等其它包络不得经过这里。
+fn reaper_pan_env_points(env: &ReaperEnvelope) -> Vec<(f64, f64, i32)> {
+    reaper_env_points(env)
+        .into_iter()
+        .map(|(t, v, s)| (t, crate::reaper_pan::reaper_pan_to_hifi(v), s))
+        .collect()
+}
+
+/// REAPER 包络采样：shape=1（方波）阶梯保持；其它形状线性近似；
+/// 首点前 / 末点后按 REAPER hold 语义延续首/末点值。
+///
+/// 边界归属：`pos ≤ t` 分段——t 恰落在某点上时取该点值（方波点切换、
+/// 线性点取值都符合 REAPER 语义）。
+pub(crate) fn sample_reaper_envelope(points: &[(f64, f64, i32)], t: f64) -> Option<f64> {
+    if points.is_empty() {
+        return None;
+    }
+    let idx = points.partition_point(|p| p.0 <= t);
+    if idx == 0 {
+        return Some(points[0].1);
+    }
+    if idx == points.len() {
+        return Some(points[points.len() - 1].1);
+    }
+    let (t0, v0, shape0) = points[idx - 1];
+    let (t1, v1, _) = points[idx];
+    if shape0 == 1 || (t1 - t0).abs() < 1e-12 {
+        return Some(v0);
+    }
+    let frac = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
+    Some(v0 + (v1 - v0) * frac)
+}
+
+// ─── 曲线帧累积器 ───
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct CurveFrameAccumulator {
+    sum: f64,
+    weight: f64,
+}
+
+type CurveAccum = BTreeMap<String, Vec<CurveFrameAccumulator>>;
+
+/// 用包络在 [start_sec, end_sec] 的采样值**覆写**累积器帧（weight=1）。
+///
+/// 优先级机制：轨道包络 / ENVSEG 段覆写 take 晋升数据——先铺 take 贡献，
+/// 再用本函数覆写轨道（或段）覆盖的范围。
+fn overwrite_accum_span(
+    accum: &mut CurveAccum,
+    key: &str,
+    points: &[(f64, f64, i32)],
+    span_start_sec: f64,
+    span_end_sec: f64,
+    // 包络点坐标 → 采样时刻的偏移（轨道包络为绝对时间传 0；ENVSEG 段传段起点）
+    env_time_origin: f64,
+) {
+    if points.is_empty() || span_end_sec <= span_start_sec {
+        return;
+    }
+    let start_frame = clamp_import_frame(span_start_sec);
+    let end_frame =
+        ((span_end_sec / FRAME_PERIOD).ceil().max(0.0) as usize).min(MAX_IMPORT_FRAME_IDX);
+    let entry = accum.entry(key.to_string()).or_default();
+    for frame_idx in start_frame..=end_frame {
+        let t = frame_idx as f64 * FRAME_PERIOD;
+        if t < span_start_sec || t > span_end_sec {
+            continue;
+        }
+        let Some(value) = sample_reaper_envelope(points, t - env_time_origin) else {
+            continue;
+        };
+        if !value.is_finite() {
+            continue;
+        }
+        if frame_idx >= entry.len() {
+            entry.resize(frame_idx + 1, CurveFrameAccumulator::default());
+        }
+        entry[frame_idx] = CurveFrameAccumulator {
+            sum: value,
+            weight: 1.0,
+        };
+    }
+}
+
+// ─── Take 包络晋升写入 ───
+
+/// 将活跃 take 的包络写入帧累积器（pitch 偏移 + volume/pan/mute gate）。
+///
+/// 时间映射：u = (t − item_start) × take_rate（全局仿射，与拉伸分段无关；
+/// 帧范围 = item 时间线跨度）。音高 = 静态偏移 + PITCHENV 采样（半音，
+/// 叠加语义）；volume/pan 采样值进入轨道曲线；MUTEENV 进入内部门控 key。
+#[allow(clippy::too_many_arguments)]
+fn write_take_envelope_frames(
+    pitch_accum: &mut Vec<PitchFrameAccumulator>,
+    curves_accum: &mut CurveAccum,
+    item_start_tl: f64,
+    item_length_tl: f64,
+    take_rate: f64,
+    static_pitch_semitones: f64,
+    pitch_env: Option<&ReaperEnvelope>,
+    vol_env: Option<&ReaperEnvelope>,
+    pan_env: Option<&ReaperEnvelope>,
+    mute_env: Option<&ReaperEnvelope>,
+) {
+    let item_end_tl = item_start_tl + item_length_tl.max(0.0);
+    let has_pitch_shift = static_pitch_semitones.abs() > 1e-6;
+    let pitch_points = pitch_env.map(reaper_env_points);
+    let has_pitch_env = pitch_points.as_ref().is_some_and(|p| !p.is_empty());
+
+    if has_pitch_shift || has_pitch_env {
+        let static_semitones = static_pitch_semitones;
+        for (frame_idx, entry) in pitch_frame_span(pitch_accum, item_start_tl, item_end_tl) {
+            let t = frame_idx as f64 * FRAME_PERIOD;
+            let time_in_item = t - item_start_tl;
+            if time_in_item < 0.0 || time_in_item > item_length_tl.max(0.0) {
+                continue;
+            }
+            let u = item_time_to_take_env_u(time_in_item, take_rate);
+            let mut offset = static_semitones;
+            if let Some(points) = pitch_points.as_ref() {
+                if let Some(v) = sample_reaper_envelope(points, u) {
+                    offset += v;
+                }
+            }
+            entry.sum += offset;
+            entry.weight += 1.0;
+        }
+    }
+
+    let (vol_points, pan_points, gate_points) = (
+        vol_env.map(reaper_env_points),
+        pan_env.map(reaper_pan_env_points),
+        mute_env.map(reaper_env_points),
+    );
+    if let Some(points) = vol_points.as_ref().filter(|p| !p.is_empty()) {
+        accumulate_take_env(
+            accum_for(curves_accum, "volume"),
+            points,
+            item_start_tl,
+            item_end_tl,
+            take_rate,
+        );
+    }
+    if let Some(points) = pan_points.as_ref().filter(|p| !p.is_empty()) {
+        accumulate_take_env(
+            accum_for(curves_accum, "pan"),
+            points,
+            item_start_tl,
+            item_end_tl,
+            take_rate,
+        );
+    }
+    if let Some(points) = gate_points.as_ref().filter(|p| !p.is_empty()) {
+        accumulate_take_env(
+            accum_for(curves_accum, MUTE_GATE_KEY),
+            points,
+            item_start_tl,
+            item_end_tl,
+            take_rate,
         );
     }
 }
 
-// ─── Pitch 处理 ───
-
-/// 在 item 的 envelopes 中查找音高包络。
-/// Reaper 的音高包络类型为 "ENVSEG" 且通常是 "PITCHENV" 或以 "PITCH" 开头。
-/// 也可能直接作为 item level 的 envelope 出现。
-fn find_pitch_envelope(envelopes: &[ReaperEnvelope]) -> Option<Vec<(f64, f64)>> {
-    for env in envelopes {
-        let t = env.env_type.to_uppercase();
-        // 在 item 级别的 pitch envelope 通常类型名包含 "PITCH"
-        // 但 Reaper 也可能使用 ENVSEG
-        if t.contains("PITCH") || t == "ENVSEG" {
-            // 检查 act[0] 是否启用（默认 act=[1, -1]）
-            if env.act.first().copied().unwrap_or(1) == 0 {
-                continue;
-            }
-            let mut points = Vec::new();
-            for pt in &env.points {
-                if pt.len() >= 2 {
-                    // pt[0] = time (seconds, relative to item start)
-                    // pt[1] = value (semitones for pitch envelope, range typically -24..+24)
-                    points.push((pt[0], pt[1]));
-                }
-            }
-            if !points.is_empty() {
-                return Some(points);
-            }
-        }
-    }
-    None
-}
-
-/// 在音高包络上插值取得指定时间点的值。
-fn interpolate_pitch_envelope(points: &[(f64, f64)], time_sec: f64) -> f64 {
-    if points.is_empty() {
-        return 0.0;
-    }
-
-    // 二分查找
-    let idx = points.partition_point(|p| p.0 < time_sec);
-
-    if idx == 0 {
-        return points[0].1;
-    }
-    if idx == points.len() {
-        return points[points.len() - 1].1;
-    }
-
-    let (t0, v0) = points[idx - 1];
-    let (t1, v1) = points[idx];
-    let dt = t1 - t0;
-
-    if dt.abs() < 1e-12 {
-        return v0;
-    }
-
-    let t = (time_sec - t0) / dt;
-    v0 + (v1 - v0) * t
-}
-
-/// 将 pitch 数据写入帧级别的 accumulator。
-/// Reaper 的音高是"相对于原始"的半音偏移，要叠加到原始音高上。
-/// 但由于 HiFiShifter 导入时还没有分析原始音高，这里先记录偏移量，
-/// 后续在 pitch params 构建阶段会将它写入 pitch_edit。
+/// 迭代 [start, end] 覆盖的帧（自动扩容），返回 (帧号, 可变槽位)。
 ///
-/// 实现策略：由于 Reaper 的音高是偏移量（相对原始），而 HiFiShifter 的 pitch_edit 是绝对值，
-/// 在导入时我们暂时记录偏移量，等 HiFiShifter 进行音高分析后会用 pitch_orig + offset 来计算。
-/// 如果没有偏移（0半音），则不写入 pitch 数据，让 HiFiShifter 的后续音高分析流程来处理。
-fn write_pitch_for_clip(
-    accum: &mut Vec<PitchFrameAccumulator>,
-    clip_start_sec: f64,
-    clip_length_sec: f64,
-    _source_start_sec: f64,
-    _play_rate: f64,
-    item_pitch_semitones: f64,
-    pitch_envelope: Option<&Vec<(f64, f64)>>,
-    item_start_sec: f64,
-    item_length_sec: f64,
-) {
-    // 如果没有任何音高偏移，跳过（让 HiFiShifter 默认处理）
-    let has_pitch_shift = item_pitch_semitones.abs() > 1e-6;
-    let has_envelope = pitch_envelope.map(|e| !e.is_empty()).unwrap_or(false);
-
-    if !has_pitch_shift && !has_envelope {
-        return;
+/// 直接对目标子切片迭代：此前 `iter_mut().enumerate().filter(range)` 会
+/// 为每个 item 扫过整个轨道级累积器（O(items × 工程帧数)，长工程导入
+/// 秒级卡顿）；resize 后目标区间必在界内。
+fn pitch_frame_span<'a>(
+    accum: &'a mut Vec<PitchFrameAccumulator>,
+    start_sec: f64,
+    end_sec: f64,
+) -> impl Iterator<Item = (usize, &'a mut PitchFrameAccumulator)> + 'a {
+    let start_frame = clamp_import_frame(start_sec);
+    let end_frame = ((end_sec / FRAME_PERIOD).ceil().max(0.0) as usize).min(MAX_IMPORT_FRAME_IDX);
+    let end_frame = end_frame.max(start_frame);
+    if end_frame >= accum.len() {
+        accum.resize(end_frame + 1, PitchFrameAccumulator::default());
     }
+    accum[start_frame..=end_frame]
+        .iter_mut()
+        .enumerate()
+        .map(move |(i, slot)| (i + start_frame, slot))
+}
 
-    let clip_end_sec = clip_start_sec + clip_length_sec;
-    let start_frame = (clip_start_sec / FRAME_PERIOD).floor().max(0.0) as usize;
-    let end_frame = (clip_end_sec / FRAME_PERIOD).ceil().max(0.0) as usize;
-
+/// take 包络按 u↔t 映射累积到帧（value = 包络在 u 处的采样）。
+fn accumulate_take_env(
+    entry: &mut Vec<CurveFrameAccumulator>,
+    points: &[(f64, f64, i32)],
+    item_start_tl: f64,
+    item_end_tl: f64,
+    take_rate: f64,
+) {
+    let start_frame = clamp_import_frame(item_start_tl);
+    let end_frame =
+        ((item_end_tl / FRAME_PERIOD).ceil().max(0.0) as usize).min(MAX_IMPORT_FRAME_IDX);
     for frame_idx in start_frame..=end_frame {
-        let frame_time = frame_idx as f64 * FRAME_PERIOD;
-        // 相对于 item 开始的时间
-        let time_in_item = frame_time - item_start_sec;
-
-        if time_in_item < 0.0 || time_in_item > item_length_sec {
+        let t = frame_idx as f64 * FRAME_PERIOD;
+        let time_in_item = t - item_start_tl;
+        if time_in_item < 0.0
+            || (item_end_tl > item_start_tl && time_in_item > item_end_tl - item_start_tl)
+        {
             continue;
         }
-
-        // 计算音高偏移 = 整体偏移 + 包络偏移
-        let mut pitch_offset = item_pitch_semitones;
-        if let Some(env_points) = pitch_envelope {
-            pitch_offset += interpolate_pitch_envelope(env_points, time_in_item);
+        let u = item_time_to_take_env_u(time_in_item, take_rate);
+        let Some(value) = sample_reaper_envelope(points, u) else {
+            continue;
+        };
+        if !value.is_finite() {
+            continue;
         }
-
-        if frame_idx >= accum.len() {
-            accum.resize(frame_idx + 1, PitchFrameAccumulator::default());
+        if frame_idx >= entry.len() {
+            entry.resize(frame_idx + 1, CurveFrameAccumulator::default());
         }
-        let entry = &mut accum[frame_idx];
-        entry.sum += pitch_offset;
-        entry.weight += 1.0;
+        let slot = &mut entry[frame_idx];
+        slot.sum += value;
+        slot.weight += 1.0;
     }
+}
+
+fn accum_for<'a>(accum: &'a mut CurveAccum, key: &str) -> &'a mut Vec<CurveFrameAccumulator> {
+    accum.entry(key.to_string()).or_default()
+}
+
+/// 从累积器构建 `extra_curves`（mute gate 乘入 volume；全默认剪枝）。
+pub(crate) fn build_extra_curves_from_accum(
+    curves_accum: &CurveAccum,
+    total_frames: usize,
+) -> BTreeMap<String, Vec<f32>> {
+    let mut out = BTreeMap::new();
+    let vol = curves_accum.get("volume");
+    let gate = curves_accum.get(MUTE_GATE_KEY);
+    let has_vol = vol.is_some_and(|v| v.iter().any(|a| a.weight > 0.0));
+    let has_gate = gate.is_some_and(|v| v.iter().any(|a| a.weight > 0.0));
+    if has_vol || has_gate {
+        let mut curve = Vec::with_capacity(total_frames);
+        let mut non_default = false;
+        for idx in 0..total_frames {
+            let mut value = 1.0f64;
+            if has_vol {
+                if let Some(slot) = vol.and_then(|v| v.get(idx)) {
+                    if slot.weight > 0.0 {
+                        value = slot.sum / slot.weight;
+                    }
+                }
+            }
+            if has_gate {
+                if let Some(slot) = gate.and_then(|g| g.get(idx)) {
+                    if slot.weight > 0.0 {
+                        value *= (slot.sum / slot.weight).clamp(0.0, 1.0);
+                    }
+                }
+            }
+            let value = crate::gain::clamp_gain(value as f32);
+            if (value - 1.0).abs() > 1e-6 {
+                non_default = true;
+            }
+            curve.push(value);
+        }
+        if non_default {
+            out.insert("volume".to_string(), curve);
+        }
+    }
+    if let Some(pan) = curves_accum.get("pan") {
+        if pan.iter().any(|a| a.weight > 0.0) {
+            let mut curve = Vec::with_capacity(total_frames);
+            let mut non_default = false;
+            for idx in 0..total_frames {
+                let value = match pan.get(idx) {
+                    Some(slot) if slot.weight > 0.0 => (slot.sum / slot.weight) as f32,
+                    _ => 0.0,
+                };
+                let value = value.clamp(-1.0, 1.0);
+                if value.abs() > 1e-6 {
+                    non_default = true;
+                }
+                curve.push(value);
+            }
+            if non_default {
+                out.insert("pan".to_string(), curve);
+            }
+        }
+    }
+    out
 }
 
 /// 从 accumulator 构建 pitch_edit 帧数组。
@@ -1696,12 +2147,16 @@ fn clip_name_from_path(path: &str) -> String {
 
 fn resolve_path(raw_path: &str, base_dir: Option<&Path>) -> String {
     let p = Path::new(raw_path);
-    if p.is_absolute() {
+    // 【跨平台绝对路径必须原样放行】RPP 可能来自别的平台：`/Users/…` 在 Windows
+    // 上不是绝对路径，join 后会变成一条必然不存在的伪造路径（见 `import_paths`）。
+    if crate::import_paths::is_cross_platform_absolute(raw_path) {
         return raw_path.to_string();
     }
     if let Some(dir) = base_dir {
         let resolved = dir.join(p);
-        return resolved.to_string_lossy().to_string();
+        return crate::import_paths::normalize_import_path(&resolved)
+            .to_string_lossy()
+            .to_string();
     }
     raw_path.to_string()
 }
@@ -1757,6 +2212,8 @@ fn reaper_midi_events_to_notes(
                             note: note as f32,
                             velocity: start_vel,
                             channel,
+                            muted: false,
+                            release_velocity: 0,
                         });
                     }
                 } else {
@@ -1770,6 +2227,8 @@ fn reaper_midi_events_to_notes(
                             note: note as f32,
                             velocity: start_vel,
                             channel,
+                            muted: false,
+                            release_velocity: 0,
                         });
                     }
                     active.insert(key, (cumulative_ticks, velocity));
@@ -1788,6 +2247,8 @@ fn reaper_midi_events_to_notes(
                         note: note as f32,
                         velocity: start_vel,
                         channel,
+                        muted: false,
+                        release_velocity: 0,
                     });
                 }
             }
@@ -1813,6 +2274,8 @@ fn reaper_midi_events_to_notes(
             note: note as f32,
             velocity,
             channel,
+            muted: false,
+            release_velocity: 0,
         });
     }
 
@@ -1823,6 +2286,55 @@ fn reaper_midi_events_to_notes(
     });
 
     notes
+}
+
+/// 把 REAPER MIDI 源里的 CC / 弯音 / 程序切换 / 触后事件转成表达式事件。
+///
+/// 时间用与音符完全相同的 delta-tick 累计与 BPM 换算；返回值仍在“源域绝对秒”
+/// 坐标系，调用方随后与音符一起应用 SOFFS / 倒放 / 首音对齐。
+fn reaper_midi_events_to_expression(
+    events: &[ReaperMidiEvent],
+    ticks_per_qn: u32,
+    bpm: f64,
+) -> Vec<MidiExpressionEvent> {
+    let mut out = Vec::new();
+    let mut cumulative_ticks: u64 = 0;
+    for event in events {
+        cumulative_ticks += event.tick_offset;
+        let channel = event.status & 0x0F;
+        let kind = match event.status & 0xF0 {
+            0xB0 => Some(MidiExpressionKind::ControlChange {
+                channel,
+                controller: event.data1,
+                value: event.data2,
+            }),
+            0xE0 => Some(MidiExpressionKind::PitchBend {
+                channel,
+                value: (((event.data2 as i16) << 7) | event.data1 as i16) - 8192,
+            }),
+            0xC0 => Some(MidiExpressionKind::ProgramChange {
+                channel,
+                program: event.data1,
+            }),
+            0xD0 => Some(MidiExpressionKind::ChannelAftertouch {
+                channel,
+                value: event.data1,
+            }),
+            0xA0 => Some(MidiExpressionKind::PolyAftertouch {
+                channel,
+                key: event.data1,
+                value: event.data2,
+            }),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            out.push(MidiExpressionEvent {
+                time_sec: midi_ticks_to_seconds(cumulative_ticks, ticks_per_qn, bpm),
+                kind,
+            });
+        }
+    }
+    out
 }
 
 fn process_midi_item(
@@ -1838,6 +2350,8 @@ fn process_midi_item(
     let bpm = resolve_midi_bpm(midi_source, project_bpm);
 
     let mut notes = reaper_midi_events_to_notes(&midi_source.events, midi_source.ticks_per_qn, bpm);
+    let mut expression =
+        reaper_midi_events_to_expression(&midi_source.events, midi_source.ticks_per_qn, bpm);
 
     if notes.is_empty() {
         return;
@@ -1846,17 +2360,43 @@ fn process_midi_item(
     // 应用 SOFFS 和 PLAYRATE
     let soffs = take.s_offs.max(0.0);
     let raw_play_rate = take.play_rate.first().copied().unwrap_or(1.0);
+    let reversed_playback = raw_play_rate < 0.0;
     let play_rate = raw_play_rate.abs().max(0.01);
 
     for note in &mut notes {
-        note.start_sec = note.start_sec - soffs;
-        note.end_sec = note.end_sec - soffs;
+        note.start_sec -= soffs;
+        note.end_sec -= soffs;
+    }
+    for event in &mut expression {
+        event.time_sec -= soffs;
     }
 
-    let item_length = item.length.max(0.0);
+    let item_length = clamp_import_length(item.length);
 
     // 过滤掉完全在窗口外的音符（使用源时间窗口）
     notes.retain(|n| n.end_sec > 0.0 && n.start_sec < item_length * play_rate);
+
+    // 倒放（PLAYRATE < 0）：源窗口内容镜像逆序 —— 与音频路径"倒放消费
+    // 窗口"语义一致，绝不静默丢弃 PLAYRATE 的符号（此前导入为正放）。
+    if reversed_playback {
+        let span = item_length * play_rate;
+        for note in &mut notes {
+            let s = note.start_sec.clamp(0.0, span);
+            let e = note.end_sec.clamp(0.0, span);
+            note.start_sec = span - e;
+            note.end_sec = span - s;
+        }
+        notes.retain(|n| n.end_sec > n.start_sec + 1e-6);
+        notes.sort_by(|a, b| {
+            a.start_sec
+                .partial_cmp(&b.start_sec)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for event in &mut expression {
+            event.time_sec = (span - event.time_sec).clamp(0.0, span);
+        }
+        expression.retain(|event| event.time_sec >= 0.0 && event.time_sec <= span);
+    }
 
     if notes.is_empty() {
         return;
@@ -1871,13 +2411,20 @@ fn process_midi_item(
         note.start_sec -= first_start;
         note.end_sec -= first_start;
     }
+    expression.retain(|event| event.time_sec >= first_start - 1e-9);
+    for event in &mut expression {
+        event.time_sec = (event.time_sec - first_start).max(0.0);
+    }
+    expression.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
 
     let min_note = notes.iter().fold(127.0f32, |m, n| m.min(n.note));
     let max_note = notes.iter().fold(0.0f32, |m, n| m.max(n.note));
 
     let item_muted = item.mute.first().copied().unwrap_or(0) != 0;
-    let take_gain = take_linear_gain(item, take);
-    let clip_start = item.position + time_offset;
+    // MIDI take 的音量包络 v1 不消费（见 process_item 的 MIDI 分支说明），
+    // 但音量钮语义一致：存在激活 VOLENV 时同样按"包络取代钮"中性化。
+    let take_gain = take_linear_gain(item, take, take_volume_envelope_active(take));
+    let clip_start = clamp_import_position(item.position) + time_offset;
 
     let clip_id = new_clip_id();
     let clip_name = if take.name.is_empty() {
@@ -1888,6 +2435,9 @@ fn process_midi_item(
     };
 
     clips.push(Clip {
+        content_id: None,
+        content_identity: None,
+        loop_period_sec: None,
         takes: vec![],
         active_take_id: None,
         id: clip_id.clone(),
@@ -1911,12 +2461,15 @@ fn process_midi_item(
             max: max_note,
         }),
         gain: convert_volume(take_gain),
+        clip_gain: convert_volume(item_trim_gain(item)),
         muted: item_muted,
         source_start_sec: 0.0,
         source_end_sec: item_length * play_rate,
         playback_rate: play_rate as f32,
         clip_playback_rate: 1.0,
         reversed: false,
+        channel_mode: 0,
+        source_channels: None,
         // MIDI item 没有源媒体可循环；Loop 属性保持关闭。
         loop_enabled: false,
         // REAPER SNAPOFFS：相对 item 起点的偏移，钳制到 Clip 长度。
@@ -1927,6 +2480,8 @@ fn process_midi_item(
         fade_out_shape: 0.0,
         fade_in_dir: 0.0,
         fade_out_dir: 0.0,
+        fade_in_s: 0.0,
+        fade_out_s: 0.0,
         fade_in_curve: String::new(),
         fade_out_curve: String::new(),
         auto_fade_in_sec: 0.0,
@@ -1934,6 +2489,19 @@ fn process_midi_item(
         extra_curves: None,
         extra_params: None,
         formant_morph: None,
+        midi_take: Some({
+            let mut data = hifishifter_kernel::midi_take::MidiTakeData::from_legacy_notes(
+                notes.clone(),
+                false,
+                "MIDI".to_string(),
+            );
+            data.expression = expression;
+            data.ticks_per_beat = midi_source.ticks_per_qn.min(u16::MAX as u32) as u16;
+            data.source_bpm = bpm;
+            data.length_sec = item_length * play_rate;
+            data.refresh_hash();
+            data
+        }),
         midi_note_data: Some(notes),
         midi_fill_gaps: false,
     });
@@ -1947,26 +2515,143 @@ fn process_midi_item(
 mod tests {
     use super::*;
     use crate::reaper_parser::ReaperSource;
+    use crate::reaper_parser::ReaperStretchMarker;
+
+    // ─── 包络适配测试辅助（自编简洁数值，不引用真实工程样例） ───
+
+    fn wave_source(path: &str) -> ReaperSource {
+        let mut src = ReaperSource::new();
+        src.source_type = "WAVE".to_string();
+        src.file_path = path.to_string();
+        src
+    }
+
+    fn audio_item(position: f64, length: f64) -> ReaperItem {
+        let mut item = ReaperItem {
+            position,
+            length,
+            has_loop_token: true,
+            is_loop: false,
+            ..ReaperItem::default()
+        };
+        item.default_take.source = Some(wave_source("C:/missing/vocal.wav"));
+        item
+    }
+
+    fn env(env_type: &str, points: Vec<(f64, f64)>) -> ReaperEnvelope {
+        ReaperEnvelope {
+            env_type: env_type.to_string(),
+            act: vec![1, -1],
+            points: points.into_iter().map(|(p, v)| vec![p, v, 0.0]).collect(),
+            ..ReaperEnvelope::default()
+        }
+    }
+
+    fn run_process_item(
+        item: &ReaperItem,
+    ) -> (
+        Vec<Clip>,
+        Vec<PitchFrameAccumulator>,
+        CurveAccum,
+        Vec<String>,
+    ) {
+        let mut clips = Vec::new();
+        let mut skipped = Vec::new();
+        let mut pitch = Vec::new();
+        let mut curves: CurveAccum = BTreeMap::new();
+        let mut groups = HashMap::new();
+        process_item(
+            item,
+            "track_1",
+            None,
+            0.0,
+            &mut clips,
+            &mut skipped,
+            &mut pitch,
+            &mut curves,
+            120.0,
+            &mut groups,
+        );
+        (clips, pitch, curves, skipped)
+    }
+
+    fn curve_value_at(curves: &CurveAccum, key: &str, frame: usize) -> f64 {
+        curves
+            .get(key)
+            .and_then(|slots| slots.get(frame))
+            .filter(|slot| slot.weight > 0.0)
+            .map(|slot| slot.sum / slot.weight)
+            .unwrap_or(f64::NAN)
+    }
 
     #[test]
     fn loop_source_window_extends_to_media_end() {
+        // 这些用例的 take 速率是 1.0（`ReaperTake::default()`），所以"消耗量"
+        // 直接由 item 长度表达 —— 与旧 API 的 `consumed_sec` 参数一一对应。
         // 正向 LOOP：窗口 = [SOFFS, 媒体末尾]，不被 LENGTH 钳制。
         let take = ReaperTake {
             s_offs: 1.0,
             ..ReaperTake::default()
         };
-        let (start, end) = compute_item_source_window_sec(&take, 10.0, Some(4.0), false, true);
+        let window = |item_length: f64, media: Option<f64>, reversed: bool, is_loop: bool| {
+            let window = take_geometry(&take, item_length, media, reversed, is_loop)
+                .forward_source_window()
+                .expect("the fixture always has a direction");
+            (window.start(), window.end())
+        };
+
+        let (start, end) = window(10.0, Some(4.0), false, true);
         assert!((start - 1.0).abs() < 1e-9);
         assert!((end - 4.0).abs() < 1e-9);
 
         // 非 LOOP：窗口被消耗量钳制。
-        let (start2, end2) = compute_item_source_window_sec(&take, 1.5, Some(4.0), false, false);
+        let (start2, end2) = window(1.5, Some(4.0), false, false);
         assert!((end2 - start2 - 1.5).abs() < 1e-9);
 
         // 反向 LOOP：窗口 = [区间起点, 锚点]，锚点 = max_bound − SOFFS。
-        let (start3, end3) = compute_item_source_window_sec(&take, 10.0, Some(4.0), true, true);
+        let (start3, end3) = window(10.0, Some(4.0), true, true);
         assert!(start3.abs() < 1e-9);
         assert!((end3 - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn chanmode_import_maps_standard_and_degrades_multichannel() {
+        // 标准五模式：default_take 携带 item 级 CHANMODE（解析器约定），
+        // 显式 take 携带 <TAKE> 级 CHANMODE —— build_audio_clip_take 均取
+        // `take.chan_mode` 映射。
+        let mut item = ReaperItem::default();
+        item.default_take.source = Some(wave_source("C:/missing/vocal.wav"));
+        item.default_take.chan_mode = 3; // Mono (left)
+        let (clips, _, _, _) = run_process_item(&item);
+        assert_eq!(clips[0].channel_mode, 3);
+
+        // 显式 take 自带 CHANMODE 1（swap）。
+        let mut item2 = ReaperItem::default();
+        item2.default_take.source = Some(wave_source("C:/missing/a.wav"));
+        let mut explicit = ReaperTake::default();
+        explicit.source = Some(wave_source("C:/missing/b.wav"));
+        explicit.chan_mode = 1;
+        item2.takes.push(explicit);
+        let (clips2, _, _, _) = run_process_item(&item2);
+        // 活跃 take 选择：default 有 source → idx 0。
+        assert_eq!(clips2[0].channel_mode, 0);
+        // inactive take 保留自身模式。
+        assert_eq!(clips2[0].takes[1].channel_mode, 1);
+
+        // ≥5 的多声道 mono 编码降级为 MonoMix（2）。
+        let mut item3 = ReaperItem::default();
+        item3.default_take.source = Some(wave_source("C:/missing/vocal.wav"));
+        item3.default_take.chan_mode = 5;
+        let (clips3, _, _, _) = run_process_item(&item3);
+        assert_eq!(clips3[0].channel_mode, 2);
+    }
+
+    #[test]
+    fn chanmode_export_writes_raw_value() {
+        use crate::channel_mode::TakeChannelMode;
+        for raw in 0..=4i32 {
+            assert_eq!(TakeChannelMode::to_reaper_chanmode(raw), raw);
+        }
     }
 
     #[test]
@@ -1979,34 +2664,39 @@ mod tests {
         };
         item.takes.push(explicit);
         assert!((reaper_take_volume(&item.takes[0].vol_pan, true) - 1.25).abs() < 1e-9);
-        assert!((take_linear_gain(&item, &item.takes[0]) - 1.25).abs() < 1e-9);
+        assert!((take_linear_gain(&item, &item.takes[0], false) - 1.25).abs() < 1e-9);
 
         // Item 默认 take 的 VOLPAN：<trim> <pan> <volume> <pan law> → volume = [2]。
         let mut item2 = ReaperItem::default();
         item2.default_take.vol_pan = vec![1.0, 0.0, 0.8, -1.0];
         assert!((reaper_take_volume(&item2.default_take.vol_pan, false) - 0.8).abs() < 1e-9);
-        assert!((take_linear_gain(&item2, &item2.default_take) - 0.8).abs() < 1e-9);
+        assert!((take_linear_gain(&item2, &item2.default_take, false) - 0.8).abs() < 1e-9);
     }
 
     #[test]
-    fn take_linear_gain_combines_item_trim_with_take_volume() {
-        // REAPER 可听增益 = item trim（VOLPAN[0]）× take volume（VOLPAN[2]）。
-        // 用户拖动 item 音量把手写的是 trim —— 只取 take volume 会丢增益。
+    fn take_linear_gain_and_item_trim_are_layered() {
+        // REAPER 可听增益 = item trim（VOLPAN[0]）× take volume（VOLPAN[2]），
+        // 但新模型里两者**分层承载**：trim 进 item 层（`Clip::clip_gain`），
+        // take volume 进 take 层。`take_linear_gain` 只负责后者 —— 它若再乘一次
+        // trim，导入后的可听增益就会被平方（旧断言正是按单层模型写的）。
         let mut item = ReaperItem::default();
-        item.default_take.vol_pan = vec![0.5, 0.0, 1.0, -1.0]; // trim -6dB
-        assert!((take_linear_gain(&item, &item.default_take) - 0.5).abs() < 1e-9);
+        item.default_take.vol_pan = vec![0.5, 0.0, 1.0, -1.0]; // trim -6dB，take 0dB
+        assert!((take_linear_gain(&item, &item.default_take, false) - 1.0).abs() < 1e-9);
+        assert!((item_trim_gain(&item) - 0.5).abs() < 1e-9);
 
-        // 提升：trim 与 volume 都 >1（+6dB × +6dB = +12dB）。
+        // 提升：trim 与 volume 都 >1（+6dB × +6dB = +12dB，分两层）。
         let mut boost = ReaperItem::default();
         boost.default_take.vol_pan = vec![2.0, 0.0, 2.0, -1.0];
-        assert!((take_linear_gain(&boost, &boost.default_take) - 4.0).abs() < 1e-9);
+        assert!((take_linear_gain(&boost, &boost.default_take, false) - 2.0).abs() < 1e-9);
+        assert!((item_trim_gain(&boost) - 2.0).abs() < 1e-9);
 
         // 负 volume（REAPER 反相）：响度取绝对值保留。
         let mut inverted = ReaperItem::default();
         inverted.default_take.vol_pan = vec![1.0, 0.0, -0.8, -1.0];
-        assert!((take_linear_gain(&inverted, &inverted.default_take) - -0.8).abs() < 1e-9);
+        assert!((take_linear_gain(&inverted, &inverted.default_take, false) - -0.8).abs() < 1e-9);
         assert!(
-            (convert_volume(take_linear_gain(&inverted, &inverted.default_take)) - 0.8).abs()
+            (convert_volume(take_linear_gain(&inverted, &inverted.default_take, false)) - 0.8)
+                .abs()
                 < 1e-6
         );
 
@@ -2017,9 +2707,9 @@ mod tests {
             vol_pan: vec![0.0, 0.0, -1.0],
             ..ReaperTake::default()
         });
-        assert!((take_linear_gain(&multi, &multi.takes[0]) - 0.9).abs() < 1e-9);
+        assert!((take_linear_gain(&multi, &multi.takes[0], false) - 0.9).abs() < 1e-9);
 
-        // 显式 take 的 TAKEVOLPAN 音量同样乘以 item trim。
+        // 显式 take 的 TAKEVOLPAN 音量照常返回；item trim 由 item 层单独承载。
         let mut explicit_trim = ReaperItem::default();
         explicit_trim.default_take.vol_pan = vec![0.5, 0.0, 1.0, -1.0];
         explicit_trim.takes.push(ReaperTake {
@@ -2027,9 +2717,24 @@ mod tests {
             ..ReaperTake::default()
         });
         assert!(
-            (take_linear_gain(&explicit_trim, &explicit_trim.takes[0]) - 0.75).abs() < 1e-9,
-            "explicit take gain must include item trim"
+            (take_linear_gain(&explicit_trim, &explicit_trim.takes[0], false) - 1.5).abs() < 1e-9,
+            "explicit take gain is take-layer only; trim rides on clip_gain"
         );
+        assert!((item_trim_gain(&explicit_trim) - 0.5).abs() < 1e-9);
+    }
+
+    /// **REAPER 的 +24 dB 必须被如实导入**，而不是被压到 +12。
+    ///
+    /// 【为什么这条是回归】`convert_volume` 的上界此前是 4.0（+12 dB），而它自己的
+    /// 注释已经写明"item trim 与 take volume 相乘后最高可达 +24 dB（16x）" ——
+    /// 注释承认的上界与钳制不一致，于是 REAPER 工程里一切超过 +12 dB 的 item
+    /// 在导入后都被静默压小 12 dB（听感上"导入之后变小声了"，且没有任何提示）。
+    #[test]
+    fn convert_volume_keeps_the_full_reaper_boost_range() {
+        assert!((convert_volume(16.0) - 16.0).abs() < 1e-6);
+        assert!((convert_volume(8.0) - 8.0).abs() < 1e-6);
+        // 超出 REAPER 自己的上限（trim x take 可能超过 16）才截断。
+        assert!((convert_volume(64.0) - 16.0).abs() < 1e-6);
     }
 
     #[test]
@@ -2040,7 +2745,7 @@ mod tests {
         assert!((convert_volume(0.5) - 0.5).abs() < 1e-6);
         assert!((convert_volume(2.0) - 2.0).abs() < 1e-6);
         assert!((convert_volume(-0.8) - 0.8).abs() < 1e-6);
-        assert!((convert_volume(16.0) - 4.0).abs() < 1e-6);
+        assert!((convert_volume(16.0) - 16.0).abs() < 1e-6);
         assert!((convert_volume(0.0) - 0.0).abs() < 1e-6);
     }
 
@@ -2050,7 +2755,10 @@ mod tests {
             s_offs: 2.0,
             ..ReaperTake::default()
         };
-        let (start, end) = compute_item_source_window_sec(&take, 3.0, None, false, true);
+        let window = take_geometry(&take, 3.0, None, false, true)
+            .forward_source_window()
+            .expect("forward takes need no axis");
+        let (start, end) = (window.start(), window.end());
         assert!((start - 2.0).abs() < 1e-9);
         assert!((end - 5.0).abs() < 1e-9);
     }
@@ -2099,6 +2807,7 @@ mod tests {
             &mut clips,
             &mut skipped,
             &mut pitch,
+            &mut BTreeMap::new(),
             120.0,
             &mut groups,
         );
@@ -2110,5 +2819,432 @@ mod tests {
         assert_eq!(clip.takes[1].name, "Alt");
         assert_eq!(clip.takes[1].source_start_sec, 2.0);
         assert!(!skipped.is_empty(), "missing sources are reported");
+    }
+
+    #[test]
+    fn stretch_marker_item_splits_with_leading_segment_at_base_rate() {
+        let mut item = ReaperItem {
+            position: 10.0,
+            length: 53.18616059322192,
+            has_loop_token: true,
+            is_loop: true,
+            default_take: ReaperTake {
+                name: "take.wav".to_string(),
+                s_offs: 0.0,
+                source: {
+                    let mut src = ReaperSource::new();
+                    src.source_type = "WAVE".to_string();
+                    src.file_path = "C:/missing/take.wav".to_string();
+                    Some(src)
+                },
+                ..ReaperTake::default()
+            },
+            ..ReaperItem::default()
+        };
+        for (offset, position, vc) in [
+            (2.05, 2.05, 0.502487562),
+            (2.971878688, 3.902976163, 0.0),
+            (8.142757375, 6.240799448, 0.509465607),
+            (10.770669133, 10.578918316, 0.0),
+            (28.138154992, 31.798583333, 0.0),
+        ] {
+            item.stretch_markers.push(ReaperStretchMarker {
+                offset,
+                position,
+                velocity_change: vc,
+            });
+        }
+
+        let mut clips = Vec::new();
+        let mut skipped = Vec::new();
+        let mut pitch = Vec::new();
+        let mut groups = HashMap::new();
+        process_item(
+            &item,
+            "track_1",
+            None,
+            0.0,
+            &mut clips,
+            &mut skipped,
+            &mut pitch,
+            &mut BTreeMap::new(),
+            120.0,
+            &mut groups,
+        );
+
+        assert_eq!(clips.len(), 6, "前导段 + 4 个标记段 + 尾段");
+
+        // 前导段：落在 item 起点，基准速率，源从 SOFFS 起；
+        // 源终点 = 首标记源位置 + 0.05s 段间重叠。
+        let lead = &clips[0];
+        assert!((lead.start_sec - 10.0).abs() < 1e-9);
+        assert!((lead.playback_rate - 1.0).abs() < 1e-6);
+        assert!((lead.source_start_sec - 0.0).abs() < 1e-9);
+        assert!((lead.source_end_sec - 2.10).abs() < 1e-6);
+
+        // 首个标记段：速率 = Δ源/Δtake媒体 ≈ 2.01，源窗口覆盖标记锚点区间。
+        let second = &clips[1];
+        let expected_rate = (3.902_976_3 - 2.05) / (2.971_878_8 - 2.05);
+        assert!((second.playback_rate - expected_rate).abs() < 1e-6);
+        assert!(
+            second.source_start_sec < 2.05 && second.source_end_sec > 3.902976163,
+            "源窗口必须锚定标记的绝对源位置（允许段间重叠外扩）"
+        );
+
+        // 中间段抽查：压缩段速率 < 1。
+        let compressed = &clips[2];
+        assert!(
+            (compressed.playback_rate - (6.240_799_4 - 3.902_976_3) / (8.142_757 - 2.971_878_8))
+                .abs()
+                < 1e-6
+        );
+
+        // 尾段：基准速率外推，且 clips 链一直铺到 item 末端
+        //（旧实现丢失末标记之后的 25s）。
+        let tail = clips.last().unwrap();
+        assert!((tail.playback_rate - 1.0).abs() < 1e-6);
+        let tail_end = tail.start_sec + tail.length_sec;
+        assert!((tail_end - (10.0 + 53.18616059322192)).abs() < 1e-9);
+
+        // 段间时间线连续（重叠只发生在相邻段的共享边界上）。
+        for pair in clips.windows(2) {
+            let prev_end = pair[0].start_sec + pair[0].length_sec;
+            assert!(
+                (pair[1].start_sec - prev_end).abs() < pair[1].length_sec.max(0.05) + 1e-6,
+                "相邻段起点应落在前段范围内"
+            );
+        }
+    }
+
+    // ─── Take 包络 → HiFiShifter 参数线 ───
+
+    #[test]
+    fn take_pitch_envelope_samples_in_u_domain_scaled_by_play_rate() {
+        // item length 4s、take rate 0.5 → u 域 0..2。
+        // PITCHENV: (u=0, +1) (u=2, −1) → t=0 → +1、t=2s → 0、t=4s → −1
+        //（u→t 斜率 = 1/rate；旧实现把包络坐标直接当 timeline 时间会挤在
+        // 前 2s 内）。
+        let mut item = audio_item(0.0, 4.0);
+        item.default_take.play_rate = vec![0.5, 1.0, 0.0, -1.0, 0.0, 0.0025];
+        item.default_take
+            .envelopes
+            .push(env("PITCHENV", vec![(0.0, 1.0), (2.0, -1.0)]));
+
+        let (_, pitch, _, _) = run_process_item(&item);
+        let frames = build_pitch_frames(&pitch, 801);
+        assert!((frames[0] - 1.0).abs() < 1e-6, "t=0 → u=0 → +1");
+        assert!(frames[400].abs() < 1e-6, "t=2s → u=1 → 0");
+        assert!((frames[800] + 1.0).abs() < 1e-6, "t=4s → u=2 → −1");
+    }
+
+    #[test]
+    fn only_active_take_envelope_is_imported() {
+        // 两个 take 各带 PITCHENV（数值刻意区分：default +1、Alt +5）。
+        // 无 TAKE SEL → 活跃 take = default take → 偏移 +1；
+        // TAKE SEL → 活跃 take = Alt → 偏移 +5。
+        let mut item = audio_item(0.0, 2.0);
+        item.default_take
+            .envelopes
+            .push(env("PITCHENV", vec![(0.0, 1.0)]));
+        item.takes.push(ReaperTake {
+            selected: false,
+            name: "Alt".to_string(),
+            source: Some(wave_source("C:/missing/alt.wav")),
+            envelopes: vec![env("PITCHENV", vec![(0.0, 5.0)])],
+            ..ReaperTake::default()
+        });
+
+        let (_, pitch, _, _) = run_process_item(&item);
+        let frames = build_pitch_frames(&pitch, 401);
+        assert!(
+            (frames[0] - 1.0).abs() < 1e-6,
+            "无 SEL → default take 的包络"
+        );
+
+        item.takes[0].selected = true;
+        let (_, pitch, _, _) = run_process_item(&item);
+        let frames = build_pitch_frames(&pitch, 401);
+        assert!(
+            (frames[0] - 5.0).abs() < 1e-6,
+            "TAKE SEL → 显式 take 的包络"
+        );
+    }
+
+    #[test]
+    fn take_volume_envelope_neutralizes_knob_and_promotes_curve() {
+        // take volume 钮 = 2.0 + 激活 VOLENV（0.5 → 1.5）：
+        // 绝对包络语义 → 钮被取代（gain = trim × 1.0），包络晋升为音量曲线。
+        let mut item = audio_item(0.0, 2.0);
+        item.default_take.vol_pan = vec![1.0, 0.0, 2.0, -1.0];
+        item.default_take
+            .envelopes
+            .push(env("VOLENV", vec![(0.0, 0.5), (2.0, 1.5)]));
+
+        let (clips, _, curves, _) = run_process_item(&item);
+        assert!(
+            (clips[0].gain - 1.0).abs() < 1e-6,
+            "gain = trim × 1.0（钮被包络取代），而非 × 2.0"
+        );
+        assert!((curve_value_at(&curves, "volume", 0) - 0.5).abs() < 1e-6);
+        assert!((curve_value_at(&curves, "volume", 400) - 1.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn inactive_envelopes_are_ignored() {
+        // ACT 0 的 PITCHENV / VOLENV 均忽略：无 pitch 偏移、无音量曲线，
+        // 音量钮照常生效（gain = trim × 钮值）。
+        let mut item = audio_item(0.0, 2.0);
+        item.default_take.vol_pan = vec![1.0, 0.0, 2.0, -1.0];
+        item.default_take.envelopes.push(ReaperEnvelope {
+            env_type: "PITCHENV".to_string(),
+            act: vec![0, -1],
+            points: vec![vec![0.0, 3.0, 0.0]],
+            ..ReaperEnvelope::default()
+        });
+        item.default_take.envelopes.push(ReaperEnvelope {
+            env_type: "VOLENV".to_string(),
+            act: vec![0, -1],
+            points: vec![vec![0.0, 0.5, 0.0]],
+            ..ReaperEnvelope::default()
+        });
+
+        let (clips, pitch, curves, _) = run_process_item(&item);
+        assert!((clips[0].gain - 2.0).abs() < 1e-6, "ACT 0 → 钮生效");
+        assert!(pitch.is_empty(), "ACT 0 → 无音高偏移");
+        assert!(!curves.contains_key("volume"), "ACT 0 → 无音量曲线");
+    }
+
+    #[test]
+    fn take_pan_envelope_promotes_to_pan_curve() {
+        let mut item = audio_item(0.0, 2.0);
+        item.default_take
+            .envelopes
+            .push(env("PANENV", vec![(0.0, -1.0), (2.0, 1.0)]));
+
+        let (_, _, curves, _) = run_process_item(&item);
+        // PANENV 输入 -1 → +1（REAPER 语义）→ HS 曲线 +1 → -1。
+        assert!((curve_value_at(&curves, "pan", 0) - 1.0).abs() < 1e-6);
+        assert!((curve_value_at(&curves, "pan", 400) + 1.0).abs() < 1e-6);
+    }
+
+    // ─── 轨道包络（.rpp / TRACK 块）→ 曲线 ───
+
+    #[test]
+    fn track_envelopes_override_take_and_neutralize_fader() {
+        // 轨道：VOLPAN [0.5, 0.8] + VOLENV2 (2.0 → 1.0) + PANENV2 (0.5)
+        // + MUTEENV 方波门控（1s..3s 静音）。
+        // - VOLENV2 绝对语义 → Track.volume 中性化为 1.0（推子被取代）；
+        // - PANENV2 取代声像钮 → 静态 0.8 抑制，曲线 = -0.5（REAPER 0.5 → HS -0.5）；
+        // - MUTEENV 乘入门控。
+        let mut data = ReaperData::default();
+        data.is_track_data = true;
+        let mut track = ReaperTrack::default();
+        track.vol_pan = vec![0.5, 0.8, -1.0, -1.0, 1.0];
+        track
+            .envelopes
+            .push(env("VOLENV2", vec![(0.0, 2.0), (4.0, 1.0)]));
+        track.envelopes.push(env("PANENV2", vec![(0.0, 0.5)]));
+        track.envelopes.push(ReaperEnvelope {
+            env_type: "MUTEENV".to_string(),
+            act: vec![1, -1],
+            points: vec![
+                vec![0.0, 1.0, 1.0],
+                vec![1.0, 0.0, 1.0],
+                vec![3.0, 1.0, 1.0],
+            ],
+            ..ReaperEnvelope::default()
+        });
+        data.tracks.push(track);
+
+        let result = convert_reaper_data(data, None, 120.0).unwrap();
+        let hs_track = &result.timeline.tracks[0];
+        assert!(
+            (hs_track.volume - 1.0).abs() < 1e-9,
+            "VOLENV2 取代推子 → Track.volume 中性化"
+        );
+        let params = result
+            .timeline
+            .params_by_root_track
+            .values()
+            .next()
+            .unwrap();
+        let volume = params.extra_curves.get("volume").unwrap();
+        let pan = params.extra_curves.get("pan").unwrap();
+        let fp = FRAME_PERIOD;
+        // 音量：包络绝对值（非推子 0.5 的乘积）；末端 = 包络末值 1.0。
+        assert!((volume[0] - 2.0).abs() < 1e-3);
+        assert!((volume[(4.0 / fp) as usize] - 1.0).abs() < 1e-3);
+        // 声像：PANENV2 抑制静态 0.8；REAPER 0.5 在 HS 中是 -0.5。
+        assert!((pan[0] + 0.5).abs() < 1e-3);
+        // MUTEENV 方波：t∈[1s,3s) 门控 0；t=3s 起恢复。
+        // t=3s 处音量包络本身为 1.25（2→1 线性），门控恢复后 = 1.25。
+        assert!((volume[(1.0 / fp) as usize] - 0.0).abs() < 1e-3);
+        assert!((volume[(2.0 / fp) as usize] - 0.0).abs() < 1e-3);
+        assert!((volume[(3.0 / fp) as usize] - 1.25).abs() < 1e-3);
+    }
+
+    // ─── ENVSEG 轨道包络段（item 剪贴板） ───
+
+    fn envseg_data(seg_start: f64, seg_len: f64, points: Vec<(f64, f64)>) -> ReaperData {
+        let mut data = ReaperData::default();
+        data.is_track_data = false;
+        data.track_offsets = vec![0];
+        let mut track = ReaperTrack::default();
+        track.items.push(audio_item(0.0, 2.0));
+        track.envelopes.push(ReaperEnvelope {
+            env_type: "VOLENV2".to_string(),
+            act: vec![1, -1],
+            seg_range: Some(vec![seg_start, seg_len, seg_start * 2.0, seg_len * 2.0]),
+            points: points.into_iter().map(|(p, v)| vec![p, v, 0.0]).collect(),
+            ..ReaperEnvelope::default()
+        });
+        data.tracks.push(track);
+        data
+    }
+
+    fn run_envseg_import(data: ReaperData) -> crate::state::TrackParamsState {
+        let result = convert_reaper_items_to_existing_tracks(
+            data,
+            0.0,
+            0,
+            &["track_1".to_string()],
+            &[1.0],
+            120.0,
+            0,
+        )
+        .unwrap();
+        result
+            .timeline
+            .params_by_root_track
+            .get("track_1")
+            .cloned()
+            .unwrap()
+    }
+
+    #[test]
+    fn envseg_clipboard_segment_imports_to_target_track_curves() {
+        // <ENVSEG VOLENV2 SEG_RANGE 10 2 ...>，段内相对点 (0, 0.8) (2, 0.4)。
+        // M1（段内相对）：项目位置 = seg_range[0] + PT → t=10..12s。
+        let params = run_envseg_import(envseg_data(10.0, 2.0, vec![(0.0, 0.8), (2.0, 0.4)]));
+        let volume = params.extra_curves.get("volume").unwrap();
+        let fp = FRAME_PERIOD;
+        assert!((volume[(10.0 / fp) as usize] - 0.8).abs() < 1e-3);
+        assert!((volume[(12.0 / fp) as usize] - 0.4).abs() < 1e-3);
+        // 段外为默认（1.0）。
+        assert!((volume[(5.0 / fp) as usize] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn envseg_absolute_points_fall_back_to_absolute_interpretation() {
+        // seg_range[0]=10 且所有点 ≥ 10（相对解释下不可能出现的形态）→
+        // M2 判别：点为绝对工程秒，相对化后段同样落在 t=10..12s。
+        let params = run_envseg_import(envseg_data(10.0, 2.0, vec![(10.0, 0.8), (12.0, 0.4)]));
+        let volume = params.extra_curves.get("volume").unwrap();
+        let fp = FRAME_PERIOD;
+        assert!((volume[(10.0 / fp) as usize] - 0.8).abs() < 1e-3);
+        assert!((volume[(12.0 / fp) as usize] - 0.4).abs() < 1e-3);
+    }
+
+    #[test]
+    fn envseg_native_dual_timebase_multitrack_imports_aligned() {
+        // 原生多轨形态（ClipboardData/20260908-025849）：
+        // - SEG_RANGE = [起秒, 终秒, 起QN, 终QN]（第二字段为终点）；
+        // - PT 为工程绝对秒；
+        // - 各轨 clip 位置不共享时间范围（轨 1 在 0、轨 2 在 77）。
+        // 粘贴对齐（首个位置 → 光标 10s）后：轨 2 的包络必须仍与其 item
+        // 同步（87..90.824），不得被相对解释拉回光标附近。
+        let mut data = ReaperData::default();
+        data.is_track_data = false;
+        data.track_offsets = vec![0, 1];
+        let mut track0 = ReaperTrack::default();
+        track0.items.push(audio_item(0.0, 2.0));
+        track0.envelopes.push(ReaperEnvelope {
+            env_type: "VOLENV2".to_string(),
+            act: vec![1, -1],
+            seg_range: Some(vec![0.0, 2.0, 0.0, 4.0]),
+            points: vec![
+                vec![0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                vec![2.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0],
+            ],
+            ..ReaperEnvelope::default()
+        });
+        let mut track1 = ReaperTrack::default();
+        track1.items.push(audio_item(77.0, 3.824479166667));
+        track1.envelopes.push(ReaperEnvelope {
+            env_type: "VOLENV2".to_string(),
+            act: vec![1, -1],
+            seg_range: Some(vec![77.0, 80.824479166667, 154.0, 161.648958333334]),
+            points: vec![
+                vec![77.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 154.0],
+                vec![
+                    80.824479166667,
+                    1.5,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    161.648958333334,
+                ],
+            ],
+            ..ReaperEnvelope::default()
+        });
+        data.tracks.push(track0);
+        data.tracks.push(track1);
+
+        let result = convert_reaper_items_to_existing_tracks(
+            data,
+            10.0,
+            0,
+            &["track_1".to_string(), "track_2".to_string()],
+            &[1.0, 1.0],
+            120.0,
+            0,
+        )
+        .unwrap();
+        let fp = FRAME_PERIOD;
+        // item 落点：轨 1 → 10..12；轨 2 → 87..90.824（首个位置对齐光标）。
+        let clip_t1 = result
+            .timeline
+            .clips
+            .iter()
+            .find(|c| c.track_id == "track_1")
+            .unwrap();
+        let clip_t2 = result
+            .timeline
+            .clips
+            .iter()
+            .find(|c| c.track_id == "track_2")
+            .unwrap();
+        assert!((clip_t1.start_sec - 10.0).abs() < 1e-6);
+        assert!((clip_t2.start_sec - 87.0).abs() < 1e-6);
+
+        let params_t1 = result.timeline.params_by_root_track.get("track_1").unwrap();
+        let volume_t1 = params_t1.extra_curves.get("volume").unwrap();
+        assert!((volume_t1[(10.0 / fp) as usize] - 0.5).abs() < 1e-3);
+        assert!((volume_t1[(12.0 / fp) as usize] - 1.5).abs() < 1e-3);
+
+        // 关键：轨 2 的包络必须落在 item 范围内（87..90.824），而不是被
+        // 相对解释拉到光标附近。
+        let params_t2 = result.timeline.params_by_root_track.get("track_2").unwrap();
+        let volume_t2 = params_t2.extra_curves.get("volume").unwrap();
+        assert!(
+            (volume_t2[(87.0 / fp) as usize] - 0.5).abs() < 1e-3,
+            "轨 2 包络起点 = item 起点"
+        );
+        // 段末（80.824+10 = 90.824s）为端点值 1.5；t=90 处为线性中间值 ≈1.284。
+        let end_frame = (90.824479166667f64 / fp).floor() as usize;
+        assert!(
+            (volume_t2[end_frame] - 1.5).abs() < 5e-3,
+            "轨 2 包络终点 = item 终点（frame {} 实际 {}）",
+            end_frame,
+            volume_t2[end_frame]
+        );
+        let mid = volume_t2[(90.0 / fp) as usize];
+        assert!((mid - 1.2845).abs() < 5e-3, "线性插值中间值，实际 {}", mid);
+        assert!(
+            (volume_t2[(10.0 / fp) as usize] - 1.0).abs() < 1e-6,
+            "轨 2 的段不得出现在光标附近"
+        );
     }
 }

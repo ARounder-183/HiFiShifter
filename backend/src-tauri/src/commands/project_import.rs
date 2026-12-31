@@ -21,12 +21,13 @@ fn update_window_title(window: &Window, name: &str, dirty: bool) {
     let _ = window.set_title(&title);
 }
 
-pub(super) fn import_project_dialog() -> serde_json::Value {
-    let picked = rfd::FileDialog::new()
+pub(super) fn import_project_dialog(app: &tauri::AppHandle) -> serde_json::Value {
+    let picked = crate::platform::dialog::FileDialog::new()
         .add_filter("HiFiShifter Project", &["hshp", "hsp"])
         .add_filter("HiFiShifter Backup Project", &["hshp-bak", "hsp-bak"])
         .add_filter("JSON Project", &["json"])
-        .pick_file();
+        .set_import_target(crate::platform::paths::ImportTarget::Document)
+        .pick_file(app);
     match picked {
         None => serde_json::json!({"ok": true, "canceled": true}),
         Some(path) => {
@@ -36,12 +37,14 @@ pub(super) fn import_project_dialog() -> serde_json::Value {
 }
 
 #[allow(clippy::too_many_lines)]
-pub(super) fn import_project(
+pub(crate) fn import_project(
     state: State<'_, AppState>,
     window: Window,
     project_path: String,
     place_at_playhead: Option<bool>,
     import_tempo_map: Option<bool>,
+    source: hifishifter_kernel::state::HistorySource,
+    detail_label: Option<String>,
 ) -> serde_json::Value {
     let path = PathBuf::from(&project_path);
     let bytes = fs::read(&path).unwrap_or_default();
@@ -71,11 +74,21 @@ pub(super) fn import_project(
             }
         }
     }
-    // 非 Loop 存储窗口规范化（同 open_project，见其注释）。
+    // 非 Loop 存储窗口规范化（同 open_project，见其注释）：Clip 投影与**每个
+    // Take** 的窗口都要自愈，只做投影会让 inactive take 的旧窗口在切换时回流。
     for clip in &mut timeline.clips {
         crate::state::normalize_nonloop_source_window(clip);
+        crate::state::normalize_nonloop_all_take_windows(clip);
     }
     timeline.sync_clip_takes_from_flat();
+
+    // 清理历史上被批量伪造的"用户封印"（同 open_project）：被导入工程里那些
+    // 标着用户决定、却没记录选了什么 的档案会让 Take 永久免疫于折叠。清回
+    // "未判定"，由合并后的后台扫描按当前策略重新裁决。
+    let cleared = timeline.clear_untrusted_channel_seals();
+    if cleared > 0 {
+        log::info!("[import_project] cleared {cleared} fabricated channel seal(s)");
+    }
 
     let imported_notes = std::mem::take(&mut pf.notes_markdown);
     let imported_tempo_map = timeline.tempo_map.take();
@@ -86,7 +99,7 @@ pub(super) fn import_project(
         imported_project_name
     };
 
-    let fragment = build_project_fragment(timeline, source_name.clone());
+    let mut fragment = build_project_fragment(timeline, source_name.clone());
     if fragment.timeline.tracks.is_empty() && fragment.timeline.clips.is_empty() {
         if !imported_notes.trim().is_empty() {
             let mut project = state.project.lock().unwrap_or_else(|e| e.into_inner());
@@ -116,11 +129,25 @@ pub(super) fn import_project(
         return json;
     }
 
-    let (merge_result, scale_signature_before, tempo_map_imported, tempo_map_skipped) = {
-        let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
-        state.checkpoint_timeline(&tl);
+    // 【锁外补元数据】populate_clip_file_metadata 对每个 clip 的每个 take 做
+    // exists()/fs::metadata/指纹（2×64KB 读）/声道头探测 —— 网络盘或冷缓存上
+    // 可能极慢。旧实现在全局 timeline 锁内逐 created id 查找回填，会把所有
+    // 命令与 30Hz 的 UI 轮询卡在磁盘 IO 上。merge_project_fragment 对 fragment
+    // 的每个 clip 都是 `source_clip.clone()` 原样成新 clip（见其 created_clip_ids
+    // 的构建），所以在合并前对 fragment 一次性回填，结果与旧实现一致。
+    for clip in &mut fragment.timeline.clips {
+        crate::state::TimelineState::populate_clip_file_metadata(clip);
+    }
 
-        let scale_signature_before = tl.render_scale_signature();
+    let (merge_result, tempo_map_imported, tempo_map_skipped) = {
+        let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        state.checkpoint_timeline_with_source(
+            &tl,
+            crate::state::HistoryOp::ImportProject,
+            source,
+            detail_label,
+        );
+
         let anchor_sec = if place_at_playhead.unwrap_or(false) {
             Some(tl.playhead_sec.max(0.0))
         } else {
@@ -139,11 +166,9 @@ pub(super) fn import_project(
             Err(error) => return serde_json::json!({"ok": false, "error": error}),
         };
 
-        for clip_id in &merge.created_clip_ids {
-            if let Some(clip) = tl.clips.iter_mut().find(|clip| clip.id == *clip_id) {
-                crate::state::TimelineState::populate_clip_file_metadata(clip);
-            }
-        }
+        // 新 clip 的文件元数据已在锁外（上方）回填进 fragment，合并时随
+        // `source_clip.clone()` 带入；这里不再逐 id 查找回填 —— 那会把
+        // 慢速磁盘 IO 塞进全局锁。
 
         let affected_roots: std::collections::HashSet<String> = merge
             .created_clip_ids
@@ -188,9 +213,8 @@ pub(super) fn import_project(
         }
 
         state.audio_engine.update_timeline(tl.clone());
-        let scale_signature_after = tl.render_scale_signature();
 
-        let mut payload = tl.to_payload();
+        let mut payload = state.timeline_payload(&tl);
         payload.created_clip_ids = Some(merge.created_clip_ids.clone());
         payload.created_track_ids = Some(merge.created_track_ids.clone());
         payload.project = Some(state.project_meta_payload());
@@ -204,7 +228,7 @@ pub(super) fn import_project(
             .created_clip_ids
             .iter()
             .filter_map(|clip_id| tl.clips.iter().find(|clip| clip.id == *clip_id))
-            .filter(|clip| clip.midi_note_data.is_some())
+            .filter(|clip| clip.has_pitch_source())
             .filter_map(|clip| tl.resolve_root_track_id(&clip.track_id))
             .collect::<std::collections::HashSet<_>>()
             .into_iter()
@@ -213,10 +237,13 @@ pub(super) fn import_project(
         drop(tl);
 
         for root_id in &midi_root_tracks {
-            crate::pitch_analysis::maybe_schedule_pitch_orig(&state, root_id);
+            crate::pitch_analysis::maybe_schedule_pitch_orig(&state.timeline, root_id);
         }
         if let Some(handle) = state.app_handle.get() {
-            crate::commands::playback::request_background_render(handle);
+            // 被导入工程里 v4 及更早的 Take 没有任何判定档案（v5+ 的已在上面
+            // 封印为"用户决定"），交给可恢复扫描按当前策略补判 —— 它会带着
+            // 完整容器预算重判，并在此之后才放行后台预渲染。
+            crate::commands::channel_scan::request_channel_scan(handle);
         }
 
         let mut json = serde_json::to_value(&payload).unwrap_or_default();
@@ -226,16 +253,7 @@ pub(super) fn import_project(
         json["tempoMapImported"] = serde_json::json!(map_imported);
         json["tempoMapSkipped"] = serde_json::json!(skipped);
 
-        if scale_signature_before != scale_signature_after {
-            for clip in &payload.clips {
-                crate::synth_clip_cache::invalidate_clip_all_caches(&clip.id);
-            }
-            if let Some(handle) = state.app_handle.get() {
-                crate::commands::playback::request_background_render(handle);
-            }
-        }
-
-        (merge, scale_signature_before, map_imported, skipped)
+        (merge, map_imported, skipped)
     };
 
     // Append imported notebook notes (if any) without replacing the current
@@ -261,6 +279,5 @@ pub(super) fn import_project(
     if !missing_files.is_empty() {
         json["missing_files"] = serde_json::json!(missing_files);
     }
-    let _ = scale_signature_before;
     json
 }

@@ -2,7 +2,6 @@ import { test } from "vitest";
 
 import {
     resolveHorizontalWheelZoom,
-    resolveCanvasViewportOffset,
     resolvePlayheadZoomScrollLeft,
     resolveTimelineScrollRange,
 } from "./timelineScrollRange.ts";
@@ -26,29 +25,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
         if (actual !== expected) {
             throw new Error(`${label}: expected ${expected}, received ${actual}`);
         }
-    }
-
-    // A viewport-sized canvas renders local coordinates (world - requested
-    // scroll). Its wrapper lives inside the scrolled content, so the wrapper must
-    // be placed at the actual native scroll offset. Using only the rounding
-    // residual leaves the whole canvas near content x=0 and clips appear to jump
-    // out of view after zooming.
-    {
-        const result = resolveCanvasViewportOffset({
-            requestedScrollLeft: 2456.789,
-            actualScrollLeft: 2456,
-            viewportWidth: 987.654,
-        });
-        assertNear(
-            result.leftPx,
-            2456,
-            "canvas wrapper follows native scroll position beyond one viewport",
-        );
-        assertNear(
-            result.localScrollLeftPx,
-            2456.789,
-            "canvas keeps the exact requested local scroll position",
-        );
     }
 
     // 工程小于视口：右侧允许滚到工程右端，左侧不允许越过工程起点
@@ -91,6 +67,67 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
         assertEqual(before.maxScrollLeft, 999, "max just below viewport");
         assertEqual(exact.maxScrollLeft, 1000, "max at viewport");
         assertEqual(after.maxScrollLeft, 1001, "max just above viewport");
+    }
+
+    // 【两面板不变量】同步模式下两个面板共享同一个水平位置（= 轨道视图的原生
+    // scrollLeft），因此可滚范围必须与「面板自己的视口宽」「同步偏移」都无关。
+    //
+    // 反例（2026-09-13 修正的缺陷）：参数编辑器曾把偏移做进自己的可滚范围
+    // （`[0, 内容宽 + 偏移]`），于是它比轨道视图多出一段「只有自己能滚」的空白——滚到
+    // 最右时轨道视图停在内容宽处（工程结尾落在轨道区左缘），参数编辑器还能再滚一个
+    // 偏移量（工程结尾落到轨道区左缘以左）。用户看到的就是「工程结尾右侧的额外空白
+    // 长度不同」，且两个面板在极端位置上不再对齐。
+    {
+        const PANEL_WIDTH = 1600;
+        const TRACK_HEADER_W = 240;
+        const KEYBOARD_W = 80;
+        /** 轨道视图（滚动区）宽 = 面板宽 − 轨道头。 */
+        const TIMELINE_VIEWPORT = PANEL_WIDTH - TRACK_HEADER_W;
+        /** 参数编辑器（滚动区）宽 = 面板宽 − 键盘列。 */
+        const PIANO_VIEWPORT = PANEL_WIDTH - KEYBOARD_W;
+        /** 同步偏移的定义：两个滚动区左缘之差 = 轨道头宽 − 键盘列宽（恒为正）。 */
+        const OFFSET = TRACK_HEADER_W - KEYBOARD_W;
+        const CONTENT = 2456.789;
+
+        const timeline = resolveTimelineScrollRange({
+            contentWidth: CONTENT,
+            viewportWidth: TIMELINE_VIEWPORT,
+        });
+        const piano = resolveTimelineScrollRange({
+            contentWidth: CONTENT,
+            viewportWidth: PIANO_VIEWPORT,
+        });
+        assertNear(
+            piano.maxScrollLeft,
+            timeline.maxScrollLeft,
+            "shared max scroll left is independent of the panel viewport width",
+        );
+        assertNear(piano.maxScrollLeft, CONTENT, "shared max scroll left equals the content width");
+
+        // 屏幕坐标：轨道区左缘 = 参数编辑器左缘 + 偏移。任意共享位置下，工程结尾
+        // 必须落在同一屏幕 x —— 包括各自的最右端。
+        const timelineAreaLeft = 1000;
+        const pianoAreaLeft = timelineAreaLeft - OFFSET;
+        for (const sharedScrollLeft of [0, CONTENT / 2, timeline.maxScrollLeft]) {
+            const timelineEndScreenX = timelineAreaLeft + CONTENT - sharedScrollLeft;
+            const pianoEndScreenX = pianoAreaLeft + CONTENT - (sharedScrollLeft - OFFSET);
+            assertNear(
+                pianoEndScreenX,
+                timelineEndScreenX,
+                `project end stays aligned at shared scroll ${sharedScrollLeft}`,
+            );
+        }
+
+        // 工程结尾右侧的空白长度也一致（用户可见的判据）。
+        const timelineBlank =
+            timelineAreaLeft +
+            TIMELINE_VIEWPORT -
+            (timelineAreaLeft + CONTENT - timeline.maxScrollLeft);
+        const pianoBlank =
+            pianoAreaLeft +
+            PIANO_VIEWPORT -
+            (pianoAreaLeft + CONTENT - (piano.maxScrollLeft - OFFSET));
+        assertNear(pianoBlank, timelineBlank, "trailing blank right of the project end matches");
     }
 
     // 播放光标在画面内：保持其当前屏幕位置，不校正到鼠标
@@ -169,8 +206,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
                 playheadZoomEnabled: false,
                 playheadSec: null,
                 anchorScreenX,
-                minPxPerSec: 0.5,
-                maxPxPerSec: 8000,
             });
             assertNear(
                 (zoom!.nextScrollLeft + anchorScreenX) / zoom!.nextPxPerSec,
@@ -191,8 +226,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: false,
             playheadSec: null,
             anchorScreenX: 250,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
         });
         assertNear(zoom!.nextPxPerSec, 110, "zoom in scale");
         // 锚点秒 = 250/100 = 2.5，缩放后 scrollLeft = 2.5*110 - 250 = 25
@@ -210,8 +243,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: true,
             playheadSec: 10,
             anchorScreenX: 999,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
         });
         // 光标屏幕 x = 600，缩放后保持 600
         assertNear(zoom!.nextScrollLeft, 10 * 110 - 600, "playhead anchored while visible");
@@ -228,8 +259,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: true,
             playheadSec: 10,
             anchorScreenX: 0,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
         });
         assertNear(zoom!.nextScrollLeft, 10 * 90 - 500, "off-screen playhead centered on zoom");
     }
@@ -246,8 +275,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: false,
             playheadSec: null,
             anchorScreenX: 200,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
             minScrollLeft: -206,
         });
         assertNear(zoom!.nextScrollLeft, -206, "synced param zoom keeps negative drawing offset");
@@ -264,8 +291,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: false,
             playheadSec: null,
             anchorScreenX: 200,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
         });
         assertNear(zoom!.nextScrollLeft, 0, "track zoom clamps to zero minimum");
     }
@@ -281,8 +306,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: false,
             playheadSec: null,
             anchorScreenX: 50,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
             minScrollLeft: -206,
             anchorOffsetPx: 206,
         });
@@ -297,8 +320,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: false,
             playheadSec: null,
             anchorScreenX: 50,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
             minScrollLeft: -206,
             anchorOffsetPx: 206,
         });
@@ -321,8 +342,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: false,
             playheadSec: null,
             anchorScreenX: 50,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
             minScrollLeft: -offset,
             anchorOffsetPx: offset,
         });
@@ -341,8 +360,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
             playheadZoomEnabled: false,
             playheadSec: null,
             anchorScreenX: 50,
-            minPxPerSec: 0.5,
-            maxPxPerSec: 8000,
             minScrollLeft: -offset,
             anchorOffsetPx: offset,
         });
@@ -372,8 +389,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
                 playheadZoomEnabled: false,
                 playheadSec: null,
                 anchorScreenX: cursorX,
-                minPxPerSec: 0.5,
-                maxPxPerSec: 8000,
                 minScrollLeft: -offset,
                 anchorOffsetPx: offset,
             });
@@ -405,8 +420,6 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
                 playheadZoomEnabled: false,
                 playheadSec: null,
                 anchorScreenX: cursorX,
-                minPxPerSec: 0.5,
-                maxPxPerSec: 8000,
                 minScrollLeft: -offset,
                 anchorOffsetPx: offset,
             });
@@ -417,6 +430,103 @@ test("components/layout/timeline/runtime/timelineScrollRange.test.ts scripted ch
                 trackLeftWorld,
                 `track-left anchor world stays fixed (factor ${factor})`,
             );
+        }
+    }
+
+    // 回归：播放光标在工程末端之后（点击右侧空白区/播放越过最后 clip 都会
+    // 出现）时，缩放中心 = 光标真实位置，不得钳回工程末端。
+    // 旧逻辑把 playheadSec 钳到 totalSec：中心被“钉”在工程末端，结果
+    // scrollLeft 永远比允许的最大滚动位置偏左一个屏幕偏移，且画面内锚定
+    // 分支锚定的是错误的内容点（工程末端而非播放光标）。
+    {
+        // 光标在画面外（右侧）：应居中于真实光标位置，结果被结果级 clamp
+        // 收敛到允许的最大滚动位置（= 工程宽度），而不是停在其左侧。
+        const zoom = resolveHorizontalWheelZoom({
+            factor: 1.1,
+            basePxPerSec: 100,
+            baseScrollLeft: 2900,
+            totalSec: 30,
+            viewportWidth: 1000,
+            playheadZoomEnabled: true,
+            playheadSec: 45,
+            anchorScreenX: 0,
+        });
+        // 真实中心 45s 居中 → 45*110 - 500 = 4450，超出允许最大 30*110 =
+        // 3300 → 钳到 3300（旧逻辑：中心钳到 30s → 画面内锚定 → 3200，
+        // 比允许位置偏左 100px 且到不了右端）。
+        assertNear(zoom!.nextScrollLeft, 3300, "beyond-end playhead zoom reaches the allowed max");
+    }
+
+    {
+        // 光标在画面内（低缩放下工程末端的空白区可见）：锚定真实光标的
+        // 屏幕位置，世界点保持固定。
+        const basePxPerSec = 40;
+        const baseScrollLeft = 1000;
+        const playheadSec = 45;
+        const zoom = resolveHorizontalWheelZoom({
+            factor: 1.1,
+            basePxPerSec,
+            baseScrollLeft,
+            totalSec: 30,
+            viewportWidth: 1000,
+            playheadZoomEnabled: true,
+            playheadSec,
+            anchorScreenX: 0,
+        });
+        // 光标屏幕 x = 45*40 - 1000 = 800（画面内）→ 锚定：45*44 - 800 =
+        // 1180，仍在允许范围内（30*44 = 1320）不触发钳制。
+        assertNear(
+            zoom!.nextScrollLeft,
+            1180,
+            "beyond-end playhead anchors at its screen position",
+        );
+        assertNear(
+            (zoom!.nextScrollLeft + 800) / zoom!.nextPxPerSec,
+            playheadSec,
+            "anchored world point is the real playhead, not the clamped project end",
+        );
+    }
+
+    // 防御：非法播放头（NaN）不产生 NaN 滚动值，按 0 处理。
+    {
+        const zoom = resolveHorizontalWheelZoom({
+            factor: 1.1,
+            basePxPerSec: 100,
+            baseScrollLeft: 400,
+            totalSec: 10,
+            viewportWidth: 1000,
+            playheadZoomEnabled: true,
+            playheadSec: Number.NaN,
+            anchorScreenX: 0,
+        });
+        assertNear(zoom!.nextScrollLeft, 0, "non-finite playhead falls back to zero scroll");
+    }
+
+    // 水平缩放没有人为上下限：不传 minPxPerSec / maxPxPerSec 时可以一路缩小，
+    // 10 分钟工程也能缩到一屏以内（旧实现会被 4 px/s 的"遗留下限"卡在 ~6 分钟）。
+    {
+        let pxPerSec = 150;
+        let scrollLeft = 0;
+        for (let step = 0; step < 300; step += 1) {
+            const zoom = resolveHorizontalWheelZoom({
+                factor: 0.9,
+                basePxPerSec: pxPerSec,
+                baseScrollLeft: scrollLeft,
+                totalSec: 600,
+                viewportWidth: 1440,
+                playheadZoomEnabled: false,
+                playheadSec: null,
+                anchorScreenX: 720,
+            });
+            if (zoom === null) break;
+            pxPerSec = zoom.nextPxPerSec;
+            scrollLeft = zoom.nextScrollLeft;
+        }
+        if (!(pxPerSec < 0.5)) {
+            throw new Error(`zoom must pass the legacy floor: received ${pxPerSec}`);
+        }
+        if (!(600 * pxPerSec <= 1440)) {
+            throw new Error(`10 minute project must fit one screen: width=${600 * pxPerSec}`);
         }
     }
 

@@ -1,6 +1,9 @@
 import { test } from "vitest";
 
 import {
+    resolveSyncViewportAlignment,
+    resolveViewportGeometry,
+    resolveViewportOffsetPx,
     timelineViewportSync,
     timelineViewportNativeToState,
     timelineViewportStateToNative,
@@ -115,5 +118,130 @@ test("utils/timelineViewportSync.test.ts scripted checks", async () => {
         );
     }
 
+    // 【回归】偏移测量：元素缺失必须返回 null，不能返回 0
+    //
+    // 两个面板的挂载顺序不固定（时间轴内核容器可能晚于参数编辑器出现）。若把"测不到"
+    // 当成 0，参数编辑器会丢掉整段同步位移，错位量恰好等于偏移本身（= 轨道头宽度 −
+    // 键盘列宽度），且之后没有重测时机，直到某次布局尺寸变化才恢复——表现为随机错位。
+    {
+        assertEqual(
+            resolveViewportOffsetPx({ trackLeftPx: null, paramLeftPx: 56 }),
+            null,
+            "missing track viewport is unmeasurable (null), never 0",
+        );
+        assertEqual(
+            resolveViewportOffsetPx({ trackLeftPx: 256, paramLeftPx: null }),
+            null,
+            "missing param viewport is unmeasurable (null), never 0",
+        );
+        assertEqual(
+            resolveViewportOffsetPx({ trackLeftPx: Number.NaN, paramLeftPx: 56 }),
+            null,
+            "non-finite left edge is unmeasurable (null)",
+        );
+        assertEqual(
+            resolveViewportOffsetPx({ trackLeftPx: 256, paramLeftPx: 56 }),
+            200,
+            "both viewports present: offset is the difference",
+        );
+        assertEqual(
+            resolveViewportOffsetPx({ trackLeftPx: 56, paramLeftPx: 56 }),
+            0,
+            "a genuinely measured 0 is kept as 0 (distinguishable from unmeasurable)",
+        );
+    }
+
     void checks;
+});
+
+test("geometry and relationship-aware alignment", async () => {
+    function assertEqual(actual: unknown, expected: unknown, label: string): void {
+        if (actual !== expected)
+            throw new Error(label + ": expected " + expected + ", received " + actual);
+    }
+
+    const rect = (left: number, right: number) => ({
+        left,
+        right,
+        width: right - left,
+        height: 200,
+    });
+    const stacked = resolveViewportGeometry({
+        trackRect: rect(100, 700),
+        paramRect: rect(140, 740),
+    });
+    assertEqual(stacked?.offsetPx, -40, "offset is track left minus param left");
+    assertEqual(stacked?.overlapXPx, 560, "x overlap is measured");
+
+    const sideBySide = resolveViewportGeometry({
+        trackRect: rect(0, 500),
+        paramRect: rect(520, 900),
+    });
+    assertEqual(sideBySide?.overlapXPx, 0, "side-by-side has no x overlap");
+    assertEqual(
+        resolveViewportGeometry({ trackRect: null, paramRect: rect(0, 1) }),
+        null,
+        "missing rect is unmeasurable",
+    );
+
+    assertEqual(
+        resolveSyncViewportAlignment({ relation: "tabbed", geometry: null }),
+        "tabbed",
+        "tabbed always uses content insets",
+    );
+    assertEqual(
+        resolveSyncViewportAlignment({
+            relation: "stacked",
+            geometry: { overlapXPx: 200 },
+        }),
+        "screen-x",
+        "stacked with overlap aligns by screen x",
+    );
+    assertEqual(
+        resolveSyncViewportAlignment({
+            relation: "sideBySide",
+            geometry: { overlapXPx: 0 },
+        }),
+        "left-start",
+        "side-by-side aligns content starts",
+    );
+    assertEqual(
+        resolveSyncViewportAlignment({
+            relation: "floating",
+            geometry: { overlapXPx: 23 },
+        }),
+        "left-start",
+        "floating below the 24px deadband uses left-start",
+    );
+    assertEqual(
+        resolveSyncViewportAlignment({
+            relation: "floating",
+            geometry: { overlapXPx: 24 },
+        }),
+        "screen-x",
+        "24px is the inclusive deadband boundary",
+    );
+    assertEqual(
+        resolveSyncViewportAlignment({
+            relation: "floating",
+            geometry: { overlapXPx: 25 },
+        }),
+        "screen-x",
+        "floating with overlap aligns by screen x",
+    );
+    assertEqual(
+        resolveSyncViewportAlignment({ relation: "detached", geometry: { overlapXPx: 999 } }),
+        "left-start",
+        "detached ignores screen geometry",
+    );
+    assertEqual(
+        resolveSyncViewportAlignment({ relation: "stacked", geometry: null }),
+        "screen-x",
+        "stacked without a measurement still requests screen-x and retries",
+    );
+    assertEqual(
+        resolveSyncViewportAlignment({ relation: "unknown", geometry: null }),
+        "left-start",
+        "unknown without geometry falls back to left-start",
+    );
 });

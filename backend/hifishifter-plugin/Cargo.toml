@@ -1,0 +1,171 @@
+[package]
+name = "hifishifter-plugin"
+version = "0.2.0-beta"
+edition = "2021"
+publish = false
+description = "HiFiShifter 插件的格式无关实现层（VST3 / CLAP 外壳共用；复用本体离线内核）"
+
+# lock 由 `backend/` workspace 统一持有（见 backend/Cargo.toml 的说明）。
+
+[dependencies]
+hifishifter-plugin-core = { path = "../hifishifter-plugin-core" }
+# Transport-free MCP contract and the in-process Hub server (one per DAW host process).
+hifishifter-mcp-contract = { path = "../hifishifter-mcp-contract" }
+hifishifter-mcp = { path = "../hifishifter-mcp" }
+# Shared hfs_edit planner (kernel-only) used by the plug-in write path.
+hifishifter-mcp-edit = { path = "../hifishifter-mcp-edit" }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "net"] }
+tokio-util = "0.7"
+# ARA 文档模型（源/区间/序列 → 时间线）。与格式无关，CLAP 侧复用同一份。
+hifishifter-ara = { path = "../hifishifter-ara" }
+# 捕获运行时（格式无关）：VST3 与 CLAP 共用同一份判定与投影。
+hifishifter-capture = { path = "../hifishifter-capture" }
+# 【为什么显式写 features、且三种格式完全一致】
+# * 不含 `vslib`：它是 `#[link(name="vslib_x64")]` 的链接期依赖，插件包不分发那份
+#   闭源 DLL（宿主的 LoadLibrary 会直接失败，历史报障 `InitDll returned false`）。
+#   独立 App 自己直接依赖 kernel、取默认全开，不受影响。
+# * `onnx` 与 `soundtouch` 都开：ONNX Runtime 静态链接；SoundTouch 已改成运行期
+#   libloading（找不到 DLL 就由 time_stretch 降级到 Signalsmith），不再是链接期依赖。
+# 于是 CLAP / VST3 使用**同一份** `hifishifter-plugin`、编出同一份内核代码。历史上
+# CLAP 曾在这里写 `default-features = false` 来避开 SoundTouch 链接，却连带把 onnx
+# 关掉 ⇒ `fcpe_onnx` 变 stub ⇒ 捕获后没有音高原线。字面一致可在依赖表里核对，
+# 不再靠"恰好都走默认值"的巧合。
+hifishifter-kernel = { path = "../hifishifter-kernel", default-features = false, features = ["onnx", "soundtouch"] }
+hifishifter-host-link = { path = "../hifishifter-host-link" }
+hifishifter-clipboard = { path = "../hifishifter-clipboard" }
+blake3 = "1"
+# Receipt hashes for MCP-exported files (same crate/version as the App MCP path).
+sha2 = "0.10"
+arc-swap = "1.7"
+# ARA2 的桥。共享层只需要两块：
+#   * `plugin` —— `PluginModel` 那套语义 trait（文档模型 / 角色位）；
+#   * 裸 `companion` —— 格式中立的 binding 层（`CompanionFactory` /
+#     `CompanionProcessorBinding` / `CompanionControllerBinding` / `CompanionRoles`，
+#     见 `ara/binder.rs`）。它是本仓给 ara2-bridge 打的补丁特性
+#     （`third-party/ara2-bridge/PATCHED.md`），不启用任何格式子模块，因此
+#     **不需要任何 SDK 检出**。
+#
+# 【为什么这里没有 vst3 / clap】"feature 由最终 cdylib 决定"（见 plugin-core 的
+# Cargo.toml）：VST3 的 companion（含 C++ shim 与 SDK 需求）只由 `hifishifter-vst3`
+# 启用，CLAP 的只由 `hifishifter-clap` 启用。共享层钉死某个格式特性，会让每个
+# 其他外壳都被迫携带它（CLAP 曾因此被迫检出 VST3 SDK）。
+ara2-bridge = { version = "0.3.0", default-features = false, features = ["plugin", "companion"] }
+log = { version = "0.4", features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Transfer 曲线/组件 state 的压缩。曲线是平滑浮点数组，deflate 通常能压到 1/3 以下；
+# 组件 state 有 64 MiB 硬上限，长工程不压缩会直接写不进去。
+flate2 = "1"
+base64 = "0.23"
+# 精简诊断导出：日志 + 构建身份 + 运行时 + 宿主版本，打包成 zip。
+# 与 App 侧同版本；刻意不开 `time`/`chrono` 特性（条目时间取 zip 默认值即可，
+# 不值得为此多拉一个依赖）。
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+# 文件浏览器把删除做成"移入回收站"：回收站是各平台差异极大的系统集成
+# （Windows IFileOperation / macOS NSFileManager / Linux XDG trash），
+# 自己实现等于把三个平台各写一遍。与 App 侧同版本。
+trash = "5.2.9"
+
+[target.'cfg(unix)'.dependencies]
+# Unix 上「本模块在哪个 bundle 里」只能靠 `dladdr` 反查（见 editor/resources.rs）。
+# kernel 已经为 `statvfs` 声明过同一份 libc；这里是插件自己的直接依赖，
+# 不靠传递依赖 —— 传递依赖一旦被上游裁剪，失败会发生在链接期而不是编译期。
+libc = "0.2"
+
+# ── Unix 内嵌编辑器 ──
+#
+# 【为什么这些不是新依赖】它们是 tauri/wry 的**传递依赖**，版本早已被 workspace 的
+# Cargo.lock 钉住（gtk 0.18.2 / webkit2gtk 2.0.2 / glib 0.18.5 / objc2 0.6.5 …）。
+# 这里只是把它们从"传递"提升为"直接"，因此 Cargo.lock 一行都不变。
+#
+# 【为什么不违反 tests/no_tauri_in_dependency_tree】那份判据禁的是
+# `tauri* / wry* / HiFiShifter* / cpal*` —— 这四个都不在下表里。
+#
+# 【Linux 的构建前提】`webkit2gtk` 会让 `pkg-config` 要求
+# `libwebkit2gtk-4.1-dev` 与 `libgtk-3-dev`。CI 的 vst3-unix.yml 已经安装它们
+# （此前刻意不装，因为当时没有 GUI；这条注释随 GUI 一起更新）。
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# `unsafe-assume-initialized`：宿主可能**已经**初始化过 GTK（Ardour / REAPER-Linux /
+# 任何 GTK 宿主），而 gtk-rs 只在"自己调的 `gtk::init()`"里才会把当前线程登记成
+# "GTK 主线程"。没有这个特性，寄宿主的 GTK 那条路一碰 `GtkPlug` 就会 panic
+# （`assert_initialized_main_thread!`）。打开它之后由**本模块**自己守线程纪律：
+# `VIEWS` 是 thread_local，每条命令都先比线程身份（见 `LinuxHost::submit`）。
+gtk = { version = "0.18", features = ["unsafe-assume-initialized"] }
+gdk = { version = "0.18", features = ["unsafe-assume-initialized"] }
+# `v2_40` = `webkit_web_view_evaluate_javascript`（异步投递）。它同时把
+# `v2_8`（脚本消息通道）、`v2_16`（ephemeral WebContext）、`v2_22`
+# （`JSCValue`）一并打开 —— 这些正是本模块用到的最低 API 面。
+webkit2gtk = { version = "2.0", features = ["v2_40"] }
+# `JSCValue → &str`（脚本消息通道只传字符串，见 `gui/bridge.js`）。同样是 Cargo.lock 里
+# 已有的版本（webkit2gtk 自己依赖它）。
+javascriptcore-rs = "1.1"
+
+# ── macOS 内嵌编辑器（见方案 `5 节）──
+#
+# 全部是 tauri/wry 的传递依赖，版本已由 Cargo.lock 钉住（objc2 0.6.5 /
+# objc2-app-kit 0.3.2 / objc2-web-kit 0.3.2 / objc2-foundation 0.3.2 / block2 0.6.2）。
+# 特性列表只列**用到的那几个类**：这些 crate 的默认特性会把整个 AppKit/WebKit 都编进来，
+# 而 macOS 的构建时间本来就贵。
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = [
+    "NSObject", "NSString", "NSData", "NSURL", "NSURLRequest", "NSURLResponse",
+    "NSDictionary", "NSArray", "NSGeometry", "NSRunLoop", "NSTimer", "NSValue",
+] }
+objc2-app-kit = { version = "0.3", features = [
+    "NSResponder", "NSView", "NSWindow", "NSOpenPanel", "NSSavePanel", "NSWorkspace",
+    "NSPasteboard", "NSDragging",
+] }
+objc2-web-kit = { version = "0.3", features = [
+    "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKUserScript",
+    "WKScriptMessage", "WKScriptMessageHandler", "WKURLSchemeHandler", "WKURLSchemeTask",
+    "WKNavigationDelegate", "WKNavigation", "WKNavigationAction", "WKWebsiteDataStore",
+    "WKFrameInfo",
+] }
+
+[target.'cfg(windows)'.dependencies]
+# 二期仅原生WebView2，没有Tauri/wry主循环；与 workspace 其余部分同版（0.39 ↔ windows-core 0.62）。
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    # `GlobalMemoryStatusEx`：PCM 预算按物理内存自适应（见 `render/budget.rs`）。
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common",
+    # `SetThreadDpiAwarenessContext`：编辑器子窗口按物理像素创建（见 `gui/windows.rs`
+    # 的 `PerMonitorV2Scope`）—— ACID Pro 的 sfvstwrap 桥线程不是感知线程，
+    # 不切上下文就会得到滚动条 + 整体模糊（Windows 125% 缩放实测）。
+    "Win32_UI_HiDpi"] }
+
+[dev-dependencies]
+# 测试二进制在进入 main 前关闭 ONNX 异步预热（见 src/lib.rs 的 test_prewarm_guard）。
+ctor = "1.0.13"
+# 插件 MCP 路径策略 / 输出原子写测试的临时目录。
+tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+# 一次性模型资源诊断使用系统进程峰值；产品构建不引入此测试专用API。
+windows = { version = "0.62", features = ["Win32_System_ProcessStatus"] }
+
+[features]
+# 默认 = 三种格式（VST3 / CLAP / App 的实现层）**共用**的完整形态：
+# ONNX 声码器 + 音高检测 + 运行期可选加载的 SoundTouch。
+# `--no-default-features` 只用于轻量构建/门禁：只剩静态链接的 WORLD/Signalsmith。
+# 【为什么 CLAP 不再用这一形态】CLAP 曾整体关掉默认 features 来避开 SoundTouch 的
+# 链接期 `#[link]`，连带把 onnx 也关掉 ⇒ fcpe_onnx 变 stub、捕获后没有音高原线。
+# SoundTouch 改为运行期 libloading 之后，链接期依赖消失，三者字面相同地取默认值。
+default = ["onnx", "soundtouch"]
+onnx = ["hifishifter-kernel/onnx"]
+soundtouch = ["hifishifter-kernel/soundtouch"]
+# 【只在测试构建里启用】把共享测试夹具（test_allocator / test_host / MockHost /
+# session::tests::workspace_fixture）暴露给格式外壳的测试。产品构建的依赖树里
+# 不得出现它 —— 判据见 hifishifter-plugin/tests/format_feature_boundary.rs。
+test-support = []
+
+[lib]
+name = "hifishifter_plugin"
+# 【为什么只有 rlib】本 crate 是格式无关实现层，不产出任何可被宿主加载的二进制；
+# cdylib 由各外壳 crate（`hifishifter-vst3` / `hifishifter-clap`）产出。
+crate-type = ["rlib"]

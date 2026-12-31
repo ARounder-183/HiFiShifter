@@ -1,0 +1,6 @@
+# Built-in flow: flatten the pitch contour to one MIDI note.
+param target_midi number = 60 [0..127]
+
+step flatten-to-note target_midi=$target_midi
+
+output peak_guard_dbfs=-1

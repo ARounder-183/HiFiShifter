@@ -72,19 +72,22 @@ export function useClipFormantEditor(params: {
 
     const updateDraft = React.useCallback(
         (patch: Partial<ClipFormantMorph>) => {
-            setDraft((prev) => {
-                const next = { ...prev, ...patch };
-                draftRef.current = next;
-                dirtyRef.current = true; // 会话已修改：关闭时必须以 checkpoint:true 落盘
-                if (timerRef.current !== null) {
-                    window.clearTimeout(timerRef.current);
-                }
-                timerRef.current = window.setTimeout(() => {
-                    commit(clipIdRef.current, draftRef.current, false);
-                    timerRef.current = null;
-                }, debounceMs());
-                return next;
-            });
+            /*
+             * updater 必须是纯函数：StrictMode 会执行两次，把定时器 / ref 写入
+             * 放在里面会重复安排提交，并让第二次执行读到已被污染的草稿。
+             * 同步镜像 ref 在 updater 之外更新，连续快速调用也能拿到最新草稿。
+             */
+            const next = { ...draftRef.current, ...patch };
+            draftRef.current = next;
+            dirtyRef.current = true; // 会话已修改：关闭时必须以 checkpoint:true 落盘
+            if (timerRef.current !== null) {
+                window.clearTimeout(timerRef.current);
+            }
+            timerRef.current = window.setTimeout(() => {
+                commit(clipIdRef.current, draftRef.current, false);
+                timerRef.current = null;
+            }, debounceMs());
+            setDraft(next);
         },
         [commit],
     );

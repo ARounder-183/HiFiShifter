@@ -56,8 +56,6 @@ const MAGIC: [u8; 4] = [0x56, 0x53, 0x50, 0x44]; // "VSPD"
 struct VspProject {
     sample_rate: u32,
     time_sig_num: i32,
-    #[allow(dead_code)]
-    time_sig_den: i32,
     bpm: f64,
 }
 
@@ -65,8 +63,6 @@ struct VspProject {
 struct VspTrack {
     name: String,
     volume: f64,
-    #[allow(dead_code)]
-    pan: f64,
     muted: bool,
     solo: bool,
     selected: bool,
@@ -91,21 +87,13 @@ struct VspItemExt {
 #[derive(Debug, Clone, Copy)]
 struct VspPitchPoint {
     disabled: bool,
-    #[allow(dead_code)]
-    original_pitch: i16, // *PIT (offset 20)
-    pitch: i16,   // PIT (offset 22)
-    formant: i16, // FRM (offset 24)
-    bre: i16,     // BRE (offset 26)
-    #[allow(dead_code)]
-    eq1: i16, // EQ1 (offset 28)
-    #[allow(dead_code)]
-    eq2: i16, // EQ2 (offset 30)
+    pitch: i16,    // PIT (offset 22)
+    formant: i16,  // FRM (offset 24)
+    bre: i16,      // BRE (offset 26)
     dyn_orig: f64, // *DYN (offset 32)
     dyn_edit: f64, // DYN (offset 40)
-    vol: f64,     // VOL (offset 48)
-    pan: f64,     // PAN (offset 56)
-    #[allow(dead_code)]
-    heq_or_mrp: i16, // HEQ/MRP (offset 82)
+    vol: f64,      // VOL (offset 48)
+    pan: f64,      // PAN (offset 56)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -215,26 +203,6 @@ impl<'a> BinReader<'a> {
         } else {
             None
         }
-    }
-
-    #[allow(dead_code)]
-    fn read_i16_le(&mut self) -> Option<i16> {
-        let b = self.read_bytes(2)?;
-        Some(i16::from_le_bytes([b[0], b[1]]))
-    }
-
-    #[allow(dead_code)]
-    fn read_i32_le(&mut self) -> Option<i32> {
-        let b = self.read_bytes(4)?;
-        Some(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    }
-
-    #[allow(dead_code)]
-    fn read_f64_le(&mut self) -> Option<f64> {
-        let b = self.read_bytes(8)?;
-        Some(f64::from_le_bytes([
-            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-        ]))
     }
 }
 
@@ -375,7 +343,6 @@ fn parse_prjp(data: &[u8]) -> VspProject {
     VspProject {
         sample_rate: read_i32_at(data, 16).unwrap_or(44100) as u32,
         time_sig_num: read_i32_at(data, 20).unwrap_or(4),
-        time_sig_den: read_i32_at(data, 24).unwrap_or(4),
         bpm: read_f64_at(data, 32).unwrap_or(120.0),
     }
 }
@@ -385,7 +352,6 @@ fn parse_trkp(data: &[u8]) -> VspTrack {
     VspTrack {
         name,
         volume: read_f64_at(data, 64).unwrap_or(1.0),
-        pan: read_f64_at(data, 72).unwrap_or(0.0),
         muted: read_i32_at(data, 80).unwrap_or(0) != 0,
         solo: read_i32_at(data, 84).unwrap_or(0) != 0,
         selected: read_i32_at(data, 0x58).unwrap_or(0) == 1,
@@ -420,17 +386,13 @@ fn parse_itmp_ext(data: &[u8]) -> VspItemExt {
 fn parse_ctrp(data: &[u8]) -> VspPitchPoint {
     VspPitchPoint {
         disabled: read_i16_at(data, 18).unwrap_or(0) != 0,
-        original_pitch: read_i16_at(data, 20).unwrap_or(0),
         pitch: read_i16_at(data, 22).unwrap_or(0),
         formant: read_i16_at(data, 24).unwrap_or(0),
         bre: read_i16_at(data, 26).unwrap_or(0),
-        eq1: read_i16_at(data, 28).unwrap_or(0),
-        eq2: read_i16_at(data, 30).unwrap_or(0),
         dyn_orig: read_f64_at(data, 32).unwrap_or(1.0),
         dyn_edit: read_f64_at(data, 40).unwrap_or(1.0),
         vol: read_f64_at(data, 48).unwrap_or(1.0),
         pan: read_f64_at(data, 56).unwrap_or(0.0),
-        heq_or_mrp: read_i16_at(data, 82).unwrap_or(0),
     }
 }
 
@@ -470,20 +432,6 @@ fn is_world_algo(algo_type: i16) -> bool {
 /// 获取 algo_type 对应的 vslib synth_mode。
 fn algo_synth_mode(algo_type: i16) -> i32 {
     algo_type_to_hs(algo_type).1
-}
-
-/// 根据 (is_world, synth_mode) 对返回轨道名称后缀。
-#[allow(dead_code)]
-fn algo_pair_suffix(is_world: bool, synth_mode: i32) -> &'static str {
-    if is_world {
-        " (World)"
-    } else {
-        match synth_mode {
-            0 => " (VsLib-M)",
-            2 => " (VsLib-P)",
-            _ => " (VsLib-V)",
-        }
-    }
 }
 
 // ─── 转换为 HiFiShifter 工程 ───
@@ -575,6 +523,9 @@ fn create_midi_clip_from_file(
         .to_string();
 
     Ok(Clip {
+        content_id: None,
+        content_identity: None,
+        loop_period_sec: None,
         takes: vec![],
         active_take_id: None,
         id: new_clip_id(),
@@ -598,12 +549,15 @@ fn create_midi_clip_from_file(
             max: max_note,
         }),
         gain: 1.0,
+        clip_gain: 1.0,
         muted: false,
         source_start_sec: 0.0,
         source_end_sec: last_end,
         playback_rate: rate as f32,
         clip_playback_rate: 1.0,
         reversed: false,
+        channel_mode: 0,
+        source_channels: None,
         // MIDI clip（音高参考块）没有源媒体可循环，Loop 保持关闭。
         loop_enabled: false,
         snap_offset_sec: 0.0,
@@ -615,6 +569,8 @@ fn create_midi_clip_from_file(
         fade_out_shape: 0.0,
         fade_in_dir: 0.0,
         fade_out_dir: 0.0,
+        fade_in_s: 0.0,
+        fade_out_s: 0.0,
         auto_fade_in_sec: 0.0,
         auto_fade_out_sec: 0.0,
         extra_curves: None,
@@ -622,6 +578,8 @@ fn create_midi_clip_from_file(
         formant_morph: None,
         midi_note_data: Some(notes),
         midi_fill_gaps: false,
+
+        midi_take: None,
     })
 }
 
@@ -910,6 +868,11 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
         let duration_sec = Some(info.duration_sec);
         let duration_frames = Some(info.total_frames);
         let source_sr = Some(info.sample_rate);
+        let source_channels_hdr: Option<u16> = if info.channels > 0 {
+            Some(info.channels)
+        } else {
+            None
+        };
         let waveform_preview = Some(info.waveform_preview.clone());
 
         let source_duration_sec = info.duration_sec;
@@ -975,6 +938,9 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
                 let clip_index = hs_clips.len();
 
                 hs_clips.push(Clip {
+                    content_id: None,
+                    content_identity: None,
+                    loop_period_sec: None,
                     takes: vec![],
                     active_take_id: None,
                     id: clip_id.clone(),
@@ -998,12 +964,15 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
                         max: 24.0,
                     }),
                     gain: 1.0,
+                    clip_gain: 1.0,
                     muted: false,
                     source_start_sec: seg_src_start,
                     source_end_sec: seg_src_end,
                     playback_rate: rate.clamp(0.1, 10.0),
                     clip_playback_rate: 1.0,
                     reversed: false,
+                    channel_mode: 0,
+                    source_channels: source_channels_hdr,
                     loop_enabled: crate::config::loop_new_clips_default(),
                     snap_offset_sec: 0.0,
                     fade_in_sec: 0.0,
@@ -1014,6 +983,8 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
                     fade_out_shape: 0.0,
                     fade_in_dir: 0.0,
                     fade_out_dir: 0.0,
+                    fade_in_s: 0.0,
+                    fade_out_s: 0.0,
                     auto_fade_in_sec: 0.0,
                     auto_fade_out_sec: 0.0,
                     extra_curves: None,
@@ -1021,6 +992,8 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
                     formant_morph: None,
                     midi_note_data: None,
                     midi_fill_gaps: false,
+
+                    midi_take: None,
                 });
                 segment_clip_indices.push(clip_index);
                 segment_actual_pre_tl.push(actual_pre_tl);
@@ -1094,6 +1067,9 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
                 .to_string();
 
             hs_clips.push(Clip {
+                content_id: None,
+                content_identity: None,
+                loop_period_sec: None,
                 takes: vec![],
                 active_take_id: None,
                 id: clip_id.clone(),
@@ -1117,12 +1093,15 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
                     max: 24.0,
                 }),
                 gain: 1.0,
+                clip_gain: 1.0,
                 muted: false,
                 source_start_sec: 0.0,
                 source_end_sec: source_duration_sec,
                 playback_rate: rate.clamp(0.1, 10.0),
                 clip_playback_rate: 1.0,
                 reversed: false,
+                channel_mode: 0,
+                source_channels: source_channels_hdr,
                 loop_enabled: crate::config::loop_new_clips_default(),
                 snap_offset_sec: 0.0,
                 fade_in_sec: 0.0,
@@ -1133,6 +1112,8 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
                 fade_out_shape: 0.0,
                 fade_in_dir: 0.0,
                 fade_out_dir: 0.0,
+                fade_in_s: 0.0,
+                fade_out_s: 0.0,
                 auto_fade_in_sec: 0.0,
                 auto_fade_out_sec: 0.0,
                 extra_curves: None,
@@ -1140,6 +1121,8 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
                 formant_morph: None,
                 midi_note_data: None,
                 midi_fill_gaps: false,
+
+                midi_take: None,
             });
 
             // 写入 pitch 数据
@@ -1212,19 +1195,12 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
 
             params_by_root_track.insert(
                 track.id.clone(),
-                TrackParamsState {
+                build_imported_track_params(
                     frame_period_ms,
-                    pitch_orig: pitch_edit.clone(),
                     pitch_edit,
-                    pitch_edit_user_modified: true,
-                    has_pitch_adjustment_active: false,
-                    tension_orig: Vec::new(),
-                    tension_edit: Vec::new(),
-                    pitch_orig_key: None,
-                    pending_pitch_offset: None,
                     extra_curves,
                     extra_params,
-                },
+                ),
             );
         }
     }
@@ -1243,6 +1219,8 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
         selected_track_id: None,
         selected_clip_id: None,
         bpm,
+        bar_offset_sec: 0.0,
+        pickup_beats: 0.0,
         playhead_sec: 0.0,
         project_sec: project_end,
         params_by_root_track,
@@ -1252,6 +1230,7 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
         next_track_order: track_order,
     };
     timeline.normalize_clip_takes();
+    log_imported_pitch_params(&timeline);
 
     Ok(VspImportResult {
         timeline,
@@ -1428,6 +1407,65 @@ fn write_extra_curves_for_segment(
     }
 }
 
+/// 导入结束时打一条逐轨读数：`pitch_edit` 的非零帧数、user_modified、长度。
+/// 下次再遇“导入后参数线消失”，不必靠 `needs_pitch_edit` 的翻转反推。
+fn log_imported_pitch_params(timeline: &TimelineState) {
+    let tracks = timeline.tracks.len();
+    let params = timeline.params_by_root_track.len();
+    for (track_id, entry) in &timeline.params_by_root_track {
+        let nonzero = entry
+            .pitch_edit
+            .iter()
+            .filter(|value| value.is_finite() && **value > 0.0)
+            .count();
+        log::info!(
+            "[import_vocalshifter] tracks={tracks} params={params} track={track_id} frames={} pitch_edit_nonzero={nonzero} user_modified={}",
+            entry.pitch_edit.len(),
+            entry.pitch_edit_user_modified
+        );
+    }
+}
+
+/// 用导入的 `pitch_edit` 目标与额外曲线组装一条根的 TrackParamsState。
+///
+/// 【导入不伪造 pitch_orig】`pitch_orig` 是分析基线（只有分析/组装写它）。
+/// VocalShifter 的目标线只写 `pitch_edit`；`pitch_orig_key=None` / `pitch_layout_key=None`
+/// 让 `build_pitch_job` 自然排期分析。旧实现把 pitch_edit clone 进 pitch_orig，再
+/// 撞上读路径的等值归一化，整条目标线被清零。
+fn build_imported_track_params(
+    frame_period_ms: f64,
+    pitch_edit: Vec<f32>,
+    extra_curves: std::collections::HashMap<String, Vec<f32>>,
+    extra_params: std::collections::HashMap<String, f64>,
+) -> TrackParamsState {
+    let pitch_edit_user_modified = pitch_edit
+        .iter()
+        .any(|value| value.is_finite() && *value > 0.0);
+    TrackParamsState {
+        pitch_assembly_partial: false,
+        frame_period_ms,
+        pitch_orig: Vec::new(),
+        pitch_edit,
+        pitch_edit_user_modified,
+        has_pitch_adjustment_active: false,
+        tension_orig: Vec::new(),
+        tension_edit: Vec::new(),
+        pitch_orig_key: None,
+        pitch_layout_key: None,
+        pending_pitch_offset: None,
+        dyn_orig: Vec::new(),
+        dyn_orig_key: None,
+        dyn_orig_source_key: None,
+        extra_curves,
+        extra_params,
+        extra_params_removed: Default::default(),
+        pitch_projection_fingerprint: None,
+        pitch_orig_pending_since_ms: None,
+        param_block_edits: Default::default(),
+        param_block_view: None,
+    }
+}
+
 /// 从 ExtraCurveAccumulator 映射构建 extra_curves HashMap。
 fn build_extra_curves_from_accumulators(
     acc_map: &[ExtraCurveAccumulator],
@@ -1435,8 +1473,6 @@ fn build_extra_curves_from_accumulators(
 ) -> std::collections::HashMap<String, Vec<f32>> {
     let mut formant_shift = vec![0.0f32; total_frames];
     let mut volume = vec![1.0f32; total_frames];
-    let mut dyn_orig = vec![1.0f32; total_frames];
-    let mut dyn_edit = vec![1.0f32; total_frames];
     let mut pan = vec![0.0f32; total_frames];
     let mut breathiness = vec![0.0f32; total_frames];
 
@@ -1450,10 +1486,16 @@ fn build_extra_curves_from_accumulators(
                 formant_shift[frame_idx] = 0.0;
             }
 
-            // 计算 DYN 合并：avg_dyn_edit / avg_dyn_orig，为 0 除法的情况回退为 1
-            let avg_vol = (acc.vol_sum / w) as f64;
-            let avg_dyn_orig = (acc.dyn_orig_sum / w) as f64;
-            let avg_dyn_edit = (acc.dyn_edit_sum / w) as f64;
+            // DYN 折算：VocalShifter 的 DYN 是**绝对电平倍率**，其编辑效果
+            // = 目标 / 原声；导入时把这个乘性效果折进 `volume` 曲线，
+            // 于是导入后的响度与 VocalShifter 中听到的一致。
+            //
+            // 不写 `dyn_*` 曲线：本项目的动态参数由「用户绘制的 `dyn` 目标电平
+            // + 后台分析出的原声基线」表达，语义与 VS 的 dyn 字段不同源，
+            // 直接搬运会与 volume 里的折算重复计入。
+            let avg_vol = acc.vol_sum / w;
+            let avg_dyn_orig = acc.dyn_orig_sum / w;
+            let avg_dyn_edit = acc.dyn_edit_sum / w;
             let multiplier = if avg_dyn_orig.abs() < 1e-12 {
                 1.0f64
             } else {
@@ -1462,8 +1504,6 @@ fn build_extra_curves_from_accumulators(
             let merged_vol = (avg_vol * multiplier) as f32;
 
             volume[frame_idx] = merged_vol;
-            dyn_orig[frame_idx] = (avg_dyn_orig) as f32;
-            dyn_edit[frame_idx] = (avg_dyn_edit) as f32;
             pan[frame_idx] = (acc.pan_sum / w) as f32;
             breathiness[frame_idx] = (acc.breathiness_sum / w) as f32;
         }
@@ -1472,8 +1512,6 @@ fn build_extra_curves_from_accumulators(
     let mut curves = std::collections::HashMap::new();
     curves.insert("formant_shift_cents".to_string(), formant_shift);
     curves.insert("volume".to_string(), volume);
-    curves.insert("dyn_orig".to_string(), dyn_orig);
-    curves.insert("dyn_edit".to_string(), dyn_edit);
     curves.insert("pan".to_string(), pan);
     curves.insert("breathiness".to_string(), breathiness);
     curves
@@ -1490,6 +1528,7 @@ pub fn import_vsp_clipboard(
     playhead_sec: f64,
     selected_track_idx: usize,
     ordered_track_ids: &[String],
+    next_track_order: i32,
 ) -> Result<VspImportResult, String> {
     let (project, vsp_tracks, item_bases, item_exts) = parse_vsp_file(data)?;
 
@@ -1512,6 +1551,7 @@ pub fn import_vsp_clipboard(
             &item_exts,
             vsp_file_dir,
             ordered_track_ids,
+            next_track_order,
         );
     }
 
@@ -1555,7 +1595,7 @@ pub fn import_vsp_clipboard(
     let mut synth_mode_by_track: std::collections::HashMap<String, i32> =
         std::collections::HashMap::new();
 
-    let mut next_order = ordered_track_ids.len() as i32;
+    let mut next_order = next_track_order.max(ordered_track_ids.len() as i32);
 
     for &item_idx in &selected_indices {
         let base = &item_bases[item_idx];
@@ -1675,6 +1715,11 @@ pub fn import_vsp_clipboard(
         let duration_sec = Some(info.duration_sec);
         let duration_frames = Some(info.total_frames);
         let source_sr = Some(info.sample_rate);
+        let source_channels_hdr: Option<u16> = if info.channels > 0 {
+            Some(info.channels)
+        } else {
+            None
+        };
         let waveform_preview = Some(info.waveform_preview.clone());
 
         let source_duration_sec = info.duration_sec;
@@ -1738,6 +1783,9 @@ pub fn import_vsp_clipboard(
                 let clip_index = hs_clips.len();
 
                 hs_clips.push(Clip {
+                    content_id: None,
+                    content_identity: None,
+                    loop_period_sec: None,
                     takes: vec![],
                     active_take_id: None,
                     id: clip_id.clone(),
@@ -1761,12 +1809,15 @@ pub fn import_vsp_clipboard(
                         max: 24.0,
                     }),
                     gain: 1.0,
+                    clip_gain: 1.0,
                     muted: false,
                     source_start_sec: seg_src_start,
                     source_end_sec: seg_src_end,
                     playback_rate: rate.clamp(0.1, 10.0),
                     clip_playback_rate: 1.0,
                     reversed: false,
+                    channel_mode: 0,
+                    source_channels: source_channels_hdr,
                     loop_enabled: crate::config::loop_new_clips_default(),
                     snap_offset_sec: 0.0,
                     fade_in_sec: 0.0,
@@ -1777,6 +1828,8 @@ pub fn import_vsp_clipboard(
                     fade_out_shape: 0.0,
                     fade_in_dir: 0.0,
                     fade_out_dir: 0.0,
+                    fade_in_s: 0.0,
+                    fade_out_s: 0.0,
                     auto_fade_in_sec: 0.0,
                     auto_fade_out_sec: 0.0,
                     extra_curves: None,
@@ -1784,6 +1837,8 @@ pub fn import_vsp_clipboard(
                     formant_morph: None,
                     midi_note_data: None,
                     midi_fill_gaps: false,
+
+                    midi_take: None,
                 });
                 segment_clip_indices.push(clip_index);
                 segment_actual_pre_tl.push(actual_pre_tl);
@@ -1856,6 +1911,9 @@ pub fn import_vsp_clipboard(
                 .to_string();
 
             hs_clips.push(Clip {
+                content_id: None,
+                content_identity: None,
+                loop_period_sec: None,
                 takes: vec![],
                 active_take_id: None,
                 id: clip_id.clone(),
@@ -1879,12 +1937,15 @@ pub fn import_vsp_clipboard(
                     max: 24.0,
                 }),
                 gain: 1.0,
+                clip_gain: 1.0,
                 muted: false,
                 source_start_sec: 0.0,
                 source_end_sec: source_duration_sec,
                 playback_rate: rate.clamp(0.1, 10.0),
                 clip_playback_rate: 1.0,
                 reversed: false,
+                channel_mode: 0,
+                source_channels: source_channels_hdr,
                 loop_enabled: crate::config::loop_new_clips_default(),
                 snap_offset_sec: 0.0,
                 fade_in_sec: 0.0,
@@ -1895,6 +1956,8 @@ pub fn import_vsp_clipboard(
                 fade_out_shape: 0.0,
                 fade_in_dir: 0.0,
                 fade_out_dir: 0.0,
+                fade_in_s: 0.0,
+                fade_out_s: 0.0,
                 auto_fade_in_sec: 0.0,
                 auto_fade_out_sec: 0.0,
                 extra_curves: None,
@@ -1902,6 +1965,8 @@ pub fn import_vsp_clipboard(
                 formant_morph: None,
                 midi_note_data: None,
                 midi_fill_gaps: false,
+
+                midi_take: None,
             });
 
             write_pitch_data_for_segment(
@@ -1949,10 +2014,11 @@ pub fn import_vsp_clipboard(
             let mut pitch_edit = vec![0.0f32; total_frames];
 
             for (frame_idx, acc) in points.iter().enumerate() {
-                if frame_idx < total_frames {
-                    if acc.weight > 0.0 {
-                        pitch_edit[frame_idx] = (acc.sum / acc.weight) as f32;
-                    }
+                if frame_idx >= total_frames {
+                    break;
+                }
+                if acc.weight > 0.0 {
+                    pitch_edit[frame_idx] = (acc.sum / acc.weight) as f32;
                 }
             }
 
@@ -1970,19 +2036,12 @@ pub fn import_vsp_clipboard(
 
             params_by_root_track.insert(
                 track_id.clone(),
-                TrackParamsState {
+                build_imported_track_params(
                     frame_period_ms,
-                    pitch_orig: pitch_edit.clone(),
                     pitch_edit,
-                    pitch_edit_user_modified: true,
-                    has_pitch_adjustment_active: false,
-                    tension_orig: Vec::new(),
-                    tension_edit: Vec::new(),
-                    pitch_orig_key: None,
-                    pending_pitch_offset: None,
                     extra_curves,
                     extra_params,
-                },
+                ),
             );
         }
     }
@@ -2000,6 +2059,8 @@ pub fn import_vsp_clipboard(
         selected_track_id: None,
         selected_clip_id: None,
         bpm: project.bpm.max(1.0),
+        bar_offset_sec: 0.0,
+        pickup_beats: 0.0,
         playhead_sec: 0.0,
         project_sec: project_end,
         params_by_root_track,
@@ -2009,6 +2070,7 @@ pub fn import_vsp_clipboard(
         next_track_order: next_order,
     };
     timeline.normalize_clip_takes();
+    log_imported_pitch_params(&timeline);
 
     Ok(VspImportResult {
         timeline,
@@ -2026,6 +2088,7 @@ fn import_vsp_clipboard_selected_tracks(
     item_exts: &[VspItemExt],
     vsp_file_dir: &Path,
     ordered_track_ids: &[String],
+    next_track_order: i32,
 ) -> Result<VspImportResult, String> {
     let sample_rate = project.sample_rate.max(1) as f64;
 
@@ -2056,7 +2119,9 @@ fn import_vsp_clipboard_selected_tracks(
     let mut synth_mode_by_track: std::collections::HashMap<String, i32> =
         std::collections::HashMap::new();
 
-    let mut track_order = ordered_track_ids.len() as i32;
+    // 自动新建轨道的起始 order：order 允许稀疏，调用方传入
+    // max(next_track_order, 现有最大 order + 1)，保证新建轨道排在末尾。
+    let mut track_order = next_track_order.max(ordered_track_ids.len() as i32);
 
     // 原始轨道索引 + (is_world, synth_mode) → 新建的 HiFiShifter 轨道 ID
     let mut vsp_to_hs_track: std::collections::HashMap<(i32, bool, i32), String> =
@@ -2255,6 +2320,11 @@ fn import_vsp_clipboard_selected_tracks(
         let duration_sec = Some(info.duration_sec);
         let duration_frames = Some(info.total_frames);
         let source_sr = Some(info.sample_rate);
+        let source_channels_hdr: Option<u16> = if info.channels > 0 {
+            Some(info.channels)
+        } else {
+            None
+        };
         let waveform_preview = Some(info.waveform_preview.clone());
 
         let source_duration_sec = info.duration_sec;
@@ -2317,6 +2387,9 @@ fn import_vsp_clipboard_selected_tracks(
                 let clip_index = hs_clips.len();
 
                 hs_clips.push(Clip {
+                    content_id: None,
+                    content_identity: None,
+                    loop_period_sec: None,
                     takes: vec![],
                     active_take_id: None,
                     id: clip_id.clone(),
@@ -2340,12 +2413,15 @@ fn import_vsp_clipboard_selected_tracks(
                         max: 24.0,
                     }),
                     gain: 1.0,
+                    clip_gain: 1.0,
                     muted: false,
                     source_start_sec: seg_src_start,
                     source_end_sec: seg_src_end,
                     playback_rate: rate.clamp(0.1, 10.0),
                     clip_playback_rate: 1.0,
                     reversed: false,
+                    channel_mode: 0,
+                    source_channels: source_channels_hdr,
                     loop_enabled: crate::config::loop_new_clips_default(),
                     snap_offset_sec: 0.0,
                     fade_in_sec: 0.0,
@@ -2356,6 +2432,8 @@ fn import_vsp_clipboard_selected_tracks(
                     fade_out_shape: 0.0,
                     fade_in_dir: 0.0,
                     fade_out_dir: 0.0,
+                    fade_in_s: 0.0,
+                    fade_out_s: 0.0,
                     auto_fade_in_sec: 0.0,
                     auto_fade_out_sec: 0.0,
                     extra_curves: None,
@@ -2363,6 +2441,8 @@ fn import_vsp_clipboard_selected_tracks(
                     formant_morph: None,
                     midi_note_data: None,
                     midi_fill_gaps: false,
+
+                    midi_take: None,
                 });
                 segment_clip_indices.push(clip_index);
                 segment_actual_pre_tl.push(actual_pre_tl);
@@ -2433,6 +2513,9 @@ fn import_vsp_clipboard_selected_tracks(
                 .to_string();
 
             hs_clips.push(Clip {
+                content_id: None,
+                content_identity: None,
+                loop_period_sec: None,
                 takes: vec![],
                 active_take_id: None,
                 id: clip_id.clone(),
@@ -2456,12 +2539,15 @@ fn import_vsp_clipboard_selected_tracks(
                     max: 24.0,
                 }),
                 gain: 1.0,
+                clip_gain: 1.0,
                 muted: false,
                 source_start_sec: 0.0,
                 source_end_sec: source_duration_sec,
                 playback_rate: rate.clamp(0.1, 10.0),
                 clip_playback_rate: 1.0,
                 reversed: false,
+                channel_mode: 0,
+                source_channels: source_channels_hdr,
                 loop_enabled: crate::config::loop_new_clips_default(),
                 snap_offset_sec: 0.0,
                 fade_in_sec: 0.0,
@@ -2472,6 +2558,8 @@ fn import_vsp_clipboard_selected_tracks(
                 fade_out_shape: 0.0,
                 fade_in_dir: 0.0,
                 fade_out_dir: 0.0,
+                fade_in_s: 0.0,
+                fade_out_s: 0.0,
                 auto_fade_in_sec: 0.0,
                 auto_fade_out_sec: 0.0,
                 extra_curves: None,
@@ -2479,6 +2567,8 @@ fn import_vsp_clipboard_selected_tracks(
                 formant_morph: None,
                 midi_note_data: None,
                 midi_fill_gaps: false,
+
+                midi_take: None,
             });
 
             write_pitch_data_for_segment(
@@ -2544,19 +2634,12 @@ fn import_vsp_clipboard_selected_tracks(
 
             params_by_root_track.insert(
                 track.id.clone(),
-                TrackParamsState {
+                build_imported_track_params(
                     frame_period_ms,
-                    pitch_orig: pitch_edit.clone(),
                     pitch_edit,
-                    pitch_edit_user_modified: true,
-                    has_pitch_adjustment_active: false,
-                    tension_orig: Vec::new(),
-                    tension_edit: Vec::new(),
-                    pitch_orig_key: None,
-                    pending_pitch_offset: None,
                     extra_curves,
                     extra_params,
-                },
+                ),
             );
         }
     }
@@ -2574,6 +2657,8 @@ fn import_vsp_clipboard_selected_tracks(
         selected_track_id: None,
         selected_clip_id: None,
         bpm: project.bpm.max(1.0),
+        bar_offset_sec: 0.0,
+        pickup_beats: 0.0,
         playhead_sec: 0.0,
         project_sec: project_end,
         params_by_root_track,
@@ -2583,6 +2668,7 @@ fn import_vsp_clipboard_selected_tracks(
         next_track_order: track_order,
     };
     timeline.normalize_clip_takes();
+    log_imported_pitch_params(&timeline);
 
     Ok(VspImportResult {
         timeline,
@@ -2594,11 +2680,37 @@ fn import_vsp_clipboard_selected_tracks(
 /// 将相对路径解析为绝对路径。
 fn resolve_audio_path(raw_path: &str, vsp_dir: &Path) -> String {
     let p = Path::new(raw_path);
-    if p.is_absolute() {
-        // 规范化路径分隔符
+    // 【跨平台绝对路径必须原样放行】VSP 可能来自别的平台：`/Users/…` 在 Windows
+    // 上不是绝对路径，join 后会变成一条必然不存在的伪造路径（见 `import_paths`）。
+    if crate::import_paths::is_cross_platform_absolute(raw_path) {
         return raw_path.to_string();
     }
     // 相对路径：基于 .vshp/.vsp 所在目录拼接
     let resolved = vsp_dir.join(p);
-    resolved.to_string_lossy().to_string()
+    crate::import_paths::normalize_import_path(&resolved)
+        .to_string_lossy()
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_imported_track_params;
+
+    #[test]
+    fn imported_params_leave_pitch_orig_empty_and_mark_the_target() {
+        let params = build_imported_track_params(
+            5.0,
+            vec![60.0, 0.0, 62.0],
+            Default::default(),
+            Default::default(),
+        );
+        assert!(
+            params.pitch_orig.is_empty(),
+            "the analysis baseline must not be forged by import"
+        );
+        assert_eq!(params.pitch_edit, vec![60.0, 0.0, 62.0]);
+        assert!(params.pitch_edit_user_modified);
+        assert!(params.pitch_orig_key.is_none());
+        assert!(params.pitch_layout_key.is_none());
+    }
 }

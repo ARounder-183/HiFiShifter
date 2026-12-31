@@ -11,7 +11,6 @@
  * 因此切换 视图 → 速度映射 会自动更新本按钮。
  */
 import { useCallback, useMemo, useState } from "react";
-import { Button, Dialog, Flex, Text } from "@radix-ui/themes";
 import { useAppDispatch, useAppSelector } from "../../../app/hooks";
 import { useI18n } from "../../../i18n/I18nProvider";
 import {
@@ -28,6 +27,7 @@ import {
     createTempoPointId,
     scaleLikeToScaleData,
 } from "../../../utils/tempoMap";
+import { AppDialog } from "../../../ui/Dialog";
 
 /** “显示/创建”模式图标：空心四分音符 + 右上角加号（表示“显示并创建”）。 */
 function TempoShowIcon() {
@@ -84,25 +84,30 @@ function TempoActiveIcon() {
 
 export const TempoMapCornerButton: React.FC = () => {
     const dispatch = useAppDispatch();
-    const { t } = useI18n();
-    const tAny = t as (key: string) => string;
-    const s = useAppSelector((state) => state.session);
+    const { tf } = useI18n();
+    // 只订阅本组件真正消费的字段：整片 session 切片会在播放期间（约 30Hz 提交
+    // playhead）以及每次 clip/表计更新时触发本叶子按钮重渲。
+    const tempoMap = useAppSelector((state) => state.session.tempoMap);
+    const tempoMapVisible = useAppSelector((state) => state.session.tempoMapVisible);
+    const bpm = useAppSelector((state) => state.session.bpm);
+    const beats = useAppSelector((state) => state.session.beats);
+    const project = useAppSelector((state) => state.session.project);
     const [dialogOpen, setDialogOpen] = useState(false);
 
-    const hasMap = s.tempoMap != null && s.tempoMap.points.length > 0;
+    const hasMap = tempoMap != null && tempoMap.points.length > 0;
     /** 是否存在 0 位置初始点以外的实际速度映射变化点。 */
-    const hasChangePoints = s.tempoMap != null && s.tempoMap.points.length > 1;
+    const hasChangePoints = tempoMap != null && tempoMap.points.length > 1;
     /** 存在 Tempo Map 且正在显示（红色提醒模式）。 */
-    const active = hasMap && s.tempoMapVisible;
+    const active = hasMap && tempoMapVisible;
     /** 图标按钮的无障碍名称（与悬浮提示共用同一份文案）。 */
-    const buttonLabel = active ? tAny("tempo_map_active_tooltip") : tAny("tempo_map_show_tooltip");
+    const buttonLabel = active ? tf("tempo_map_active_tooltip") : tf("tempo_map_show_tooltip");
 
     const projectScaleLike = useMemo<ScaleLike | null>(
         () =>
-            s.project.useCustomScale && s.project.customScale
-                ? s.project.customScale.notes
-                : s.project.baseScale,
-        [s.project],
+            project.useCustomScale && project.customScale
+                ? project.customScale.notes
+                : project.baseScale,
+        [project],
     );
 
     /** 确保工程存在 Tempo Map（仅 0 位置初始点 = 工程基准记录），并显示速度映射。 */
@@ -113,15 +118,15 @@ export const TempoMapCornerButton: React.FC = () => {
                     {
                         id: createTempoPointId(),
                         positionSec: 0,
-                        bpm: clampBpm(s.bpm || 120),
+                        bpm: clampBpm(bpm || 120),
                         timeSignature: {
-                            numerator: clampNumerator(s.beats || 4),
-                            denominator: clampDenominator(s.project.timeSignatureDenominator ?? 4),
+                            numerator: clampNumerator(beats || 4),
+                            denominator: clampDenominator(project.timeSignatureDenominator ?? 4),
                         },
                         scale: scaleLikeToScaleData(
                             projectScaleLike ?? undefined,
-                            s.project.useCustomScale
-                                ? (s.project.customScale?.name ?? undefined)
+                            project.useCustomScale
+                                ? (project.customScale?.name ?? undefined)
                                 : undefined,
                         ),
                     },
@@ -132,7 +137,7 @@ export const TempoMapCornerButton: React.FC = () => {
         }
         dispatch(setTempoMapVisible(true));
         void dispatch(persistUiSettings());
-    }, [dispatch, hasMap, s.bpm, s.beats, s.project, projectScaleLike]);
+    }, [dispatch, hasMap, bpm, beats, project, projectScaleLike]);
 
     const clearMap = useCallback(() => {
         dispatch(setTempoMap(null));
@@ -146,11 +151,21 @@ export const TempoMapCornerButton: React.FC = () => {
         setDialogOpen(false);
     }, [dispatch]);
 
+    /*
+     * 插件里照常渲染。
+     *
+     * 【为什么撤销"整块不渲染"】这个按钮做两件事：显示速度映射、并在没有 Tempo Map 时
+     * 建一个（只含 0 位置初始点 = 工程基准记录）。上一轮按模式整块隐藏，理由是"BPM /
+     * 拍号是宿主权威 + 写入命令不被支持"。现在插件实现了 `set_timeline_tempo_map`
+     * 且**只接受音阶轴**，于是两件事都成立：建出来的初始点携带的是**插件自有的音阶**，
+     * 而 BPM/拍号在对话框里只读（`canEditTempoMapTempo`）。Tempo Map 本就是"随时间变化的
+     * 音阶"的存储，把它藏起来等于砍掉音阶功能的一半。
+     */
     return (
         <>
             <button
                 type="button"
-                className="absolute rounded-[3px] flex items-center justify-center outline-none focus-visible:outline-none transition-colors"
+                className="absolute rounded-[3px] flex items-center justify-center outline-hidden focus-visible:outline-hidden transition-colors"
                 style={{
                     right: 3,
                     bottom: 3,
@@ -190,32 +205,38 @@ export const TempoMapCornerButton: React.FC = () => {
                 {active ? <TempoActiveIcon /> : <TempoShowIcon />}
             </button>
 
-            <Dialog.Root open={dialogOpen} onOpenChange={setDialogOpen}>
-                <Dialog.Content maxWidth="360px">
-                    <Dialog.Title>{tAny("tempo_map_clear_dialog_title")}</Dialog.Title>
-                    <Dialog.Description>
-                        <Text size="2" className="text-qt-text-muted">
-                            {tAny("tempo_map_clear_dialog_message")}
-                        </Text>
-                    </Dialog.Description>
-                    <Flex justify="end" align="center" mt="4" gap="2">
-                        <Button
-                            variant="soft"
-                            color="gray"
-                            size="1"
-                            onClick={() => setDialogOpen(false)}
-                        >
-                            {tAny("cancel")}
-                        </Button>
-                        <Button variant="soft" color="gray" size="1" onClick={hideOnly}>
-                            {tAny("tempo_map_hide_only")}
-                        </Button>
-                        <Button variant="solid" color="red" size="1" onClick={clearMap}>
-                            {tAny("tempo_map_clear_confirm")}
-                        </Button>
-                    </Flex>
-                </Dialog.Content>
-            </Dialog.Root>
+            <AppDialog
+                open={dialogOpen}
+                onOpenChange={setDialogOpen}
+                title={tf("tempo_map_clear_dialog_title")}
+                /*
+                 * 此前是 `description` 套一层 `<Text size="2" color="gray">` ——
+                 * 同一个槽位因此在 11px 与 14px 之间摇摆，还叠了两层弱化色。
+                 * 主消息走 `message`，严重度交给 `tone`。
+                 */
+                message={tf("tempo_map_clear_dialog_message")}
+                tone="danger"
+                size="sm"
+                actions={[
+                    {
+                        id: "clear",
+                        label: tf("tempo_map_clear_confirm"),
+                        intent: "danger",
+                        align: "start",
+                        onClick: clearMap,
+                    },
+                    {
+                        id: "cancel",
+                        label: tf("cancel"),
+                        onClick: () => setDialogOpen(false),
+                    },
+                    {
+                        id: "hide",
+                        label: tf("tempo_map_hide_only"),
+                        onClick: hideOnly,
+                    },
+                ]}
+            />
         </>
     );
 };

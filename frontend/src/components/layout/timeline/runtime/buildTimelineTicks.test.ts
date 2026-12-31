@@ -19,8 +19,12 @@
 
 import { test } from "vitest";
 
-import { buildTimelineTicks } from "./buildTimelineTicks.js";
-import { createTimelineAxis, secToContentPx, secToViewportPx } from "./timelineAxis.js";
+import { buildTimelineTicks, RULER_LABEL_HIDDEN_GAP_PX } from "./buildTimelineTicks.js";
+import {
+    createTimelineAxis,
+    secToContentPx,
+    secToViewportPx,
+} from "../../renderKernel/timelineAxis.js";
 import type { TempoMap } from "../../../../utils/tempoMap.ts";
 
 function assertEqual(actual: unknown, expected: unknown, label: string): void {
@@ -37,7 +41,7 @@ function assertTrue(condition: boolean, label: string): void {
  * 标尺隐藏标签的间距阈值（与 TimeRulerMarks 的 labelHidden 判定一致）。
  * 带标签的刻度间距必须大于它，否则标尺上只剩没有文字的竖线。
  */
-const RULER_LABEL_HIDDEN_PX = 26;
+const RULER_LABEL_HIDDEN_PX = RULER_LABEL_HIDDEN_GAP_PX;
 
 /** 两段式 Tempo Map：10 秒处提速并换成 3/4 拍。 */
 function twoSegmentTempoMap(): TempoMap {
@@ -54,6 +58,33 @@ function twoSegmentTempoMap(): TempoMap {
                 positionSec: 10,
                 bpm: 180,
                 timeSignature: { numerator: 3, denominator: 4 },
+            },
+        ],
+    } as unknown as TempoMap;
+}
+
+/**
+ * 变化点不落在标签相位上的 Tempo Map（本文件变化点回归的核心用例）。
+ *
+ * 7.4s 处的变化点不在上一段的标签栅格上，且距上一段末尾标签（7s）仅
+ * 40px —— 标签枚举的跨段最小间距约束会跳过段起点（m=0），变化点处既无
+ * 竖线也无文字，悬在 7s 与 8.34s 两个标尺值之间。§4 的强制规则必须让
+ * 该点带标签，并令 7s 的常规标签让位。
+ */
+function offsetTempoMap(): TempoMap {
+    return {
+        points: [
+            {
+                id: "tp-a",
+                positionSec: 0,
+                bpm: 120,
+                timeSignature: { numerator: 4, denominator: 4 },
+            },
+            {
+                id: "tp-b",
+                positionSec: 7.4,
+                bpm: 128,
+                timeSignature: { numerator: 4, denominator: 4 },
             },
         ],
     } as unknown as TempoMap;
@@ -88,6 +119,7 @@ test("components/layout/timeline/runtime/buildTimelineTicks.test.ts scripted che
     const scenarios = [
         { label: "uniform", tempoMap: null as TempoMap | null },
         { label: "tempo-2seg", tempoMap: twoSegmentTempoMap() },
+        { label: "tempo-offset", tempoMap: offsetTempoMap() },
         { label: "tempo-multi", tempoMap: multiPointTempoMap() },
     ];
 
@@ -182,6 +214,24 @@ test("components/layout/timeline/runtime/buildTimelineTicks.test.ts scripted che
                 );
             }
 
+            // ── 3d. 变化点位置必须强制带标签 ──────────────────────────
+            // 变化点（Tempo Map 段起点）的标尺值不能依赖标签栅格的整除/间距
+            // 判定：标签枚举的跨段最小间距约束会跳过段起点（m=0），变化点
+            // 便悬在两个标尺值之间、读不出时间位置。凡有刻度的变化点必须
+            // showLabel；与之冲突的常规标签让位由 3b 的间距不变量兜底。
+            if (scenario.tempoMap) {
+                for (const point of scenario.tempoMap.points) {
+                    const cpTick = ticks.find(
+                        (tick) => Math.abs(tick.sec - point.positionSec) < 1e-6,
+                    );
+                    if (!cpTick) continue; // 点不在本次生成范围内
+                    assertTrue(
+                        cpTick.showLabel,
+                        `${tag}: change point at ${point.positionSec}s must carry a ruler label`,
+                    );
+                }
+            }
+
             // ── 3c. 标签必须铺满生成范围，不得聚在一端 ────────────────
             // 回归防御：Tempo Map 下曾因"用均匀 beat 域的步长去整除分段折算的
             // beat"，标签判定几乎恒为 false，缩到最小时整条标尺只剩 2 个标签。
@@ -271,5 +321,90 @@ test("components/layout/timeline/runtime/buildTimelineTicks.test.ts scripted che
                 );
             }
         }
+    }
+
+    // ── 8. Tempo Map 变化点后重新对齐（自 buildRulerTicks 迁移）──────
+    // 旧标尺管线（buildRulerTicks）删除前，这两组断言钉住它的输出；统一管线
+    // 的分段折算必须给出逐字节相同的标签文本，故在此继承。
+    {
+        // 空工程 120bpm 4/4，在 7.25s 插入变化点（同 BPM）：变化点后按段起点
+        // 重新对齐（不得沿用旧均匀网格位置 7.5/8.0/8.5）。
+        const map = {
+            points: [
+                {
+                    id: "p0",
+                    positionSec: 0,
+                    bpm: 120,
+                    timeSignature: { numerator: 4, denominator: 4 },
+                    scale: null,
+                },
+                {
+                    id: "p1",
+                    positionSec: 7.25,
+                    bpm: 120,
+                    timeSignature: { numerator: 4, denominator: 4 },
+                    scale: null,
+                },
+            ],
+        } as unknown as TempoMap;
+        const axis = createTimelineAxis({ pxPerSec: 480, viewportWidthPx: 4000 });
+        const ticks = buildTimelineTicks({
+            axis,
+            bpm: 120,
+            beatsPerBar: 4,
+            grid: "1/4",
+            primaryUnit: "barBeats",
+            secondaryUnit: "none",
+            minLabelSpacingPx: 90,
+            tempoMap: map,
+        });
+        const secs = ticks.map((tick) => tick.sec);
+        for (const bad of [7.5, 8.0, 8.5]) {
+            assertTrue(
+                !secs.some((sec) => Math.abs(sec - bad) < 1e-9),
+                `tempo ruler: stale old-grid tick at ${bad}`,
+            );
+        }
+        const at725 = ticks.find((tick) => Math.abs(tick.sec - 7.25) < 1e-9);
+        assertEqual(at725?.primaryLabel, "5.1", "tempo ruler: segment start label");
+        assertEqual(at725?.isBarStart, true, "tempo ruler: segment start is bar");
+        assertTrue(at725?.showLabel === true, "tempo ruler: segment start carries label");
+        const at775 = ticks.find((tick) => Math.abs(tick.sec - 7.75) < 1e-9);
+        assertEqual(at775?.primaryLabel, "5.2", "tempo ruler: next beat at 7.75");
+        assertEqual(at775?.isBarStart, false, "tempo ruler: beat tick not bar");
+        const at925 = ticks.find((tick) => Math.abs(tick.sec - 9.25) < 1e-9);
+        assertEqual(at925?.primaryLabel, "6.1", "tempo ruler: next bar at 9.25");
+        assertEqual(at925?.isBarStart, true, "tempo ruler: bar tick flagged");
+    }
+    {
+        // 0s 起 3/4（每小节 1.5s @120），3s 处变化点"跟随之前的拍号" → 继续
+        // 3/4 对齐：4.5s 必须仍是小节起点。
+        const map = {
+            points: [
+                {
+                    id: "p0",
+                    positionSec: 0,
+                    bpm: 120,
+                    timeSignature: { numerator: 3, denominator: 4 },
+                    scale: null,
+                },
+                { id: "p1", positionSec: 3, bpm: 120, timeSignature: null, scale: null },
+            ],
+        } as unknown as TempoMap;
+        const axis = createTimelineAxis({ pxPerSec: 480, viewportWidthPx: 4000 });
+        const ticks = buildTimelineTicks({
+            axis,
+            bpm: 120,
+            beatsPerBar: 4,
+            grid: "1/4",
+            primaryUnit: "barBeats",
+            secondaryUnit: "none",
+            minLabelSpacingPx: 90,
+            tempoMap: map,
+        });
+        const at45 = ticks.find((tick) => Math.abs(tick.sec - 4.5) < 1e-9);
+        assertEqual(at45?.primaryLabel, "4.1", "tempo ruler follow-sig: 3/4 bar continues");
+        assertEqual(at45?.isBarStart, true, "tempo ruler follow-sig: bar tick flagged");
+        assertTrue(at45?.showLabel === true, "tempo ruler follow-sig: bar carries label");
     }
 });

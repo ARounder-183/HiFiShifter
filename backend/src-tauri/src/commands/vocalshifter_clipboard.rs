@@ -3,46 +3,81 @@ use crate::state::AppState;
 use crate::vocalshifter_clipboard::ClipboardFileKind;
 
 use super::core::get_timeline_state_from_ref;
+use super::param_selection_window::{ParamSelectionWindow, SelectionFrameRange};
+
+/// 计算"剪贴板最小时间 → 选区首帧"的帧偏移。
+///
+/// 【为什么不能裸 `as isize`】剪贴板文件是用户可控输入：`time_sec` 哪怕通过了
+/// `is_finite`，`1e300 * 1000 / frame_period_ms` 仍会溢出成 inf，`.round() as isize`
+/// 饱和到 `isize::MAX`；`sel_start - min_frame` 再下溢，结果是每个点都被静默
+/// 丢弃、命令却返回 `{"ok": true, "updated": 0}`。这里对换算结果再做一次有限性
+/// 与范围检查，非法时按 0 帧处理（等价于"不对齐选区"，而非整批丢弃）。
+fn clipboard_offset_frames(
+    points: &[crate::vocalshifter_clipboard::ClipboardPitchPoint],
+    frame_period_ms: f64,
+    sel_start: usize,
+) -> isize {
+    let min_time = points
+        .iter()
+        .filter(|p| p.time_sec.is_finite() && p.time_sec >= 0.0)
+        .map(|p| p.time_sec)
+        .fold(f64::MAX, f64::min);
+    let min_frame = if min_time < f64::MAX && frame_period_ms > 0.0 {
+        let raw = (min_time * 1000.0) / frame_period_ms;
+        if raw.is_finite() && raw >= 0.0 && raw <= isize::MAX as f64 {
+            raw.round() as isize
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    (sel_start as isize).saturating_sub(min_frame)
+}
 
 pub(super) fn paste_vocalshifter_clipboard(
     state: &AppState,
+    selection_ranges: Option<Vec<SelectionFrameRange>>,
     selection_start_frame: Option<usize>,
     selection_max_frames: Option<usize>,
     active_param: Option<String>,
 ) -> serde_json::Value {
-    let Some((path, kind)) = crate::vocalshifter_clipboard::find_latest_clipboard_file() else {
-        return serde_json::json!({"ok": false, "error": "clipboard_not_found"});
+    let (path, kind) = match crate::vocalshifter_clipboard::find_latest() {
+        Ok(found) => found,
+        Err(error) => {
+            log::debug!("[vocalshifter_clipboard] {}", error.detail());
+            return serde_json::json!({"ok": false, "error": error.code()});
+        }
     };
 
+    let window = ParamSelectionWindow::new(
+        selection_ranges,
+        selection_start_frame,
+        selection_max_frames,
+    );
+
     match kind {
-        ClipboardFileKind::PitchData => paste_clb_pitch_data(
-            state,
-            &path,
-            selection_start_frame,
-            selection_max_frames,
-            active_param.as_deref(),
-        ),
+        ClipboardFileKind::PitchData => {
+            paste_clb_pitch_data(state, &path, &window, active_param.as_deref())
+        }
         ClipboardFileKind::Project => paste_vsp_project(state, &path),
     }
 }
 
 /// 粘贴 .clb 音高线数据到当前选中轨道的 pitch_edit。
-/// 若提供了 selection_start_frame / selection_max_frames，则将剪贴板数据对齐到选区起始帧，
-/// 超出选区范围的数据不粘贴。
+/// 若提供了选区窗口，则将剪贴板数据对齐到选区首段起点，
+/// 且只写入落在选区内（任一段）的帧 —— 断层保持原值。
 fn paste_clb_pitch_data(
     state: &AppState,
     path: &std::path::Path,
-    selection_start_frame: Option<usize>,
-    selection_max_frames: Option<usize>,
+    window: &ParamSelectionWindow,
     active_param: Option<&str>,
 ) -> serde_json::Value {
-    let points = match crate::vocalshifter_clipboard::parse_clipboard_file(path) {
-        Ok(v) => v,
-        Err(e) => {
-            if e.starts_with("invalid_format:") {
-                return serde_json::json!({"ok": false, "error": "clipboard_invalid_format"});
-            }
-            return serde_json::json!({"ok": false, "error": "clipboard_io_error"});
+    let points = match crate::vocalshifter_clipboard::parse(path) {
+        Ok(points) => points,
+        Err(error) => {
+            log::debug!("[vocalshifter_clipboard] {}", error.detail());
+            return serde_json::json!({"ok": false, "error": error.code()});
         }
     };
 
@@ -59,7 +94,7 @@ fn paste_clb_pitch_data(
     tl.ensure_params_for_root(&root_track_id);
     let frame_period_ms = tl.frame_period_ms().max(0.1);
 
-    state.checkpoint_timeline(&tl);
+    state.checkpoint_timeline(&tl, crate::state::HistoryOp::ParamPaste);
 
     let param_name = match active_param.unwrap_or("pitch") {
         // 旧版 NSF-HiFiGAN 专有参数名：按共通音量参数处理。
@@ -75,8 +110,7 @@ fn paste_clb_pitch_data(
             &root_track_id,
             &points,
             param_name,
-            selection_start_frame,
-            selection_max_frames,
+            window,
             frame_period_ms,
         );
     }
@@ -90,24 +124,9 @@ fn paste_clb_pitch_data(
         std::collections::BTreeMap::new();
 
     // 若有选区约束，计算剪贴板数据中最小时间作为偏移基准
-    let (offset_frames, max_frame_bound) = if let Some(sel_start) = selection_start_frame {
-        // 找到剪贴板中最小的 time_sec 作为基准
-        let min_time = points
-            .iter()
-            .filter(|p| p.time_sec.is_finite() && p.time_sec >= 0.0)
-            .map(|p| p.time_sec)
-            .fold(f64::MAX, f64::min);
-        let min_frame = if min_time < f64::MAX {
-            ((min_time * 1000.0) / frame_period_ms).round() as isize
-        } else {
-            0
-        };
-        // 偏移量 = 选区起始帧 - 剪贴板最小帧
-        let offset = sel_start as isize - min_frame;
-        let bound = selection_max_frames.map(|n| sel_start + n);
-        (offset, bound)
-    } else {
-        (0isize, None)
+    let offset_frames = match window.origin() {
+        Some(sel_start) => clipboard_offset_frames(&points, frame_period_ms, sel_start),
+        None => 0isize,
     };
 
     for point in points {
@@ -129,11 +148,9 @@ fn paste_clb_pitch_data(
             Some(v) => v,
             None => continue,
         };
-        // 超出选区范围的帧不粘贴
-        if let Some(bound) = max_frame_bound {
-            if idx >= bound {
-                continue;
-            }
+        // 超出选区范围的帧不粘贴（多选区：不落在任一段内即跳过 —— 断层保持原值）
+        if !window.allows(idx) {
+            continue;
         }
         if idx >= entry.pitch_edit.len() {
             continue;
@@ -179,6 +196,10 @@ fn paste_clb_pitch_data(
 
         let span = (idx_b - idx_a) as f32;
         for idx in (idx_a + 1)..idx_b {
+            // 断层内不补帧：跨越选区缺口的插值会把断层填平
+            if !window.allows(idx) {
+                continue;
+            }
             let t = (idx - idx_a) as f32 / span;
             let v = pitch_a + (pitch_b - pitch_a) * t;
             entry.pitch_edit[idx] = v.clamp(1.0, 127.0);
@@ -208,8 +229,7 @@ fn paste_clb_vslib_param(
     root_track_id: &str,
     points: &[crate::vocalshifter_clipboard::ClipboardPitchPoint],
     param_name: &str,
-    selection_start_frame: Option<usize>,
-    selection_max_frames: Option<usize>,
+    window: &ParamSelectionWindow,
     frame_period_ms: f64,
 ) -> serde_json::Value {
     use crate::state::PitchAnalysisAlgo;
@@ -221,8 +241,8 @@ fn paste_clb_vslib_param(
         .map(|t| &t.pitch_analysis_algo);
 
     let is_supported = match param_name {
-        // 共通音量/声像在 mix 阶段应用，任何算法（包括 None 的原始音频轨道）都支持。
-        "volume" | "pan" => true,
+        // 共通音量 / 声像 / 动态在 mix 阶段应用，任何算法（包括 None 的原始音频轨道）都支持。
+        "volume" | "pan" | "dyn" => true,
         "formant_shift_cents" => matches!(
             track_algo,
             Some(PitchAnalysisAlgo::VocalShifterVslib) | Some(PitchAnalysisAlgo::NsfHifiganOnnx)
@@ -241,9 +261,9 @@ fn paste_clb_vslib_param(
 
     let total_frames = entry.pitch_edit.len();
 
-    // 参数默认值
+    // 参数默认值（`dyn` 的"无数据"值是沿用原声哨兵，见下方 val 分支）
     let default_val = match param_name {
-        "volume" | "dyn_edit" | "dyn_orig" => 1.0f32,
+        "volume" | "dyn" => 1.0f32,
         _ => 0.0f32,
     };
 
@@ -257,23 +277,10 @@ fn paste_clb_vslib_param(
         curve.resize(total_frames, default_val);
     }
 
-    // 帧偏移计算
-    let (offset_frames, max_frame_bound) = if let Some(sel_start) = selection_start_frame {
-        let min_time = points
-            .iter()
-            .filter(|p| p.time_sec.is_finite() && p.time_sec >= 0.0)
-            .map(|p| p.time_sec)
-            .fold(f64::MAX, f64::min);
-        let min_frame = if min_time < f64::MAX {
-            ((min_time * 1000.0) / frame_period_ms).round() as isize
-        } else {
-            0
-        };
-        let offset = sel_start as isize - min_frame;
-        let bound = selection_max_frames.map(|n| sel_start + n);
-        (offset, bound)
-    } else {
-        (0isize, None)
+    // 帧偏移计算（选区首段起点为基准；无选区约束时即为整体粘贴）
+    let offset_frames = match window.origin() {
+        Some(sel_start) => clipboard_offset_frames(points, frame_period_ms, sel_start),
+        None => 0isize,
     };
 
     // 映射剪贴板点到帧
@@ -299,10 +306,8 @@ fn paste_clb_vslib_param(
             Some(v) => v,
             None => continue,
         };
-        if let Some(bound) = max_frame_bound {
-            if idx >= bound {
-                continue;
-            }
+        if !window.allows(idx) {
+            continue;
         }
         if idx >= total_frames {
             continue;
@@ -319,7 +324,14 @@ fn paste_clb_vslib_param(
             }
             "volume" => point.volume as f32,
             "pan" => point.pan as f32,
-            "dyn_edit" => point.dyn_edit as f32,
+            // VS 的 DYN 是目标电平倍率（1.0 = VS 参考电平）。**已知限制**：
+            // VS 剪贴板格式只携带 dynEdit，**不带 dynOrg**（dynOrg 只存在于
+            // VS 工程文件的点数据里，见 import/vocalshifter_import.rs），因此
+            // 无法在此按 `dynEdit/dynOrg` 增益语义换算到本项目的归一化基线 ——
+            // 直写 dyn_edit，粘贴后的响度与 VS 中的响度可能存在参考电平差。
+            // 工程级导入路径无此问题（它把 dyn 增益折算进 volume，见
+            // import/vocalshifter_import.rs 的 avg_dyn 换算）。
+            "dyn" => point.dyn_edit as f32,
             "breathiness" => point.breathiness as f32,
             _ => continue,
         };
@@ -344,6 +356,10 @@ fn paste_clb_vslib_param(
         }
         let span = (idx_b - idx_a) as f32;
         for idx in (idx_a + 1)..idx_b {
+            // 断层内不补帧：跨越选区缺口的插值会把断层填平
+            if !window.allows(idx) {
+                continue;
+            }
             let t = (idx - idx_a) as f32 / span;
             curve[idx] = val_a + (val_b - val_a) * t;
             filled += 1;
@@ -371,12 +387,11 @@ fn paste_vsp_project(state: &AppState, path: &std::path::Path) -> serde_json::Va
     let vsp_dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
 
     // 从当前 timeline 读取光标位置、选中轨道、轨道顺序
-    let (playhead_sec, selected_track_idx, ordered_track_ids) = {
+    let (playhead_sec, selected_track_idx, ordered_track_ids, next_track_order) = {
         let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
 
-        let mut sorted_tracks: Vec<_> = tl.tracks.iter().collect();
-        sorted_tracks.sort_by_key(|t| t.order);
-        let ordered: Vec<String> = sorted_tracks.iter().map(|t| t.id.clone()).collect();
+        // 轨道显示顺序 = Vec 顺序（normalize_track_vec 不变式，DFS）。
+        let ordered: Vec<String> = tl.tracks.iter().map(|t| t.id.clone()).collect();
 
         let sel_idx = tl
             .selected_track_id
@@ -384,21 +399,38 @@ fn paste_vsp_project(state: &AppState, path: &std::path::Path) -> serde_json::Va
             .and_then(|sel| ordered.iter().position(|id| id == sel))
             .unwrap_or(0);
 
-        (tl.playhead_sec, sel_idx, ordered)
+        // 自动新建轨道的起始 order：order 允许稀疏，取「单调计数器」与
+        // 「现有最大 order + 1」的较大值，保证新建轨道排在显示序列末尾。
+        let next_track_order = tl
+            .next_track_order
+            .max(tl.tracks.iter().map(|t| t.order).max().unwrap_or(0) + 1);
+
+        (tl.playhead_sec, sel_idx, ordered, next_track_order)
     };
 
-    let result = match crate::vocalshifter_import::import_vsp_clipboard(
+    let mut result = match crate::vocalshifter_import::import_vsp_clipboard(
         &data,
         vsp_dir,
         playhead_sec,
         selected_track_idx,
         &ordered_track_ids,
+        next_track_order,
     ) {
         Ok(r) => r,
         Err(e) => {
             return serde_json::json!({"ok": false, "error": format!("clipboard_parse_failed: {}", e)});
         }
     };
+
+    // VocalShifter 剪贴板同样不携带声道信息 → 套用导入声道策略。
+    // 判定可能解码音频，必须在取 timeline 锁之前完成。REAPER 剪贴板自带
+    // CHANMODE 权威字段，不走这里。
+    let converted_takes = crate::channel_policy::apply_policy_to_clips(&mut result.timeline.clips);
+    if converted_takes > 0 {
+        log::info!(
+            "[vocalshifter_clipboard] channel policy folded {converted_takes} take(s) to mono"
+        );
+    }
 
     // 需要开启 compose_enabled 的轨道
     let tracks_needing_compose: Vec<String> = result
@@ -408,29 +440,44 @@ fn paste_vsp_project(state: &AppState, path: &std::path::Path) -> serde_json::Va
         .cloned()
         .collect();
 
+    // 逐 take 的指纹 / 头探测是磁盘 IO：在取 timeline 锁**之前**克隆并补齐，
+    // 避免持锁做 O(takes) 次 IO、冻结其他命令与 UI 轮询。
+    let prepared_clips: Vec<_> = result
+        .timeline
+        .clips
+        .iter()
+        .map(|clip| {
+            let mut c = clip.clone();
+            crate::state::TimelineState::populate_clip_file_metadata(&mut c);
+            c
+        })
+        .collect();
+
     // 应用到 AppState
     {
         let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
-        state.checkpoint_timeline(&tl);
+        state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportVocalShifter);
 
-        if !result.timeline.tracks.is_empty() {
-            for track in &result.timeline.tracks {
-                tl.tracks.push(track.clone());
-            }
-            tl.next_track_order = tl
-                .next_track_order
-                .max(tl.tracks.iter().map(|t| t.order).max().unwrap_or(0) + 1);
-        }
+        // 导入轨道合并（order 置为"现有根级数量"）+ 重写同级序号
+        // （共用入口见 append_imported_tracks）。
+        tl.append_imported_tracks(result.timeline.tracks.clone());
 
-        for clip in &result.timeline.clips {
-            let mut c = clip.clone();
-            crate::state::TimelineState::populate_clip_file_metadata(&mut c);
+        // 合并 clips（文件元数据已在锁外补齐）
+        for c in prepared_clips {
             tl.clips.push(c);
         }
 
         for (track_id, new_params) in &result.timeline.params_by_root_track {
+            // 该根轨道的算法（决定参数默认值的解析口径）。
+            let merge_kind = tl
+                .tracks
+                .iter()
+                .find(|t| &t.id == track_id)
+                .map(|t| crate::state::SynthPipelineKind::from_track_algo(&t.pitch_analysis_algo))
+                .unwrap_or(crate::state::SynthPipelineKind::NsfHifiganOnnx);
             if let Some(existing) = tl.params_by_root_track.get_mut(track_id) {
-                // 轨道已有 pitch 数据 → 合并非零区域
+                // 轨道已有用户音高 → 保留用户帧，只接纳新数据落在“尚无编辑”的帧。
+                // 直接按帧覆写会把用户在相同时间范围内调好的音高替换成导入值。
                 if new_params.pitch_edit_user_modified {
                     let len = existing.pitch_edit.len().max(new_params.pitch_edit.len());
                     if existing.pitch_edit.len() < len {
@@ -438,7 +485,11 @@ fn paste_vsp_project(state: &AppState, path: &std::path::Path) -> serde_json::Va
                         existing.pitch_orig.resize(len, 0.0);
                     }
                     for (i, &v) in new_params.pitch_edit.iter().enumerate() {
-                        if v > 0.0 && i < existing.pitch_edit.len() {
+                        if v <= 0.0 || i >= existing.pitch_edit.len() {
+                            continue;
+                        }
+                        let existing_value = existing.pitch_edit[i];
+                        if !(existing_value.is_finite() && existing_value.abs() > 1e-6) {
                             existing.pitch_edit[i] = v;
                         }
                     }
@@ -446,10 +497,10 @@ fn paste_vsp_project(state: &AppState, path: &std::path::Path) -> serde_json::Va
                 }
                 // 合并 extra_curves：按帧覆写非默认值（与 pitch 合并方式一致）
                 for (key, new_curve) in &new_params.extra_curves {
-                    let default_val = match key.as_str() {
-                        "formant_shift_cents" | "pan" | "breathiness" => 0.0f32,
-                        _ => 1.0f32, // volume, dyn_orig, dyn_edit
-                    };
+                    // 参考值 = 「该帧无数据」的语义值：对 dyn 是沿用原声哨兵，
+                    // 而不是描述符默认值 1.0（那会压平电平）。
+                    let default_val =
+                        crate::renderer::common_params::automation_curve_pad_value(merge_kind, key);
                     let existing_curve = existing
                         .extra_curves
                         .entry(key.clone())
@@ -493,19 +544,34 @@ fn paste_vsp_project(state: &AppState, path: &std::path::Path) -> serde_json::Va
         let midi_root_tracks: Vec<String> = tl
             .clips
             .iter()
-            .filter(|c| c.midi_note_data.is_some())
+            .filter(|c| c.has_pitch_source())
             .filter_map(|c| tl.resolve_root_track_id(&c.track_id))
             .collect::<std::collections::HashSet<_>>()
             .into_iter()
             .collect();
         drop(tl);
         for root_id in &midi_root_tracks {
-            pitch_analysis::maybe_schedule_pitch_orig(state, root_id);
+            pitch_analysis::maybe_schedule_pitch_orig(&state.timeline, root_id);
         }
     }
 
     let payload = get_timeline_state_from_ref(state);
     let mut json = serde_json::to_value(&payload).unwrap_or_default();
+
+    // 粘贴需求 3/4：与 REAPER 剪贴板粘贴一致，前端依据 created_clip_ids
+    // 完成选区整体替换与播放光标定位。导入产生的 Clip/轨道 id 全部为新生成。
+    json["created_clip_ids"] = serde_json::json!(result
+        .timeline
+        .clips
+        .iter()
+        .map(|clip| clip.id.clone())
+        .collect::<Vec<_>>());
+    json["created_track_ids"] = serde_json::json!(result
+        .timeline
+        .tracks
+        .iter()
+        .map(|track| track.id.clone())
+        .collect::<Vec<_>>());
 
     if !result.skipped_files.is_empty() {
         json["skipped_files"] = serde_json::json!(result.skipped_files);

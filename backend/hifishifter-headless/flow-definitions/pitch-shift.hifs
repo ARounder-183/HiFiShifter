@@ -1,0 +1,6 @@
+# Built-in flow: transpose the pitch contour while preserving its shape.
+param semitones number = 3 [-24..24]
+
+step pitch-shift semitones=$semitones
+
+output peak_guard_dbfs=-1

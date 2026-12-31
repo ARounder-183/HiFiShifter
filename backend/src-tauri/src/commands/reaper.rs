@@ -19,11 +19,16 @@ fn update_window_title(window: &Window, name: &str, dirty: bool) {
 }
 
 /// 弹出文件选择对话框，选择 .rpp / .rpp-bak 文件。
-pub(super) fn open_reaper_dialog() -> serde_json::Value {
-    let picked = rfd::FileDialog::new()
-        .add_filter("Reaper Project", &["rpp"])
-        .add_filter("Reaper Backup Project", &["rpp-bak"])
-        .pick_file();
+pub(super) fn open_reaper_dialog(app: &tauri::AppHandle) -> serde_json::Value {
+    let picked = {
+        // 等用户选文件不算主线程被占：把这段从慢命令计时里扣掉（见 ExternalWaitScope）。
+        let _wait = crate::diagnostics::main_thread_beat::ExternalWaitScope::enter();
+        crate::platform::dialog::FileDialog::new()
+            .add_filter("Reaper Project", &["rpp"])
+            .add_filter("Reaper Backup Project", &["rpp-bak"])
+            .set_import_target(crate::platform::paths::ImportTarget::Document)
+            .pick_file(app)
+    };
 
     match picked {
         None => serde_json::json!({"ok": true, "canceled": true}),
@@ -41,7 +46,13 @@ pub(super) fn import_reaper_project(
 ) -> serde_json::Value {
     let path = Path::new(&rpp_path);
 
-    let result = match reaper_import::import_rpp(path) {
+    // MIDI item 落到哪种角色由 UI 设置决定（默认音高参考，与既有行为一致）。
+    // 设置读取可能触发一次磁盘 IO，放在取时间线锁之前。
+    let midi_role = state
+        .ui_settings_snapshot()
+        .timeline_snap
+        .reaper_midi_import_pitch_source();
+    let mut result = match reaper_import::import_rpp(path, midi_role) {
         Ok(r) => r,
         Err(_e) => {
             let mut payload = get_timeline_state_from_ref(state);
@@ -53,14 +64,18 @@ pub(super) fn import_reaper_project(
         }
     };
 
+    // 逐 take 的指纹 / 头探测是磁盘 IO：在取 timeline 锁**之前**完成，
+    // 避免导入大工程时持锁做 O(takes) 次 IO、冻结其他命令与 UI 轮询。
+    for clip in &mut result.timeline.clips {
+        crate::state::TimelineState::populate_clip_file_metadata(clip);
+    }
+
     // 应用到 AppState —— 合并到现有工程（不替换）
-    state.begin_undo_group();
+    state.begin_undo_group(Some(
+        crate::state::HistoryOp::ImportProject.key().to_string(),
+    ));
     {
         let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
-
-        // 计算现有轨道的最大 order
-        let max_existing_order = tl.tracks.iter().map(|t| t.order).max().unwrap_or(-1);
-        let mut order_offset = max_existing_order + 1;
 
         // 应用工程 BPM（如果现有工程为空则直接应用；否则覆盖写入）
         // 与 Tempo Map 规范化一致：钳制到 10-960，避免非法 BPM 写入工程。
@@ -106,17 +121,12 @@ pub(super) fn import_reaper_project(
             }
         }
 
-        // 合并轨道（调整 order 使其排在现有轨道之后）
-        for mut track in result.timeline.tracks {
-            track.order = order_offset;
-            order_offset += 1;
-            tl.tracks.push(track);
-        }
-        tl.next_track_order = order_offset;
+        // 合并轨道（排在现有轨道之后）+ 重写同级序号（共用入口见
+        // append_imported_tracks）。
+        tl.append_imported_tracks(result.timeline.tracks);
 
-        // 合并 clips
-        for mut clip in result.timeline.clips {
-            crate::state::TimelineState::populate_clip_file_metadata(&mut clip);
+        // 合并 clips（文件元数据已在锁外补齐）
+        for clip in result.timeline.clips {
             tl.clips.push(clip);
         }
 
@@ -139,14 +149,14 @@ pub(super) fn import_reaper_project(
         let midi_root_tracks: Vec<String> = tl
             .clips
             .iter()
-            .filter(|c| c.midi_note_data.is_some())
+            .filter(|c| c.has_pitch_source())
             .filter_map(|c| tl.resolve_root_track_id(&c.track_id))
             .collect::<std::collections::HashSet<_>>()
             .into_iter()
             .collect();
         drop(tl);
         for root_id in &midi_root_tracks {
-            pitch_analysis::maybe_schedule_pitch_orig(state, root_id);
+            pitch_analysis::maybe_schedule_pitch_orig(&state.timeline, root_id);
         }
     }
     let _ = state.end_undo_group();

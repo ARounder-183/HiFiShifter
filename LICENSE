@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 (a+rcosθ,b+rsinθ)
+Copyright (c) 2025-2027 (a+rcosθ,b+rsinθ)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -24,6 +24,12 @@ SOFTWARE.
                         Third-Party Library Notices
 ==============================================================================
 
+The MIT license above applies only to the original code of this project.
+Bundled third-party libraries, models, and model weights remain governed by
+their own licenses as listed below. The corresponding license texts and
+notices ship in the licenses/ directory (see licenses/README.md); entries that
+point there name the exact file.
+
 1. Signalsmith Stretch
    Copyright (c) 2022 Geraint Luff / Signalsmith Audio Ltd.
    License: MIT
@@ -31,7 +37,8 @@ SOFTWARE.
 
 2. VocalShifter Library (vslib)
    Copyright (c) あっきー (Ackie Sound)
-   License: Free for personal development software
+   License: Freeware. Use is permitted only in freeware developed by
+   individuals (個人開発のフリーソフトに限り使用可能).
    https://ackiesound.ifdef.jp/
 
 3. WORLD - High-quality speech analysis, manipulation and synthesis system
@@ -39,7 +46,112 @@ SOFTWARE.
    License: Modified BSD (3-Clause)
    https://github.com/mmorise/World
 
-4. Portions of code derived from OpenVPI project
+4. SoundTouch - audio time-stretching / pitch-shifting library
+   Copyright (c) Olli Parviainen
+   License: GNU Lesser General Public License v2.1 (LGPL-2.1).
+   Linked dynamically as SoundTouchDLL and built from the unmodified upstream
+   source (tag 2.3.3), shipped as a separate file next to the executable /
+   plug-in so it can be replaced by any interface-compatible build. License
+   text: licenses/COPYING.LGPL-2.1. Source:
+   https://codeberg.org/soundtouch/soundtouch and
+   https://www.surina.net/soundtouch/
+
+5. Portions of code derived from OpenVPI project
    Copyright (C) 2023 Team OpenVPI
    License: MIT
    https://github.com/openvpi/SingingVocoders
+
+6. vocal-remover (repo code and the bundled HNSEP model hnsep.onnx)
+   Copyright (c) 2019 tsurumeso
+   License: MIT
+   https://github.com/tsurumeso/vocal-remover
+
+7. FCPE - Fast Context-based Pitch Estimation (bundled model fcpe.onnx)
+   Copyright (c) 2023 CN_ChiTu
+   License: MIT
+   https://github.com/CNChTu/FCPE
+
+8. DiffSinger Community Vocoder (bundled model weights pc_nsf_hifigan.onnx)
+   Model weights provided by the OpenVPI Team.
+   License: CC BY-NC-SA 4.0 (Attribution-NonCommercial-ShareAlike 4.0
+   International). These weights are NOT covered by this project's MIT
+   license and may not be used for commercial purposes. See the NOTICE and
+   STATEMENTS files under third_party/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02/
+   Notice: licenses/NSF-HiGAN-vocoder-NOTICE.txt
+   https://openvpi.github.io/vocoders/
+
+9. GAME - Generative Adaptive MIDI Extractor (bundled ONNX models under models/GAME/)
+   Model architecture/training code: MIT License
+   https://github.com/openvpi/GAME
+   Model weights (GAME-1.0.3-small-onnx): CC BY-NC-SA 4.0
+   (Attribution-NonCommercial-ShareAlike 4.0 International). The model files
+   are NOT covered by this project's MIT license and may not be used for
+   commercial purposes without a separate license from the upstream authors.
+   Notice: licenses/GAME-NOTICE.txt
+
+10. rusty_mp3 - Pure-Rust MP3 (MPEG-1/2/2.5 Layer III) decoder + encoder
+   Copyright (c) Remade-With-Rust contributors
+   License: Apache License 2.0
+   https://github.com/Remade-With-Rust/remade_ffmpeg_rs
+
+11. rusty_flac - Pure-Rust FLAC encoder + decoder
+   Copyright (c) Remade-With-Rust contributors
+   License: Apache License 2.0
+   https://github.com/Remade-With-Rust/rusty_flac
+
+12. id3 - Rust library for reading and writing ID3v2 metadata tags
+   Copyright (c) 2016 James Hurst
+   License: MIT
+   https://github.com/piedoom/rust-id3
+
+13. ARA SDK (ARA_API headers)
+   Copyright (c) Celemony Software & Melodyne development team
+   License: Apache License 2.0 (text: licenses/Apache-2.0.txt). Built from the
+   revision pinned in scripts/env/plugin-sdks.json; source at
+   https://github.com/Celemony/ARA_SDK
+
+14. VST3 SDK (pluginterfaces headers)
+   Copyright (c) Steinberg Media Technologies GmbH
+   License: MIT (VST SDK 3.8.0 and later are licensed MIT; the pinned
+   revision in scripts/env/plugin-sdks.json is 3.8.0). The VST3 SDK is used in
+   source form to define the plugin ABI; no Steinberg proprietary license
+   applies to these headers.
+   https://github.com/steinbergmedia/vst3sdk
+
+15. ONNX Runtime (onnxruntime / ort bindings)
+   Copyright (c) Microsoft Corporation
+   License: MIT
+   https://github.com/microsoft/onnxruntime
+
+16. Microsoft DirectML (Windows GPU execution provider for ONNX Runtime)
+   Copyright (c) Microsoft Corporation
+   License: MIT
+   https://github.com/microsoft/DirectML
+
+17. CLAP (CLever Audio Plugin) headers
+   Copyright (c) 2021-2025 Timo Kaluza and the CLAP contributors
+   License: MIT. The SDK headers are pinned to tag 1.1.9 by
+   scripts/env/plugin-sdks.json and used in source form to define the CLAP ABI.
+   https://github.com/free-audio/clap
+
+18. Fraunhofer FDK AAC Codec Library (bundled via fdk-aac-sys, statically linked)
+   Copyright (c) 1995-2018 Fraunhofer-Gesellschaft zur Foerderung der
+   angewandten Forschung e.V. All rights reserved.
+   License: Software License for The Fraunhofer FDK AAC Codec Library for
+   Android (copyright license with binary-form source offer and NO PATENT
+   LICENSE; patent licenses must be obtained separately via Via Licensing or
+   the patent owners). Full text: licenses/Fraunhofer-FDK-AAC-NOTICE.txt.
+   https://github.com/haileys/fdk-aac-rs
+
+19. libopus (bundled via opusic-sys, statically linked)
+   Copyright (c) 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin,
+   Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de
+   Castro Lopo, Mozilla, Amazon.
+   License: BSD-3-Clause. Full text: licenses/Libopus-COPYING.txt.
+   https://github.com/DoumanAsh/opusic-sys
+
+NON-COMMERCIAL WEIGHTS NOTE: items 8 (pc_nsf_hifigan) and 9 (GAME) are CC
+BY-NC-SA 4.0 and therefore ship under non-commercial licenses. Redistribution
+of this application (including the VST3 installer) is for non-commercial use
+with respect to those models; commercial redistribution requires a separate
+license from the OpenVPI Team / upstream model authors.

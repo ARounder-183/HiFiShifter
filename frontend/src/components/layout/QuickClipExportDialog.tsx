@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
-import { Button, Dialog, Flex, Text, TextField } from "@radix-ui/themes";
+import { Flex, TextField } from "@radix-ui/themes";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageKey } from "../../i18n/messages";
-import { coreApi } from "../../services/api/core";
+import { coreApi, type ExportFormat } from "../../services/api/core";
 import { fileBrowserApi } from "../../services/api/fileBrowser";
+import { applyExtensionToFileName } from "../../utils/exportFormat";
 import { buildQuickExportFileName } from "./timeline/quickExportSelection";
+import { AppButton, AppSegmentedControl } from "../../ui";
+import { AppDialog } from "../../ui/Dialog";
+import { AppField, AppForm } from "../../ui/Field";
 
 interface QuickClipExportDialogProps {
     open: boolean;
@@ -13,9 +17,11 @@ interface QuickClipExportDialogProps {
 }
 
 export function QuickClipExportDialog({ open, clipIds, onOpenChange }: QuickClipExportDialogProps) {
-    const { t } = useI18n();
+    const { t, plural } = useI18n();
     const [outputDir, setOutputDir] = useState("");
     const [fileName, setFileName] = useState("");
+    // 快捷导出不暴露编码参数：格式可选，参数全部沿用导出对话框的持久化设置。
+    const [format, setFormat] = useState<ExportFormat>("wav");
     const [errorText, setErrorText] = useState("");
     const [submitting, setSubmitting] = useState(false);
 
@@ -34,8 +40,18 @@ export function QuickClipExportDialog({ open, clipIds, onOpenChange }: QuickClip
             .getExportAudioDefaults()
             .then((defaults) => {
                 if (cancelled || !defaults.ok) return;
+                const nextFormat: ExportFormat =
+                    defaults.format === "mp3" || defaults.format === "flac"
+                        ? defaults.format
+                        : "wav";
+                setFormat(nextFormat);
                 setOutputDir(defaults.projectOutputDir ?? "");
-                setFileName(buildQuickExportFileName(defaults.projectName ?? ""));
+                setFileName(
+                    applyExtensionToFileName(
+                        buildQuickExportFileName(defaults.projectName ?? ""),
+                        nextFormat,
+                    ),
+                );
             })
             .catch(() => {
                 if (!cancelled) {
@@ -47,6 +63,11 @@ export function QuickClipExportDialog({ open, clipIds, onOpenChange }: QuickClip
             cancelled = true;
         };
     }, [open]);
+
+    function handleFormatChange(next: ExportFormat) {
+        setFormat(next);
+        setFileName((name) => applyExtensionToFileName(name, next));
+    }
 
     async function handleBrowse() {
         const result = await fileBrowserApi.pickDirectory();
@@ -81,6 +102,7 @@ export function QuickClipExportDialog({ open, clipIds, onOpenChange }: QuickClip
                 clipIds,
                 outputDir: outputDir.trim(),
                 fileName: fileName.trim(),
+                format,
             });
             if (!result.ok) {
                 const errorKey =
@@ -88,69 +110,84 @@ export function QuickClipExportDialog({ open, clipIds, onOpenChange }: QuickClip
                         ? "quick_export_error_missing_output_dir"
                         : result.error === "quick_export_file_name_required"
                           ? "quick_export_error_missing_file_name"
-                          : null;
+                          : result.error === "mp3_unsupported_sample_rate"
+                            ? "export_dialog_error_mp3_unsupported_sample_rate"
+                            : null;
                 setErrorText(
-                    errorKey ? t(errorKey as MessageKey) : String(result.error ?? "Export failed"),
+                    // 未收录的后端码原样展示（诊断信息）；连码都没有时兜底文案按
+                    // 当前语言取词（status_export_failed 与状态栏同一键）。
+                    errorKey
+                        ? t(errorKey as MessageKey)
+                        : result.error
+                          ? String(result.error)
+                          : t("status_export_failed"),
                 );
                 return;
             }
             onOpenChange(false);
         } catch (error) {
-            setErrorText(error instanceof Error ? error.message : "Export failed");
+            setErrorText(error instanceof Error ? error.message : t("status_export_failed"));
         } finally {
             setSubmitting(false);
         }
     }
 
     return (
-        <Dialog.Root open={open} onOpenChange={onOpenChange}>
-            <Dialog.Content maxWidth="520px">
-                <Dialog.Title>{t("quick_export_title")}</Dialog.Title>
-                <Dialog.Description>
-                    {t("quick_export_description").replace("{n}", String(clipIds.length))}
-                </Dialog.Description>
-                <Flex direction="column" gap="3" mt="4">
-                    <div>
-                        <Text as="label" size="2">
-                            {t("quick_export_file_name")}
-                        </Text>
+        <AppDialog
+            open={open}
+            onOpenChange={onOpenChange}
+            title={t("quick_export_title")}
+            description={plural("quick_export_description", clipIds.length)}
+            size="md"
+            actions={[
+                { id: "cancel", label: t("cancel"), onClick: () => onOpenChange(false) },
+                {
+                    id: "export",
+                    label: submitting ? t("quick_export_submitting") : t("quick_export_confirm"),
+                    intent: "primary",
+                    disabled: exportDisabled,
+                    onClick: handleExport,
+                },
+            ]}
+        >
+            <AppForm>
+                <AppField label={t("quick_export_format")}>
+                    <AppSegmentedControl
+                        size="sm"
+                        value={format}
+                        options={[
+                            { value: "wav", label: "WAV" },
+                            { value: "mp3", label: "MP3" },
+                            { value: "flac", label: "FLAC" },
+                        ]}
+                        onChange={(value) => handleFormatChange(value as ExportFormat)}
+                        ariaLabel={t("quick_export_format")}
+                    />
+                </AppField>
+                <AppField label={t("quick_export_file_name")}>
+                    <TextField.Root
+                        value={fileName}
+                        onChange={(event) => setFileName(event.target.value)}
+                        placeholder="quick_export.wav"
+                    />
+                </AppField>
+                <AppField label={t("quick_export_output_dir")}>
+                    <Flex gap="2">
                         <TextField.Root
-                            mt="1"
-                            value={fileName}
-                            onChange={(event) => setFileName(event.target.value)}
-                            placeholder="quick_export.wav"
+                            value={outputDir}
+                            onChange={(event) => setOutputDir(event.target.value)}
                         />
-                    </div>
-                    <div>
-                        <Text as="label" size="2">
-                            {t("quick_export_output_dir")}
-                        </Text>
-                        <Flex gap="2" mt="1">
-                            <TextField.Root
-                                className="flex-1"
-                                value={outputDir}
-                                onChange={(event) => setOutputDir(event.target.value)}
-                            />
-                            <Button variant="soft" onClick={() => void handleBrowse()}>
-                                {t("quick_export_browse")}
-                            </Button>
-                        </Flex>
-                    </div>
-                    {errorText ? (
-                        <Text size="2" color="red">
-                            {errorText}
-                        </Text>
-                    ) : null}
-                </Flex>
-                <Flex justify="end" gap="2" mt="4">
-                    <Button variant="soft" color="gray" onClick={() => onOpenChange(false)}>
-                        {t("cancel")}
-                    </Button>
-                    <Button disabled={exportDisabled} onClick={() => void handleExport()}>
-                        {submitting ? t("quick_export_submitting") : t("quick_export_confirm")}
-                    </Button>
-                </Flex>
-            </Dialog.Content>
-        </Dialog.Root>
+                        <AppButton size="sm" onClick={() => void handleBrowse()}>
+                            {t("quick_export_browse")}
+                        </AppButton>
+                    </Flex>
+                </AppField>
+                {errorText ? (
+                    <span className="hs-type-body" style={{ color: "var(--qt-danger-text)" }}>
+                        {errorText}
+                    </span>
+                ) : null}
+            </AppForm>
+        </AppDialog>
     );
 }

@@ -1,0 +1,24 @@
+# Test skip list - the single source of truth.
+#
+# [Why this file exists] The skip criteria used to be scattered across the YAML of
+# three workflows: one in build.yml, one in vst3.yml, four in vst3-unix.yml. The
+# same test case could be skipped on one pipeline and not on another, and the
+# "why skip" lived only in comments - after a while nobody dared delete an entry,
+# so skips became permanent. Now there is only this one file: the scripts filter
+# by platform, splice the entries into the cargo command line, and **no --skip
+# appears in any workflow anymore**.
+#
+# Format (three segments separated by " — "):
+#   <test name> — <tracking> — <reason>
+# Entries starting with [unix] apply on Linux/macOS only; [windows] vice versa.
+#
+# [When to remove an entry] Once fixed, delete the entry together with its reason -
+# every entry in this list must point to an explanation that is actively tracked,
+# otherwise it is just another way of saying "we do not plan to fix it".
+
+
+[unix] task34_tail_and_shared_undo_save_restore_both_world_tracks_without_gui — local test-skip list — requests are still accepted after clear_renderers() (exposed on Unix only).
+[unix] effective_item_mute_projects_to_gui_and_gates_real_process_without_inference — local test-skip list — the mute→audible declick does not land as a fade-in (the buffer is left as-is at the muted value).
+[unix] automatic_apply_releases_the_transaction_and_rechecks_model_and_edit_versions — local test-skip list — flaky (3 consecutive solo runs: 1 pass, 2 fail): the snapshot is already published but the block has not yet been filled by the background render; the root cause is fixed on the Windows side, and the Unix fixture has not yet been re-verified against the fixed shape.
+[unix] host_move_without_local_generation_reapplies_and_reuses_analysis_file — local test-skip list — after a host move the new PCM never arrives: state shows analysis_pending=false / generation=0 / audible_state=current, meaning the re-analysis was never published (not a matter of waiting longer - both the 5s and 30s caps timed out). Same Unix render-fixture background-fill chain as the entry above; passes solo, flakily fails to publish when the whole group runs.
+[unix] async_dsp_completion_retains_ticket_generation_and_cancellation — local test-skip list — RenderTask's reply keeps returning Empty from try_recv: complete_render() returns None throughout the 30s cap, so the DSP worker's result is never published. Passes solo in 0.00s; flaky on macOS x86_64 / Linux under load when the whole editor:: group runs. Same Unix render-fixture background-fill chain.

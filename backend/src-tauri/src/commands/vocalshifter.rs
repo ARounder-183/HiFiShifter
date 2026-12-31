@@ -19,10 +19,15 @@ fn update_window_title(window: &Window, name: &str, dirty: bool) {
 }
 
 /// 弹出文件选择对话框，选择 .vshp / .vsp 文件。
-pub(super) fn open_vocalshifter_dialog() -> serde_json::Value {
-    let picked = rfd::FileDialog::new()
-        .add_filter("VocalShifter Project", &["vshp", "vsp"])
-        .pick_file();
+pub(super) fn open_vocalshifter_dialog(app: &tauri::AppHandle) -> serde_json::Value {
+    let picked = {
+        // 等用户选文件不算主线程被占：把这段从慢命令计时里扣掉（见 ExternalWaitScope）。
+        let _wait = crate::diagnostics::main_thread_beat::ExternalWaitScope::enter();
+        crate::platform::dialog::FileDialog::new()
+            .add_filter("VocalShifter Project", &["vshp", "vsp"])
+            .set_import_target(crate::platform::paths::ImportTarget::Document)
+            .pick_file(app)
+    };
 
     match picked {
         None => serde_json::json!({"ok": true, "canceled": true}),
@@ -60,7 +65,7 @@ pub(super) fn import_vocalshifter_project(
     let vsp_dir = path.parent().unwrap_or_else(|| Path::new("."));
 
     // 解析并转换
-    let result = match vocalshifter_import::import_vsp(&data, vsp_dir) {
+    let mut result = match vocalshifter_import::import_vsp(&data, vsp_dir) {
         Ok(r) => r,
         Err(_e) => {
             let mut payload = get_timeline_state_from_ref(state);
@@ -72,14 +77,26 @@ pub(super) fn import_vocalshifter_project(
         }
     };
 
+    // VocalShifter 格式**不携带声道信息**，因此这里套用导入声道策略（把
+    // "假立体声"折叠为单声道，使渲染退回单声道路径）。
+    //
+    // 判定可能解码音频，必须在取 timeline 锁之前完成 —— 该锁是所有命令与
+    // UI 轮询的串行点。REAPER 导入自带 CHANMODE 权威字段，**不走这里**。
+    let converted_takes = crate::channel_policy::apply_policy_to_clips(&mut result.timeline.clips);
+    if converted_takes > 0 {
+        log::info!("[import_vocalshifter] channel policy folded {converted_takes} take(s) to mono");
+    }
+
+    // 逐 take 的指纹 / 头探测是磁盘 IO：在取 timeline 锁**之前**完成，
+    // 避免导入时持锁做 O(takes) 次 IO、冻结其他命令与 UI 轮询。
+    for clip in &mut result.timeline.clips {
+        crate::state::TimelineState::populate_clip_file_metadata(clip);
+    }
+
     // 应用到 AppState —— 合并到现有工程（不替换）
     {
         let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
-        state.checkpoint_timeline(&tl);
-
-        // 计算现有轨道的最大 order
-        let max_existing_order = tl.tracks.iter().map(|t| t.order).max().unwrap_or(-1);
-        let mut order_offset = max_existing_order + 1;
+        state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportVocalShifter);
 
         // 应用工程 BPM（如果现有工程为空或导入文件自带 BPM 非默认值则采用）
         // 与 Tempo Map 规范化一致：钳制到 10-960。
@@ -93,17 +110,12 @@ pub(super) fn import_vocalshifter_project(
             }
         }
 
-        // 合并轨道（调整 order 使其排在现有轨道之后）
-        for mut track in result.timeline.tracks {
-            track.order = order_offset;
-            order_offset += 1;
-            tl.tracks.push(track);
-        }
-        tl.next_track_order = order_offset;
+        // 合并轨道（排在现有轨道之后）+ 重写同级序号（共用入口见
+        // append_imported_tracks）。
+        tl.append_imported_tracks(result.timeline.tracks);
 
-        // 合并 clips
-        for mut clip in result.timeline.clips {
-            crate::state::TimelineState::populate_clip_file_metadata(&mut clip);
+        // 合并 clips（文件元数据已在锁外补齐）
+        for clip in result.timeline.clips {
             tl.clips.push(clip);
         }
 
@@ -126,14 +138,14 @@ pub(super) fn import_vocalshifter_project(
         let midi_root_tracks: Vec<String> = tl
             .clips
             .iter()
-            .filter(|c| c.midi_note_data.is_some())
+            .filter(|c| c.has_pitch_source())
             .filter_map(|c| tl.resolve_root_track_id(&c.track_id))
             .collect::<std::collections::HashSet<_>>()
             .into_iter()
             .collect();
         drop(tl);
         for root_id in &midi_root_tracks {
-            pitch_analysis::maybe_schedule_pitch_orig(state, root_id);
+            pitch_analysis::maybe_schedule_pitch_orig(&state.timeline, root_id);
         }
     }
 

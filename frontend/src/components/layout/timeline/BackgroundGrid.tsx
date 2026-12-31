@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { explicitGridLinesKey } from "./gridLineKey";
 import { resolveGridLineSamplingPlan } from "./gridLineSampling";
+import { resolveGridDrawViewport } from "./gridDrawViewport";
 import { clearGridRedrawHandler, setGridRedrawHandler } from "./gridRedrawBridge";
-import type { TimelineAxis } from "./runtime/timelineAxis";
+import type { TimelineAxis } from "../renderKernel/timelineAxis";
 import type { TimelineTick } from "./runtime/buildTimelineTicks";
 import type { TimelineLayer } from "./runtime/timelineFrameCommitter";
+import { subscribeDevicePixelRatio } from "../../../hooks/useDevicePixelRatio";
+import { BAR_LINE_PHYSICAL_PX, HAIRLINE_PHYSICAL_PX } from "../../../utils/devicePixelLine";
 
 /**
  * Grid lines are drawn as SVG paths computed directly from beat positions.
@@ -68,6 +71,14 @@ export const BackgroundGrid: React.FC<{
      * （参数编辑器）过渡使用。
      */
     ticks?: readonly TimelineTick[] | null;
+    /**
+     * 本帧**真的画了**之后回报它所用的投影（供调用方做帧日志与浏览器门禁）。
+     *
+     * 【为什么必须是"画完之后"而不是"paint 被调用时"】去重键命中时 `draw` 会
+     * 原地返回，那一帧的网格像素没有任何变化。若此时回报，门禁会拿一个"没画"
+     * 的帧去给"网格偏移正确"背书 —— 这正是 MIDI 面板那条假门禁的成因。
+     */
+    onPainted?: (axis: TimelineAxis) => void;
 }> = ({
     contentWidth,
     contentHeight,
@@ -89,6 +100,7 @@ export const BackgroundGrid: React.FC<{
     viewportBus,
     layerOrder,
     ticks = null,
+    onPainted,
 }) => {
     const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -104,12 +116,18 @@ export const BackgroundGrid: React.FC<{
         return { weak, strong };
     }, [ticks]);
 
+    /*
+     * 「是不是 sticky 视口」只看**有没有视口尺寸**与**偏移来源**。
+     *
+     * 【为什么视口总线也算来源】MIDI 卷帘不再传 `scrollLeft`（那是 React 的量化
+     * 锚点，只服务刻度窗口化）—— 绘制偏移由总线快照提供。若这里仍要求
+     * `scrollLeft != null`，网格会退化成非 sticky 的内容坐标层，画在错误的位置。
+     */
     const useViewport =
         viewportWidth != null &&
         Number.isFinite(viewportWidth) &&
         viewportWidth > 0 &&
-        scrollLeft != null &&
-        Number.isFinite(scrollLeft);
+        (viewportBus != null || (scrollLeft != null && Number.isFinite(scrollLeft)));
     const isSticky = sticky && useViewport;
 
     // 统一刻度源优先：网格线与标尺同源。退化路径用调用方显式传入的数组
@@ -141,6 +159,8 @@ export const BackgroundGrid: React.FC<{
         swingPercent: Math.max(0, Math.min(100, swingPercent)),
         weakLineXs: effectiveWeakXs,
         strongLineXs: effectiveStrongXs,
+        weakLineXsKey: explicitGridLinesKey(effectiveWeakXs),
+        strongLineXsKey: explicitGridLinesKey(effectiveStrongXs),
         width,
         height,
         contentWidth,
@@ -162,6 +182,8 @@ export const BackgroundGrid: React.FC<{
             swingPercent: Math.max(0, Math.min(100, swingPercent)),
             weakLineXs: effectiveWeakXs,
             strongLineXs: effectiveStrongXs,
+            weakLineXsKey: explicitGridLinesKey(effectiveWeakXs),
+            strongLineXsKey: explicitGridLinesKey(effectiveStrongXs),
             width,
             height,
             contentWidth,
@@ -178,17 +200,32 @@ export const BackgroundGrid: React.FC<{
     });
 
     const lastDrawKeyRef = useRef<string | null>(null);
-
-    useLayoutEffect(() => {
-        lastDrawKeyRef.current = null;
-    });
+    /** 上次绘制的 svg 节点：DOM 被 React 重建时必须强制重绘（见 draw 内）。 */
+    const lastDrawSvgRef = useRef<SVGSVGElement | null>(null);
+    /** 本帧绘制回报：走 ref，避免回调换身份时重建 draw（它也注册在总线里）。 */
+    const onPaintedRef = useRef(onPainted);
+    onPaintedRef.current = onPainted;
 
     const draw = useCallback(
-        (nextScrollLeft?: number, nextViewportTopPx?: number) => {
+        (
+            nextScrollLeft?: number,
+            nextViewportTopPx?: number,
+            /** 本次绘制所用的投影（有总线时由总线给出，供帧日志回报）。 */
+            paintedAxis?: TimelineAxis | null,
+        ) => {
             const svg = svgRef.current;
             if (!svg) return;
             const paths = svg.querySelectorAll<SVGPathElement>("path");
             if (paths.length < 2) return;
+            // 【为什么不再每次渲染都清空 lastDrawKeyRef】此前有个无依赖的
+            // useLayoutEffect 逐渲染把键置 null，于是 drawKey 完全相同也会全量
+            // 重建上百刻度的 SVG path（参数编辑器 clip 拖拽逐帧触发）。
+            // drawKey 已覆盖全部影响绘制的输入，键变自然重绘；唯一需要强制
+            // 失key 的情形是 svg 节点被重建（新 DOM 的 path 是空的）。
+            if (lastDrawSvgRef.current !== svg) {
+                lastDrawSvgRef.current = svg;
+                lastDrawKeyRef.current = null;
+            }
 
             const latest = latestRef.current;
             const sl = Number.isFinite(nextScrollLeft)
@@ -219,6 +256,11 @@ export const BackgroundGrid: React.FC<{
             // 重绘跳过键必须覆盖**全部**网格线位置：拖动 Tempo Map 的中间变化点时，
             // 受影响的是数组中部以该点为锚的整段线（整体平移），而长度与首尾线不变，
             // 任何抽样校验和都会误判“无需重绘”，造成网格跳变/错位（见 gridLineKey.ts）。
+            //
+            // 因此键由 `latestRef` 提供（`weakLineXsKey` / `strongLineXsKey`），
+            // 与数组一起在渲染期算好——`explicitGridLinesKey` 是 `xs.join(",")`，
+            // 对上百个刻度做一次全量字符串拼接，放在 `draw()` 里就是**每帧两次**
+            // （网格是注册图层）。它只依赖刻度数组，没必要每帧重算。
             // 竖线一根到底、不分段：分段会让每个行边界的端点各自做设备像素
             // 取整，接缝处互相让位，视觉上就是"深浅不一的断线"。
             const ySegments: Array<[number, number]> = [[lineTop, lineBottom]];
@@ -229,8 +271,8 @@ export const BackgroundGrid: React.FC<{
                 latest.weakStepPx,
                 latest.strongStepPx,
                 latest.swingPercent,
-                explicitGridLinesKey(latest.weakLineXs),
-                explicitGridLinesKey(latest.strongLineXs),
+                latest.weakLineXsKey,
+                latest.strongLineXsKey,
                 latest.width,
                 latest.height,
                 latest.contentWidth,
@@ -256,14 +298,24 @@ export const BackgroundGrid: React.FC<{
              * 分数 DPR（Windows 125%/150% 缩放、浏览器缩放）下，1px CSS 线
              * 覆盖 1.25/1.5 物理像素，不同线落在不同亚像素相位上，取整后
              * 有的 1 物理像素、有的 2 物理像素 —— 这就是缩放时"粗细不一"。
-             * 先把 x 吸附到设备像素边界，再配以物理像素线宽，任何缩放下
-             * 每根弱线都恰好 1 物理像素、强线恰好 2 物理像素。
-             * （旧的 +0.5 半像素偏移是 dpr=1 时代与标尺 DOM 盒子对齐用的，
-             * 设备像素吸附后不再需要。）
+             *
+             * 【奇数与偶数物理像素宽的线，中心落点不同 —— 这是关键】
+             * SVG 的描边以给定 x 为中心、向两侧各展开半个线宽。要恰好覆盖整数列：
+             * - 宽 1 物理像素（弱线）：中心必须落在**半格**（k + 0.5）上，覆盖列 k；
+             * - 宽 2 物理像素（强线）：中心必须落在**整格**（k）上，覆盖列 k−1 与 k。
+             * 若两者都用整格吸附，弱线会横跨相邻两列、各覆盖一半 —— 开抗锯齿时
+             * 渲染成两条半亮的线（看起来更糊），开 `crispEdges` 时则由渲染器自行
+             * 取整，落点随机、相邻线粗细不一。这正是本组件此前残留的"网格线发虚"。
              */
             const dpr = window.devicePixelRatio || 1;
-            const deviceSnap = (cssX: number): number => Math.round(cssX * dpr) / dpr;
-            const buildUniformPath = (stepPx: number): string => {
+            /** 中心吸附到设备像素**边界**：供宽 2 物理像素的强线使用。 */
+            const deviceSnapBoundary = (cssX: number): number => Math.round(cssX * dpr) / dpr;
+            /** 中心吸附到设备像素**半格**：供宽 1 物理像素的弱线使用。 */
+            const deviceSnapHalf = (cssX: number): number => (Math.floor(cssX * dpr) + 0.5) / dpr;
+            const buildUniformPath = (
+                stepPx: number,
+                deviceSnap: (cssX: number) => number,
+            ): string => {
                 if (!Number.isFinite(stepPx) || stepPx <= 0) return "";
                 const firstIndex = Math.max(0, Math.floor((visibleStart + offset) / stepPx));
                 const lastIndex = Math.max(firstIndex, Math.ceil((visibleEnd + offset) / stepPx));
@@ -281,7 +333,10 @@ export const BackgroundGrid: React.FC<{
                 return parts.join("");
             };
 
-            const buildExplicitPath = (lineXs: number[] | null): string => {
+            const buildExplicitPath = (
+                lineXs: number[] | null,
+                deviceSnap: (cssX: number) => number,
+            ): string => {
                 if (!lineXs || lineXs.length === 0) return "";
                 const parts: string[] = [];
                 // 二分定位可见范围
@@ -309,41 +364,84 @@ export const BackgroundGrid: React.FC<{
                 return parts.join("");
             };
 
-            // 线宽用物理像素整数：配合 deviceSnap，任意缩放下相邻线粗细一致。
-            paths[0].setAttribute("stroke-width", String(1 / dpr));
-            paths[1].setAttribute("stroke-width", String(2 / dpr));
+            // 线宽用物理像素整数，并按奇偶选择对应的中心吸附（见上）。
+            // 宽度取**唯一一份线宽表**（`devicePixelLine`）：标尺读的是同一张表。
+            paths[0].setAttribute("stroke-width", String(HAIRLINE_PHYSICAL_PX / dpr));
+            paths[1].setAttribute("stroke-width", String(BAR_LINE_PHYSICAL_PX / dpr));
             paths[0].setAttribute(
                 "d",
                 useExplicitLines
-                    ? buildExplicitPath(latest.weakLineXs)
-                    : buildUniformPath(latest.weakStepPx),
+                    ? buildExplicitPath(latest.weakLineXs, deviceSnapHalf)
+                    : buildUniformPath(latest.weakStepPx, deviceSnapHalf),
             );
             paths[1].setAttribute(
                 "d",
                 useExplicitLines
-                    ? buildExplicitPath(latest.strongLineXs)
-                    : buildUniformPath(latest.strongStepPx),
+                    ? buildExplicitPath(latest.strongLineXs, deviceSnapBoundary)
+                    : buildUniformPath(latest.strongStepPx, deviceSnapBoundary),
             );
+            // 【真的画完了】才回报 —— 见 `onPainted` 的契约。
+            if (paintedAxis) onPaintedRef.current?.(paintedAxis);
         },
         [useExplicitLines],
     );
 
+    // 统一取视口：有总线时一律用总线快照（原生滚动真值），仅无总线时退回
+    // React props（量化 scrollLeft，仅供参数编辑器过渡路径）。见
+    // gridDrawViewport.ts 顶注——React 重绘若消费量化 scrollLeft，拖拽 Clip
+    // 改变 contentWidth 触发重绘时会把网格画在滞后偏移上，且帧提交器按
+    // axisEquals 去重后不会再纠正。
+    const resolveDrawViewport = useCallback((): {
+        scrollLeftPx: number;
+        scrollTopPx: number;
+        /** 总线快照（无总线时为 null）：绘制回报要能给出**本次用的**那份投影。 */
+        axis: TimelineAxis | null;
+    } => {
+        const axis = viewportBus?.getAxis() ?? null;
+        return {
+            ...resolveGridDrawViewport({
+                busAxis: axis,
+                propScrollLeftPx: latestRef.current.scrollLeft,
+                propViewportTopPx: latestRef.current.viewportTopPx,
+            }),
+            axis,
+        };
+    }, [viewportBus]);
+
     // 浏览器缩放 / 跨屏拖动会改变 devicePixelRatio：线宽按物理像素取整，
     // dpr 变化后必须重绘一次，否则旧的吸附相位会残留。
+    //
+    // 除 `window.resize` 外还必须订阅 `(resolution: N dppx)`：把窗口拖到另一台
+    // 缩放率不同的显示器上时，CSS 尺寸不变、`resize` 事件不保证触发，而吸附相位
+    // 已经失效 —— 没有这条订阅，网格会停留在旧 dpr 的线宽上。
     useEffect(() => {
-        const onResize = () => draw();
+        const onResize = () => {
+            const vp = resolveDrawViewport();
+            draw(vp.scrollLeftPx, vp.scrollTopPx, vp.axis);
+        };
         window.addEventListener("resize", onResize);
-        return () => window.removeEventListener("resize", onResize);
-    }, [draw]);
+        const unsubscribeDpr = subscribeDevicePixelRatio(onResize);
+        return () => {
+            window.removeEventListener("resize", onResize);
+            unsubscribeDpr();
+        };
+    }, [draw, resolveDrawViewport]);
 
     // 绘制必须在 paint 前同步完成（useLayoutEffect）：缩放时网格线的间距
     // 随 pxPerBeat 变化，若走 passive useEffect 会在 DOM 重排后的下一帧才
     // 切换，与 Clip/标尺产生一帧错位。滚动仅影响窗口化（位置为内容坐标，
     // 随原生滚动移动），同样受益于同帧提交。
+    //
+    // 水平/竖直偏移经 resolveDrawViewport 取权威视口（总线快照），而非本组
+    // 件的 scrollLeft prop——后者是量化提交的 React state，可永久滞后原生
+    // 滚动最多一个死区宽度（256px）。数据依赖（ticks/contentWidth/尺寸…）
+    // 变化触发的本次重绘必须与总线 paint 输出逐像素一致。
     useLayoutEffect(() => {
-        draw(scrollLeft, viewportTopPx);
+        const vp = resolveDrawViewport();
+        draw(vp.scrollLeftPx, vp.scrollTopPx, vp.axis);
     }, [
         draw,
+        resolveDrawViewport,
         scrollLeft,
         viewportTopPx,
         samplingPlan.weakStepPx,
@@ -360,8 +458,9 @@ export const BackgroundGrid: React.FC<{
         contentBottomPx,
     ]);
 
-    // 用 useLayoutEffect 注册命令式重绘句柄：TimelineSurface 挂载后会在
-    // 父级 layout effect 中立即用总线快照同步一次，句柄必须已在 paint 前可用。
+    // 用 useLayoutEffect 注册命令式重绘句柄：挂载它的父级（PianoRollPanel 的网格层；
+    // 旧 TimelineSurface 已随旧渲染路径删除）会在 layout effect 中立即用总线快照同步
+    // 一次，句柄必须已在 paint 前可用。
     useLayoutEffect(() => {
         const el = resolveRefElement(layerRef);
         if (!el) return;
@@ -375,13 +474,15 @@ export const BackgroundGrid: React.FC<{
 
     // 注册为统一帧提交的图层：滚动 / 缩放时由提交器按固定顺序调用，无需调用
     // 方记得单独通知网格（历史上漏通知会造成网格与 Clip/波形分层）。
-    useEffect(() => {
+    // 【必须用 layout effect】提交器可能在父级的 layout 阶段就发出一次 commit；
+    // passive useEffect 那时还没注册，网格会漏掉这一帧（与上方 draw 同理由）。
+    useLayoutEffect(() => {
         const bus = viewportBus;
         if (!bus || layerOrder == null) return;
         return bus.register(
             {
                 name: `grid-${layerOrder}`,
-                paint: (axis) => draw(axis.scrollLeftPx, axis.scrollTopPx),
+                paint: (axis) => draw(axis.scrollLeftPx, axis.scrollTopPx, axis),
             },
             layerOrder,
         );

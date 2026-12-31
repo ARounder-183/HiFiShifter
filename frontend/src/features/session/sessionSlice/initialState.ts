@@ -1,0 +1,253 @@
+// Session 初始状态。拆自 sessionSlice。
+import { DEFAULT_SEARCH_SETTINGS } from "../../search/searchSettings";
+import { DEFAULT_FILE_BROWSER_VIEW_OPTIONS } from "../../fileBrowser/fileBrowserViewOptions";
+import { DEFAULT_FOLDER_IMPORT_OPTIONS } from "../../fileBrowser/folderImportOptions";
+import {
+    DEFAULT_CHANNEL_IMPORT_POLICY,
+    DEFAULT_PEN_INPUT_SETTINGS,
+    DEFAULT_RENDER_CACHE_SETTINGS,
+} from "../../../services/api/settings";
+import { DEFAULT_AUTO_SCROLL_MODE } from "../../../utils/autoFollowScroll";
+import { DEFAULT_RIPPLE_SCOPE } from "../rippleMode";
+import { DEFAULT_DRAG_DIRECTION_BY_TOOL } from "../dragDirection";
+import { DEFAULT_VIBRATO_BASELINE } from "../../vibrato/vibratoPresets";
+import { DEFAULT_ACTIVE_VIBRATO_PRESET_ID } from "../../vibrato/systemPresets";
+import {
+    DEFAULT_PRIMARY_TIME_UNIT,
+    DEFAULT_SECONDARY_TIME_UNIT,
+    DEFAULT_RULER_LABEL_SPACING_PX,
+} from "./settings";
+import { createDefaultTimelineSnapSettings } from "./settings";
+import { SILENCE_DETECT_DEFAULTS } from "../sessionTypes";
+import { DEFAULT_MIDI_EDITOR_SETTINGS } from "../../midiEditor/settings";
+import type { SessionState } from "./types";
+import { EMPTY_CLIP_SELECTION } from "../../selection/clipSelectionModel";
+
+export const initialState: SessionState = {
+    toolMode: "draw",
+    selectToolMode: "range",
+    drawToolMode: "draw",
+    editParam: "pitch",
+    bpm: 120,
+    beats: 4,
+    projectSec: 30, // 默认 30 秒工程边界
+    grid: "1/4",
+    primaryTimeUnit: DEFAULT_PRIMARY_TIME_UNIT,
+    secondaryTimeUnit: DEFAULT_SECONDARY_TIME_UNIT,
+    rulerLabelSpacingPx: DEFAULT_RULER_LABEL_SPACING_PX,
+    playheadTimePlacement: "auto",
+    showPlayheadTimeInTrackHeader: true,
+    paramEditorSyncTimeline: true,
+
+    autoCrossfadeEnabled: true,
+    showAllTakes: true,
+    syncEditsAcrossTakes: true,
+    loopNewClipsEnabled: true,
+    splitTransitionEnabled: true,
+    splitTransitionMode: "fade",
+    splitTransitionDurationUnit: "seconds",
+    splitTransitionDurationSec: 0.01,
+    splitTransitionDurationPercent: 1,
+    splitTransitionCurve: "keep",
+    splitTransitionOverlapCrossfade: "auto",
+    snapEnabled: true,
+    timelineSnap: createDefaultTimelineSnapSettings(),
+    midiEditor: { ...DEFAULT_MIDI_EDITOR_SETTINGS },
+    midiEditorBinding: null,
+    tempoMap: null,
+    tempoMapVisible: true,
+    pitchSnapEnabled: false,
+    pitchSnapUnit: "semitone",
+    pitchSnapScale: "C",
+    pitchSnapToleranceCents: 0,
+    alwaysShowParamBlocks: false,
+    scaleHighlightMode: "off",
+    playheadZoomEnabled: false,
+    autoScrollEnabled: false,
+    autoScrollMode: DEFAULT_AUTO_SCROLL_MODE,
+    ignoreGrouping: false,
+    rippleEnabled: false,
+    rippleScope: DEFAULT_RIPPLE_SCOPE,
+    disabledGroupIds: [],
+    paramEditorSeekPlayheadEnabled: true,
+    paramEditorTimelineClickSelectTrackEnabled: true,
+    showClipboardPreview: true,
+    showParamValuePopup: true,
+    showClipPitchOverlay: true,
+    // 自动改写宿主工程的功能默认关（见 SessionState 上的字段说明）。
+    reaperAutoTakePitchWrite: false,
+    // 空映射 = 全部参数按倍率显示（历史行为）。
+    paramAxisUnits: {},
+    paramAxisDirections: {},
+    selectDragDirection: DEFAULT_DRAG_DIRECTION_BY_TOOL.select,
+    drawDragDirection: DEFAULT_DRAG_DIRECTION_BY_TOOL.draw,
+    lineVibratoDragDirection: DEFAULT_DRAG_DIRECTION_BY_TOOL.vibrato,
+    edgeSmoothnessPercent: 0,
+    lockParamLinesEnabled: true,
+    metronomeEnabled: false,
+    metronomeGain: 0.5,
+    metronomeMode: "grid",
+    metronomeSound: "click",
+    metronomeAccent: true,
+    _silencePreviewRequestId: null,
+    silencePreviewSegments: null,
+    silenceDetectOptions: { ...SILENCE_DETECT_DEFAULTS },
+    searchSettings: { ...DEFAULT_SEARCH_SETTINGS },
+    commandPaletteRecent: [],
+    fileBrowserView: { ...DEFAULT_FILE_BROWSER_VIEW_OPTIONS },
+    folderImportOptions: { ...DEFAULT_FOLDER_IMPORT_OPTIONS },
+    fileBrowserFavorites: [],
+    searchSettingsDialogOpen: false,
+    quickSearchAutoNormalizeEnabled: false,
+    saveUndoHistoryByDefault: false,
+    visibleReferenceRootTrackIds: [],
+    defaultStretchAlgorithm: "signalsmith",
+    defaultHifiganMelStretch: true,
+    ortEp: "auto",
+    ortDeviceKey: null,
+    vslibAvailable: null,
+    autoBackgroundRender: true,
+    renderCache: { ...DEFAULT_RENDER_CACHE_SETTINGS },
+    channelImportPolicy: { ...DEFAULT_CHANNEL_IMPORT_POLICY },
+    penInput: { ...DEFAULT_PEN_INPUT_SETTINGS },
+    importInFlight: 0,
+    playbackRenderingActive: false,
+    playbackRenderingTarget: null,
+    playbackBlockingRenderActive: false,
+
+    paramsEpoch: 0,
+    playbackRateVersion: 0,
+
+    playheadSec: 0,
+    // 【为什么不是 0】这个字段是"本地最后一次写光标的时刻"（performance.now() 的毫秒数），
+    // 停止态采样用它判断"用户刚拖过/刚 seek 过"，300 ms 内不改写光标。初值 0 会让
+    // **进程启动后的前 300 ms** 一律被当成"刚写过"：宿主在启动时给的定位被静默丢掉，
+    // 而这段窗口恰好是测试与首帧最容易落进去的地方（CI 上这条用例因此稳定失败）。
+    // 负无穷表示"从来没有写过"，差值恒为正无穷，判据只在真的写过之后才成立。
+    playheadLocalAtMs: Number.NEGATIVE_INFINITY,
+    playheadSampledAtMs: 0,
+    pendingPlayheadRevealSec: null,
+    tracks: [
+        {
+            id: "track_main",
+            name: "Main",
+            muted: false,
+            solo: false,
+            volume: 1,
+            // 与后端 TRACK_COLOR_PALETTE[0]（TimelineState::default 的初始
+            // Main 轨道色）保持一致：灰色。前端最初始状态（未加载/未新建
+            // 工程）必须与"新建工程"看到同一个颜色，否则轨道头缺色回退
+            // 会显示成旧版高亮蓝。
+            color: "#74787e",
+
+            composeEnabled: false,
+            pitchAnalysisAlgo: "nsf_hifigan_onnx",
+        },
+    ],
+    trackMeters: {},
+    clips: [],
+    // 还没有任何导入在等宿主交付音频（见 SessionState.pendingImports）。
+    pendingImports: [],
+    selectedTrackId: "track_main",
+    clipSelection: EMPTY_CLIP_SELECTION,
+    selectedClipId: null,
+    multiSelectedClipIds: [],
+    multiSelectionIntentional: false,
+    paramSelectionActive: false,
+    selectionContext: null,
+    clipPitchRanges: {},
+    clipPitchCurves: {},
+    clipFormantStatus: {},
+    clipFormantAnalysis: {},
+    clipFormantToolWindow: {
+        open: false,
+        clipId: null,
+        x: 160,
+        y: 120,
+        hasMoved: false,
+    },
+
+    modelDir: "pc_nsf_hifigan_44.1k_hop512_128bin_2025.02",
+    audioPath: "",
+    outputPath: "outputs/webview_synth.wav",
+    pitchShift: 0,
+    playbackClipId: null,
+    playbackAnchorSec: 0,
+
+    runtime: {
+        device: "unknown",
+        modelLoaded: false,
+        audioLoaded: false,
+        hasSynthesized: false,
+        isPlaying: false,
+        playbackWaitingForRender: false,
+        playbackTarget: null,
+        playbackPositionSec: 0,
+        positionAdvancing: false,
+        playbackDurationSec: 0,
+        hostAuthoritative: false,
+        positionAgeMs: null,
+        transportSource: "stale",
+        lastTransportSeq: 0,
+        gpuBackend: "",
+    },
+
+    selectedTrackSummary: {
+        trackId: null,
+        clipCount: 0,
+        waveformPreview: [],
+        pitchRange: { min: -24, max: 24 },
+    },
+
+    customScalePresets: [],
+    vibratoPresets: [],
+    activeVibratoPresetId: DEFAULT_ACTIVE_VIBRATO_PRESET_ID,
+    disabledVibratoPresetIds: [],
+    vibratoBaseline: DEFAULT_VIBRATO_BASELINE,
+    builtinVibratoPresetOrder: [],
+    project: {
+        name: "Untitled",
+        path: null,
+        dirty: false,
+        recent: [],
+        notesMarkdown: "",
+        baseScale: "C",
+        useCustomScale: false,
+        customScale: null,
+        beatsPerBar: 4,
+        timeSignatureDenominator: 4,
+        gridSize: "1/4",
+        stretchAlgorithmOverride: null,
+        hifiganMelStretchOverride: null,
+        saveUndoHistory: true,
+    },
+
+    busy: false,
+    status: "Ready",
+    statusDetail: null,
+    vocalShifterSkippedFilesDialog: null,
+    reaperSkippedFilesDialog: null,
+    saveVersionConflictDialog: null,
+    _interactionLockCount: 0,
+    _pluginTimelineEpoch: 0,
+    _pluginTimelineFetchEpochs: {},
+    _pluginClipEditRequests: {},
+    _latestHistoryOpRequestId: null,
+    historyUndoDepth: 0,
+    historyRedoDepth: 0,
+    historyRevision: 0,
+    historyRecords: [],
+    pendingParamSelectionRestore: null,
+    _paramSelectionRestoreSeq: 0,
+    hostAudio: null,
+    _latestEditRequestId: null,
+    timelineRevision: -1,
+    _gestureDepth: 0,
+    _gestureKind: null,
+    _gestureBaseRevision: -1,
+    _deferredSnapshot: null,
+    _gestureOpenedAtMs: 0,
+    _gestureAbortReason: null,
+    _transportEpoch: 0,
+    _stopInterruptedPlayback: false,
+};

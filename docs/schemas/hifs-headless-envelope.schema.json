@@ -1,0 +1,169 @@
+{
+  "failure": {
+    "$defs": {
+      "Warning": {
+        "description": "One warning attached to a success envelope.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Failure CLI envelope (A1).",
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "command": {
+        "type": "string"
+      },
+      "details": true,
+      "elapsed_ms": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "hint": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "message": {
+        "type": "string"
+      },
+      "ok": {
+        "type": "boolean"
+      },
+      "result": {
+        "description": "Some commands (validate, verify) keep their report alongside the failure."
+      },
+      "schema": {
+        "type": "string"
+      },
+      "warnings": {
+        "items": {
+          "$ref": "#/$defs/Warning"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "schema",
+      "ok",
+      "command",
+      "code",
+      "message",
+      "details",
+      "warnings",
+      "elapsed_ms"
+    ],
+    "title": "FailureEnvelope",
+    "type": "object"
+  },
+  "success": {
+    "$defs": {
+      "ProjectBrief": {
+        "description": "The project context carried by a success envelope.",
+        "properties": {
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "type": "object"
+      },
+      "Warning": {
+        "description": "One warning attached to a success envelope.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Successful CLI envelope (A1).",
+    "properties": {
+      "command": {
+        "type": "string"
+      },
+      "elapsed_ms": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "ok": {
+        "type": "boolean"
+      },
+      "project": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ProjectBrief"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "result": true,
+      "schema": {
+        "type": "string"
+      },
+      "warnings": {
+        "items": {
+          "$ref": "#/$defs/Warning"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "schema",
+      "ok",
+      "command",
+      "result",
+      "warnings",
+      "elapsed_ms"
+    ],
+    "title": "SuccessEnvelope",
+    "type": "object"
+  }
+}

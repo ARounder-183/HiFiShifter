@@ -6,7 +6,59 @@
 //! for native cross-process timeline copy/paste, whole-track copy/paste, and
 //! merging another project into the current one.
 
-use crate::state::{new_id, Clip, LinkedParamCurvesPayload, TimelineState, Track};
+use crate::state::{
+    new_id, Clip, LinkedParamCurvesPayload, SynthPipelineKind, TimelineState, Track,
+};
+
+/// 批量参数（Tracks/Project fragment 整体携带的全局曲线）随粘贴锚点平移：
+/// merge 会把 clips 平移 `time_offset_sec`，曲线必须同步平移——否则粘贴后
+/// 的 clip 丢失/错位参数线（曲线留在源位置）。头部不足处补参数默认值；
+/// 负向平移截掉越界头部。
+fn shift_track_params_for_merge(
+    params: &crate::state::TrackParamsState,
+    delta_frames: isize,
+    kind: SynthPipelineKind,
+) -> crate::state::TrackParamsState {
+    fn shift_curve(curve: &[f32], delta: isize, default: f32) -> Vec<f32> {
+        if delta == 0 {
+            return curve.to_vec();
+        }
+        if delta > 0 {
+            let mut out = vec![default; delta as usize];
+            out.extend_from_slice(curve);
+            out
+        } else {
+            let n = (-delta) as usize;
+            if n >= curve.len() {
+                Vec::new()
+            } else {
+                curve[n..].to_vec()
+            }
+        }
+    }
+
+    let mut out = params.clone();
+    // 合并记录只引用 Clip/Take 身份，不随参数帧平移。
+    out.param_block_edits = Default::default();
+    out.param_block_view = None;
+    out.pitch_orig = shift_curve(&params.pitch_orig, delta_frames, 0.0);
+    out.pitch_edit = shift_curve(&params.pitch_edit, delta_frames, 0.0);
+    out.tension_edit = shift_curve(&params.tension_edit, delta_frames, 0.0);
+    out.pending_pitch_offset = params
+        .pending_pitch_offset
+        .as_ref()
+        .map(|pending| shift_curve(pending, delta_frames, 0.0));
+    out.extra_curves = params
+        .extra_curves
+        .iter()
+        .map(|(key, curve)| {
+            let default_value =
+                crate::renderer::common_params::automation_curve_pad_value(kind, key);
+            (key.clone(), shift_curve(curve, delta_frames, default_value))
+        })
+        .collect();
+    out
+}
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -118,14 +170,15 @@ fn expand_track_ids_with_ancestors_and_descendants(
 }
 
 fn ordered_selected_tracks(timeline: &TimelineState, selected: &BTreeSet<String>) -> Vec<Track> {
-    let mut tracks: Vec<Track> = timeline
+    // 源 timeline 的 Vec 顺序 == 显示顺序（normalize_track_vec 不变式）：
+    // 过滤保持相对顺序即可，按 order 重排反而会把不同层级的轨道交错
+    //（子轨道与根轨道的同级序号空间相互独立）。
+    timeline
         .tracks
         .iter()
         .filter(|track| selected.contains(&track.id))
         .cloned()
-        .collect();
-    tracks.sort_by_key(|track| track.order);
-    tracks
+        .collect()
 }
 
 fn selected_clips(timeline: &TimelineState, clip_ids: &[String]) -> Vec<Clip> {
@@ -293,12 +346,9 @@ pub enum FragmentTrackPlacement {
     /// Append every imported root track at the end of the current track list.
     /// Used by track/project paste and by "Paste as New Tracks".
     AppendAtEnd,
-    /// Put every copied clip onto the currently selected track. Ancestor-only
-    /// tracks in the fragment are not recreated.
-    SelectedTrackOnly,
     /// Preserve the relative order of the source clip tracks starting at the
-    /// currently selected track. Missing target tracks are created as roots.
-    #[allow(dead_code)]
+    /// currently selected track. Missing target tracks are created as roots
+    /// at the end of the display order.
     SelectedTracksRelative,
 }
 
@@ -318,6 +368,97 @@ pub struct FragmentMergeResult {
     pub imported_clip_count: usize,
 }
 
+/// 把平移后的批量参数按范围覆写进目标根轨道（复制语义）：只覆盖
+/// `[start, start+len)` 区间，目标轨道其他区间的既有参数线保持不动；
+/// 范围不足处补参数默认值。`pitch_orig` 一并携带（复制轨道的分析基线
+/// 随曲线走，避免粘贴后必须重分析才有导出基线）。
+fn apply_shifted_params_range(
+    timeline: &mut TimelineState,
+    root_track_id: &str,
+    shifted: &crate::state::TrackParamsState,
+    start_sec: f64,
+    length_sec: f64,
+    kind: SynthPipelineKind,
+) {
+    timeline.ensure_params_for_root(root_track_id);
+    let fp = timeline.frame_period_ms().max(0.1);
+    // 与片段在栅格上的**定位**窗口同一算式（`frame_grid`）：粘贴进来的片段自己占哪
+    // 几帧，就写哪几帧。此前 `floor`+`ceil` 比片段自己的窗口整体早一帧 —— 开头多写
+    // 一帧邻居的数据、末尾漏掉片段自己的最后一帧。
+    let (start_frame, end_frame) =
+        hifishifter_kernel::frame_grid::clip_frame_window(start_sec, length_sec, fp);
+    let frame_count = end_frame - start_frame;
+    let Some(entry) = timeline.params_by_root_track.get_mut(root_track_id) else {
+        return;
+    };
+
+    fn write_shifted_range(
+        dst: &mut Vec<f32>,
+        src: &[f32],
+        start_frame: usize,
+        frame_count: usize,
+        default: f32,
+    ) {
+        if dst.len() < start_frame + frame_count {
+            dst.resize(start_frame + frame_count, default);
+        }
+        for offset in 0..frame_count {
+            let idx = start_frame + offset;
+            dst[idx] = src.get(idx).copied().unwrap_or(default);
+        }
+    }
+
+    write_shifted_range(
+        &mut entry.pitch_orig,
+        &shifted.pitch_orig,
+        start_frame,
+        frame_count,
+        0.0,
+    );
+    if shifted.pitch_edit_user_modified && shifted.pitch_edit.iter().any(|v| *v != 0.0) {
+        write_shifted_range(
+            &mut entry.pitch_edit,
+            &shifted.pitch_edit,
+            start_frame,
+            frame_count,
+            0.0,
+        );
+        entry.pitch_edit_user_modified = true;
+    }
+    write_shifted_range(
+        &mut entry.tension_edit,
+        &shifted.tension_edit,
+        start_frame,
+        frame_count,
+        0.0,
+    );
+    for (key, curve) in entry.extra_curves.iter_mut() {
+        let default_value = crate::renderer::common_params::automation_curve_pad_value(kind, key);
+        let src = shifted
+            .extra_curves
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| vec![default_value; frame_count]);
+        write_shifted_range(curve, &src, start_frame, frame_count, default_value);
+    }
+    // 源 entry 有而目标没有的 extra key：补齐写入。
+    for (key, src_curve) in shifted.extra_curves.iter() {
+        if entry.extra_curves.contains_key(key) {
+            continue;
+        }
+        let default_value = crate::renderer::common_params::automation_curve_pad_value(kind, key);
+        let mut curve = Vec::new();
+        write_shifted_range(
+            &mut curve,
+            src_curve,
+            start_frame,
+            frame_count,
+            default_value,
+        );
+        entry.extra_curves.insert(key.clone(), curve);
+    }
+}
+
 fn push_cloned_track(
     timeline: &mut TimelineState,
     source: &Track,
@@ -335,8 +476,85 @@ fn push_cloned_track(
     id
 }
 
-fn track_id_at_index(timeline: &TimelineState, index: usize) -> Option<String> {
-    timeline.tracks.get(index).map(|track| track.id.clone())
+/// 当前时间线的轨道显示顺序：根轨道按 order，子轨道 DFS 跟随父轨道，
+/// 与 `build_track_payload` / UI 的顺序一致。
+fn display_track_order(timeline: &TimelineState) -> Vec<String> {
+    let mut by_parent: HashMap<Option<&str>, Vec<&Track>> = HashMap::new();
+    for track in &timeline.tracks {
+        by_parent
+            .entry(track.parent_id.as_deref())
+            .or_default()
+            .push(track);
+    }
+    for siblings in by_parent.values_mut() {
+        siblings.sort_by_key(|track| track.order);
+    }
+
+    fn walk(
+        track: &Track,
+        by_parent: &HashMap<Option<&str>, Vec<&Track>>,
+        out: &mut Vec<String>,
+        depth: u32,
+    ) {
+        // 深度护栏：防御异常数据构成的环。
+        if depth > 64 {
+            return;
+        }
+        out.push(track.id.clone());
+        if let Some(children) = by_parent.get(&Some(track.id.as_str())) {
+            for child in children {
+                walk(child, by_parent, out, depth + 1);
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(timeline.tracks.len());
+    if let Some(roots) = by_parent.get(&None::<&str>) {
+        for root in roots {
+            walk(root, &by_parent, &mut out, 0);
+        }
+    }
+    out
+}
+
+/// 源片段中实际承载 clip 的轨道，按其显示顺序排列。
+fn clip_tracks_in_display_order(source_timeline: &TimelineState) -> Vec<&Track> {
+    let clip_track_ids: BTreeSet<&str> = source_timeline
+        .clips
+        .iter()
+        .map(|clip| clip.track_id.as_str())
+        .collect();
+    if clip_track_ids.is_empty() {
+        return Vec::new();
+    }
+    display_track_order(source_timeline)
+        .into_iter()
+        .filter(|id| clip_track_ids.contains(id.as_str()))
+        .filter_map(|id| source_timeline.tracks.iter().find(|track| track.id == id))
+        .collect()
+}
+
+/// 在轨道列表末尾（显示顺序）新建根轨道，克隆源轨道的元数据。
+/// order 取 `max(next_track_order, 现有根 order + 1)`：order 允许稀疏，
+/// 单调计数器未必大于既有最大根 order，直接使用可能插进显示序列中部。
+fn push_track_at_display_end(timeline: &mut TimelineState, source: &Track) -> String {
+    let max_root_order = timeline
+        .tracks
+        .iter()
+        .filter(|track| track.parent_id.is_none())
+        .map(|track| track.order)
+        .max()
+        .unwrap_or(0);
+    let order = timeline.next_track_order.max(max_root_order + 1);
+    timeline.next_track_order = order + 1;
+
+    let id = new_id("track");
+    let mut track = source.clone();
+    track.id = id.clone();
+    track.parent_id = None;
+    track.order = order;
+    timeline.tracks.push(track);
+    id
 }
 
 fn remap_group_id(group_map: &mut HashMap<String, String>, old_group_id: &str) -> String {
@@ -374,6 +592,14 @@ pub fn merge_project_fragment(
 
     let mut track_id_map: HashMap<String, String> = HashMap::new();
     let source_tracks = source_timeline.tracks.clone();
+    // 合并前已存在的目标轨道 id：粘贴进"既有轨道"时参数走范围受限合并
+    //（复制语义，不覆盖目标轨道其他区间的参数线）；粘贴进"本次新建轨道"
+    // 时批量参数整体写入。
+    let pre_existing_track_ids: std::collections::HashSet<String> = timeline
+        .tracks
+        .iter()
+        .map(|track| track.id.clone())
+        .collect();
 
     let mut source_roots: Vec<&Track> = source_tracks
         .iter()
@@ -402,67 +628,50 @@ pub fn merge_project_fragment(
                 track_id_map.insert(source.id.clone(), new_id);
             }
         }
-        FragmentTrackPlacement::SelectedTrackOnly => {
-            // Map every source track that actually contains clips onto the
-            // currently selected track. Ancestor-only tracks are ignored, so
-            // pasting a child clip never creates an extra child track.
-            let clip_track_ids: BTreeSet<String> = source_timeline
-                .clips
-                .iter()
-                .map(|clip| clip.track_id.clone())
-                .collect();
-            let target_track_id = timeline
-                .selected_track_id
-                .clone()
-                .or_else(|| timeline.tracks.first().map(|track| track.id.clone()))
-                .unwrap_or_else(|| {
-                    push_cloned_track(timeline, &TimelineState::default().tracks[0], None)
-                });
-            let target_root_id = timeline
-                .resolve_root_track_id(&target_track_id)
-                .unwrap_or_else(|| target_track_id.clone());
-            for track_id in clip_track_ids {
-                track_id_map.insert(track_id, target_track_id.clone());
-            }
-            // Forced track-fragment flattening: full root params are written
-            // into the target track's root group even though hierarchy is not
-            // recreated.
-            for source_root_id in source_timeline.params_by_root_track.keys() {
-                track_id_map
-                    .entry(source_root_id.clone())
-                    .or_insert_with(|| target_root_id.clone());
-            }
-        }
         FragmentTrackPlacement::SelectedTracksRelative => {
+            // 粘贴需求语义：起始目标轨道 = 当前选中轨道；源数据包含多轨时
+            // 按显示顺序向下扩展；目标轨道不足时自动新建根轨道。
+            // 映射基于当前时间线的显示顺序（树形 DFS、同级按 order，与
+            // build_track_payload / UI 一致）。直接用 Vec 下标会在
+            // Vec 顺序 ≠ 显示顺序（拖动重排后）时错位。
+            let clip_tracks = clip_tracks_in_display_order(source_timeline);
+            let mut display_order = display_track_order(timeline);
             let selected_index = timeline
                 .selected_track_id
                 .as_ref()
-                .and_then(|selected| {
-                    timeline
-                        .tracks
-                        .iter()
-                        .position(|track| track.id == *selected)
-                })
-                .unwrap_or(timeline.tracks.len());
-
-            let mut clip_tracks: Vec<&Track> = source_tracks
-                .iter()
-                .filter(|track| {
-                    source_timeline
-                        .clips
-                        .iter()
-                        .any(|clip| clip.track_id == track.id)
-                })
-                .collect();
-            clip_tracks.sort_by_key(|track| track.order);
+                .and_then(|selected| display_order.iter().position(|id| id == selected))
+                .unwrap_or(0);
 
             for (offset, source_track) in clip_tracks.iter().enumerate() {
-                let target_index = selected_index.saturating_add(offset);
-                let mapped_id = match track_id_at_index(timeline, target_index) {
-                    Some(existing) => existing,
-                    None => push_cloned_track(timeline, source_track, None),
+                let mapped_id = match display_order.get(selected_index + offset) {
+                    Some(existing_id) => existing_id.clone(),
+                    None => {
+                        let new_id = push_track_at_display_end(timeline, source_track);
+                        display_order.push(new_id.clone());
+                        new_id
+                    }
                 };
                 track_id_map.insert(source_track.id.clone(), mapped_id);
+            }
+
+            // 参数以源根轨道为键。未被映射的参数根（例如 clip 落在子轨道、
+            // 根轨道仅作为祖先出现）落到其第一个含 clip 后代的目标根上，
+            // 与旧行为（参数归并进目标根）保持等价。
+            for source_root_id in source_timeline.params_by_root_track.keys() {
+                if track_id_map.contains_key(source_root_id) {
+                    continue;
+                }
+                let target_root = clip_tracks
+                    .iter()
+                    .find(|track| {
+                        source_timeline.resolve_root_track_id(&track.id).as_deref()
+                            == Some(source_root_id.as_str())
+                    })
+                    .and_then(|track| track_id_map.get(&track.id).cloned())
+                    .and_then(|mapped| timeline.resolve_root_track_id(&mapped));
+                if let Some(target_root) = target_root {
+                    track_id_map.insert(source_root_id.clone(), target_root);
+                }
             }
         }
     }
@@ -499,9 +708,46 @@ pub fn merge_project_fragment(
 
     for (source_root_id, params) in &source_timeline.params_by_root_track {
         if let Some(mapped_root_id) = track_id_map.get(source_root_id) {
-            timeline
-                .params_by_root_track
-                .insert(mapped_root_id.clone(), params.clone());
+            // 批量参数与 clips 同步平移：粘贴锚点把 clips 平移了
+            // time_offset_sec，全局曲线必须按同一帧数平移（否则曲线留在
+            // 源位置 → 粘贴后的 clip 参数线偏移/丢失）。
+            let kind = source_tracks
+                .iter()
+                .find(|track| &track.id == source_root_id)
+                .map(|track| SynthPipelineKind::from_track_algo(&track.pitch_analysis_algo))
+                .unwrap_or(SynthPipelineKind::WorldVocoder);
+            let delta_frames =
+                (time_offset_sec * 1000.0 / params.frame_period_ms.max(0.1)).round() as isize;
+            let shifted = shift_track_params_for_merge(params, delta_frames, kind);
+            if pre_existing_track_ids.contains(mapped_root_id) {
+                // 粘贴进既有轨道：范围受限合并（复制语义）——只覆盖本次粘贴
+                // clip 的区间，目标轨道其他区间的既有参数线保持不动
+                //（wholesale 覆盖会把源曲线平移后整体替换，破坏目标轨道上
+                // 其他 clip 的参数线）。
+                let pasted_spans: Vec<(f64, f64)> = clip_id_map
+                    .values()
+                    .filter_map(|new_id| timeline.clips.iter().find(|clip| clip.id == *new_id))
+                    .filter(|clip| {
+                        timeline.resolve_root_track_id(&clip.track_id).as_deref()
+                            == Some(mapped_root_id.as_str())
+                    })
+                    .map(|clip| (clip.start_sec, clip.length_sec))
+                    .collect();
+                for (start_sec, length_sec) in pasted_spans {
+                    apply_shifted_params_range(
+                        timeline,
+                        mapped_root_id,
+                        &shifted,
+                        start_sec,
+                        length_sec,
+                        kind,
+                    );
+                }
+            } else {
+                timeline
+                    .params_by_root_track
+                    .insert(mapped_root_id.clone(), shifted);
+            }
             // Full-track fragments carry pitch_orig/pitch_edit. Ensure the
             // target root is in compose mode so those curves actually render.
             if params.pitch_edit_user_modified {
@@ -567,6 +813,8 @@ pub fn merge_project_fragment(
 
     let imported_track_count = track_id_map.values().collect::<BTreeSet<_>>().len();
     let imported_clip_count = created_clip_ids.len();
+    // 合并产生的轨道/层级变更统一归一化（Vec 顺序 == 显示顺序）。
+    timeline.normalize_track_vec();
     Ok(FragmentMergeResult {
         created_track_ids,
         created_clip_ids,
@@ -581,6 +829,9 @@ mod tests {
 
     fn clip(name: &str, track_id: &str, start_sec: f64, length_sec: f64) -> Clip {
         Clip {
+            content_id: None,
+            content_identity: None,
+            loop_period_sec: None,
             id: format!("clip_{name}"),
             takes: vec![],
             active_take_id: None,
@@ -602,11 +853,14 @@ mod tests {
             waveform_preview: None,
             pitch_range: None,
             gain: 1.0,
+            clip_gain: 1.0,
             muted: false,
             source_start_sec: 0.0,
             source_end_sec: length_sec,
             playback_rate: 1.0,
             reversed: false,
+            channel_mode: 0,
+            source_channels: None,
             loop_enabled: false,
             snap_offset_sec: 0.0,
             fade_in_sec: 0.0,
@@ -617,6 +871,8 @@ mod tests {
             fade_out_shape: 0.0,
             fade_in_dir: 0.0,
             fade_out_dir: 0.0,
+            fade_in_s: 0.0,
+            fade_out_s: 0.0,
             auto_fade_in_sec: 0.0,
             auto_fade_out_sec: 0.0,
             extra_curves: None,
@@ -624,6 +880,7 @@ mod tests {
             formant_morph: None,
             midi_note_data: None,
             midi_fill_gaps: false,
+            midi_take: None,
         }
     }
 
@@ -636,6 +893,23 @@ mod tests {
         tl.clips.push(clip("a", &root, 1.0, 2.0));
         tl.clips.push(clip("b", &child, 3.0, 1.5));
         tl.clips.push(clip("c", &sibling, 5.0, 1.0));
+        tl
+    }
+
+    /// 三个根轨道的目标时间线，其中后两个的 order 交换过：
+    /// 显示顺序 = [Main, T3, T2]，Vec 顺序 = [Main, T2, T3]。
+    fn target_with_swapped_display_order() -> TimelineState {
+        let mut tl = TimelineState::default();
+        let t2 = tl.add_track(Some("T2".to_string()), None, None);
+        let t3 = tl.add_track(Some("T3".to_string()), None, None);
+        for track in tl.tracks.iter_mut() {
+            if track.id == t2 {
+                track.order = 2;
+            } else if track.id == t3 {
+                track.order = 1;
+            }
+        }
+        tl.selected_track_id = None;
         tl
     }
 
@@ -679,7 +953,7 @@ mod tests {
             &fragment,
             FragmentMergeOptions {
                 anchor_sec: Some(10.0),
-                track_placement: FragmentTrackPlacement::SelectedTrackOnly,
+                track_placement: FragmentTrackPlacement::SelectedTracksRelative,
             },
         )
         .unwrap();
@@ -693,6 +967,130 @@ mod tests {
         assert_ne!(pasted.id, source_clip_id);
         assert!((pasted.start_sec - 10.0).abs() < 1e-9);
         assert_eq!(target.selected_clip_id.as_deref(), Some(pasted.id.as_str()));
+    }
+
+    #[test]
+    fn internal_copy_paste_shifts_wholesale_params_with_anchor() {
+        // 诊断：非零位置 clip（45..47）带根轨道 volume 曲线 → 复制 →
+        // 粘贴到 100s：曲线必须随 clip 平移到 100..102。
+        let mut tl = TimelineState::default();
+        let track_id = tl.tracks[0].id.clone();
+        let clip_id = tl.add_clip(
+            Some(track_id.clone()),
+            Some("C1".to_string()),
+            Some(45.0),
+            Some(2.0),
+            Some("C:/audio/a.wav".to_string()),
+        );
+        tl.params_by_root_track.insert(
+            track_id.clone(),
+            crate::state::TrackParamsState {
+                frame_period_ms: 5.0,
+                extra_curves: {
+                    let mut m = std::collections::HashMap::new();
+                    let mut curve = vec![1.0f32; 20000];
+                    for v in curve.iter_mut().skip(9000).take(400) {
+                        *v = 0.5;
+                    }
+                    m.insert("volume".to_string(), curve);
+                    m
+                },
+                ..crate::state::TrackParamsState::default()
+            },
+        );
+
+        let fragment =
+            build_clip_fragment(&tl, std::slice::from_ref(&clip_id), "src".into()).unwrap();
+        // 单 clip（全子树选择）→ TRACK fragment：参数整体携带（无 linked）。
+        let wholesale = fragment
+            .timeline
+            .params_by_root_track
+            .get(&track_id)
+            .expect("track fragment carries params wholesale");
+        let vol = wholesale
+            .extra_curves
+            .get("volume")
+            .expect("volume payload");
+        assert!(
+            (vol[9000] - 0.5).abs() < 1e-6,
+            "批量参数保持全局帧基（帧 9000 = 45s 处 0.5），实际 {}",
+            vol[9000]
+        );
+
+        let mut target = TimelineState::default();
+        let merge = merge_project_fragment(
+            &mut target,
+            &fragment,
+            FragmentMergeOptions {
+                anchor_sec: Some(100.0),
+                track_placement: FragmentTrackPlacement::SelectedTracksRelative,
+            },
+        )
+        .unwrap();
+        let pasted = target
+            .clips
+            .iter()
+            .find(|c| c.id == merge.created_clip_ids[0])
+            .cloned()
+            .unwrap();
+        assert!((pasted.start_sec - 100.0).abs() < 1e-9);
+        let root = target.resolve_root_track_id(&pasted.track_id).unwrap();
+        let entry = target.params_by_root_track.get(&root).expect("params");
+        let fp = 0.005f64;
+        let at = |entry: &crate::state::TrackParamsState, sec: f64| {
+            entry
+                .extra_curves
+                .get("volume")
+                .and_then(|c| c.get((sec / fp) as usize))
+                .copied()
+                .unwrap_or(f32::NAN)
+        };
+        assert!(
+            (at(entry, 100.0) - 0.5).abs() < 1e-6,
+            "@100s 期望 0.5，实际 {}",
+            at(entry, 100.0)
+        );
+        assert!(
+            (at(entry, 101.0) - 0.5).abs() < 1e-6,
+            "@101s 期望 0.5，实际 {}",
+            at(entry, 101.0)
+        );
+        assert!(
+            (at(entry, 99.0) - 1.0).abs() < 1e-6,
+            "@99s 期望默认 1.0，实际 {}",
+            at(entry, 99.0)
+        );
+
+        // 同一时间线内复制粘贴（复制语义）：源区间 [45..47] 必须保持不动，
+        // 粘贴区间 [100..102] 写入平移后的曲线。
+        let mut same_tl = tl.clone();
+        let merge2 = merge_project_fragment(
+            &mut same_tl,
+            &fragment,
+            FragmentMergeOptions {
+                anchor_sec: Some(100.0),
+                track_placement: FragmentTrackPlacement::SelectedTracksRelative,
+            },
+        )
+        .unwrap();
+        let pasted2 = same_tl
+            .clips
+            .iter()
+            .find(|c| c.id == merge2.created_clip_ids[0])
+            .cloned()
+            .unwrap();
+        assert!((pasted2.start_sec - 100.0).abs() < 1e-9);
+        let entry2 = same_tl.params_by_root_track.get(&track_id).expect("params");
+        assert!(
+            (at(entry2, 45.0) - 0.5).abs() < 1e-6,
+            "源区间保持：@45s 期望 0.5，实际 {}",
+            at(entry2, 45.0)
+        );
+        assert!(
+            (at(entry2, 100.0) - 0.5).abs() < 1e-6,
+            "粘贴区间写入：@100s 期望 0.5，实际 {}",
+            at(entry2, 100.0)
+        );
     }
 
     #[test]
@@ -727,7 +1125,7 @@ mod tests {
             &fragment,
             FragmentMergeOptions {
                 anchor_sec: Some(0.0),
-                track_placement: FragmentTrackPlacement::SelectedTrackOnly,
+                track_placement: FragmentTrackPlacement::SelectedTracksRelative,
             },
         )
         .unwrap();
@@ -754,7 +1152,9 @@ mod tests {
             .clone();
         source.ensure_params_for_root(&root_id);
         if let Some(entry) = source.params_by_root_track.get_mut(&root_id) {
-            entry.pitch_edit.resize(1600, 61.0);
+            // 0 是"无用户目标"的哨兵：ensure_params_for_root 只把数组撑到工程长度，
+            // 不会填入基线。resize 缩短时也不会写值，必须显式给出这条编辑曲线。
+            entry.pitch_edit = vec![61.0; 1600];
             entry.pitch_edit_user_modified = true;
         }
         let child_id = source
@@ -771,7 +1171,8 @@ mod tests {
             .unwrap()
             .id
             .clone();
-        let fragment = build_clip_fragment(&source, &[clip_id.clone()], "src".into()).unwrap();
+        let fragment =
+            build_clip_fragment(&source, std::slice::from_ref(&clip_id), "src".into()).unwrap();
         assert!(!fragment.linked_params_by_clip[&clip_id]
             .pitch_edit
             .is_empty());
@@ -785,7 +1186,7 @@ mod tests {
             &fragment,
             FragmentMergeOptions {
                 anchor_sec: Some(0.0),
-                track_placement: FragmentTrackPlacement::SelectedTrackOnly,
+                track_placement: FragmentTrackPlacement::SelectedTracksRelative,
             },
         )
         .unwrap();
@@ -866,6 +1267,128 @@ mod tests {
         assert_eq!(target.tracks.len(), 2);
         assert_eq!(merge.imported_clip_count, 2);
         assert!(target.tracks.iter().all(|track| track.parent_id.is_none()));
+        // 第二个源轨道超出目标范围 → 自动新建，且克隆源轨道名。
+        let pasted_second = target
+            .clips
+            .iter()
+            .find(|clip| clip.id == merge.created_clip_ids[1])
+            .unwrap();
+        let second_track = target
+            .tracks
+            .iter()
+            .find(|track| track.id == pasted_second.track_id)
+            .unwrap();
+        assert_eq!(second_track.name, "Sibling");
+    }
+
+    #[test]
+    fn relative_paste_follows_display_order_not_vec_order() {
+        // 拖动重排后 Vec 顺序 ≠ 显示顺序：映射必须按显示顺序（DFS），
+        // 否则多轨数据会贴错轨道。
+        let mut target = target_with_swapped_display_order();
+        let display = display_track_order(&target);
+        assert_ne!(
+            display,
+            target
+                .tracks
+                .iter()
+                .map(|t| t.id.clone())
+                .collect::<Vec<_>>(),
+            "前置条件：显示顺序与 Vec 顺序不同"
+        );
+        // 选中显示序列末尾的轨道（Vec 下标 1、显示下标 2）。
+        let selected = display[2].clone();
+        target.selected_track_id = Some(selected.clone());
+
+        let source = timeline_with_child();
+        let ids: Vec<String> = source
+            .clips
+            .iter()
+            .filter(|clip| clip.name == "a" || clip.name == "b")
+            .map(|clip| clip.id.clone())
+            .collect();
+        let fragment = build_clip_fragment(&source, &ids, "src".into()).unwrap();
+
+        let existing_ids: Vec<String> = target.tracks.iter().map(|t| t.id.clone()).collect();
+        let merge = merge_project_fragment(
+            &mut target,
+            &fragment,
+            FragmentMergeOptions {
+                anchor_sec: Some(0.0),
+                track_placement: FragmentTrackPlacement::SelectedTracksRelative,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(merge.imported_clip_count, 2);
+        let first = target
+            .clips
+            .iter()
+            .find(|clip| clip.id == merge.created_clip_ids[0])
+            .unwrap();
+        assert_eq!(first.track_id, selected, "首段贴到选中轨道");
+        let second = target
+            .clips
+            .iter()
+            .find(|clip| clip.id == merge.created_clip_ids[1])
+            .unwrap();
+        // 显示顺序中选中轨道之后没有轨道 → 新建，而不是 Vec 顺序里的下一轨。
+        assert!(
+            !existing_ids.contains(&second.track_id),
+            "目标不足时新建轨道，而非映射到 Vec 顺序错位的既有轨道"
+        );
+    }
+
+    #[test]
+    fn auto_created_tracks_extend_below_display_order() {
+        let source = timeline_with_child();
+        let all_ids: Vec<String> = source.clips.iter().map(|clip| clip.id.clone()).collect();
+        let fragment = build_clip_fragment(&source, &all_ids, "src".into()).unwrap();
+
+        let mut target = TimelineState::default();
+        target.selected_track_id = Some(target.tracks[0].id.clone());
+        let merge = merge_project_fragment(
+            &mut target,
+            &fragment,
+            FragmentMergeOptions {
+                anchor_sec: Some(0.0),
+                track_placement: FragmentTrackPlacement::SelectedTracksRelative,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(merge.imported_clip_count, 3);
+        assert_eq!(target.tracks.len(), 3, "1 个既有轨道 + 2 个自动新建");
+        let mut ordered: Vec<&crate::state::Track> = target.tracks.iter().collect();
+        ordered.sort_by_key(|track| track.order);
+        let names: Vec<&str> = ordered.iter().map(|track| track.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Main", "Child", "Sibling"],
+            "新建轨道按显示顺序铺在下方"
+        );
+        assert!(ordered.iter().all(|track| track.parent_id.is_none()));
+        // 每个新建轨道的 order 都严格大于前一轨道（不与既有 order 冲突）。
+        for pair in ordered.windows(2) {
+            assert!(pair[1].order > pair[0].order);
+        }
+        // 每个源 clip 落在与源轨道同名的目标轨道上。
+        for clip in &target.clips {
+            let track_name = target
+                .tracks
+                .iter()
+                .find(|track| track.id == clip.track_id)
+                .unwrap()
+                .name
+                .as_str();
+            let expected = match clip.name.as_str() {
+                "a" => "Main",
+                "b" => "Child",
+                "c" => "Sibling",
+                other => panic!("unexpected pasted clip name: {other}"),
+            };
+            assert_eq!(track_name, expected, "clip {} 贴到对应轨道", clip.name);
+        }
     }
 
     #[test]

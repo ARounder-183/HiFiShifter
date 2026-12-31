@@ -1,13 +1,44 @@
 import { createAsyncThunk } from "@reduxjs/toolkit";
 import { webApi } from "../../../services/webviewApi";
-import type { TimelineState } from "../../../types/api";
+import { fetchTimeline } from "./transportThunks";
+import type {
+    TimelineState,
+    SilenceDetectOptionsPayload,
+    SilenceAnalyzeResult,
+    RemoveSilenceResult,
+} from "../../../types/api";
 import type { ClipTemplate } from "../sessionTypes";
 import { waveformMipmapStore } from "../../../utils/waveformMipmapStore";
 import { computePasteEndSec, type PasteEndClipLike } from "../pastePlayhead";
+import { invokeErrorCode, invokeErrorKind, backendDetail } from "../../../services/invoke";
 
 // 注意：这个 thunk 依赖 SessionState（目前仍然在 sessionSlice.ts 内部定义），
 // 我们在此处用 type-only import，避免运行时循环依赖。
 import type { SessionState } from "../sessionSlice";
+
+/**
+ * 片段编辑失败的 `rejectWithValue` 载荷。
+ *
+ * 【为什么必须在这里取出后端原文】`createAsyncThunk` 默认用 RTK 的
+ * `miniSerializeError` 序列化失败的 Promise —— 它只复制 `name` / `message` /
+ * `stack` / `code` 四个**字符串**属性，而插件错误的真话在 `cause` 里、
+ * 分类在 `kind` 里（数字 `code` 也会因为不是字符串被丢掉）。
+ * 结果下游只能看到 `Backend invoke failed: plugin:set_clip_state`，
+ * 按文案分类的白名单永远匹配不到 —— 见 `features/session/clipEditFailure.ts`。
+ */
+export function clipEditRejection(error: unknown): {
+    message: string;
+    kind: "terminal" | "transient";
+    code: number | null;
+    detail: string | undefined;
+} {
+    return {
+        message: error instanceof Error ? error.message : String(error),
+        kind: invokeErrorKind(error),
+        code: invokeErrorCode(error),
+        detail: backendDetail(error),
+    };
+}
 
 export const addTrackRemote = createAsyncThunk(
     "session/addTrackRemote",
@@ -18,12 +49,32 @@ export const addTrackRemote = createAsyncThunk(
     },
 );
 
+export const resetCaptureArrangementRemote = createAsyncThunk(
+    "session/resetCaptureArrangementRemote",
+    async () => webApi.resetCaptureArrangement(),
+);
+
 export const removeTrackRemote = createAsyncThunk(
     "session/removeTrackRemote",
     async (trackId: string) => {
         return webApi.removeTrack(trackId);
     },
 );
+
+/**
+ * 新建一条**宿主**轨道（插件专属）。
+ *
+ * 【为什么单独一个 thunk】`addTrackRemote` 走 `add_track` —— 建的是插件自己的
+ * 轨道，在插件模式下被 `pluginAllowsAction` 的 `track.*` 规则挡掉。这条走
+ * `create_host_track`：建 REAPER 轨道、插在**本实例能看到的最下方轨道之后**、
+ * 并挂上 HiFiShifter 作为首个 FX。两者语义不同，不能共用一个命令名。
+ *
+ * 新建的轨道**没有音频**，所以新 FX 实例暂时是空的；调用方负责把这件事告诉用户
+ * （并提供"导入音频到这条轨道"的后续动作）。
+ */
+export const createHostTrackRemote = createAsyncThunk("session/createHostTrackRemote", async () => {
+    return webApi.createHostTrack();
+});
 
 export const duplicateTrackRemote = createAsyncThunk(
     "session/duplicateTrackRemote",
@@ -242,66 +293,111 @@ export const removeClipsRemote = createAsyncThunk(
     },
 );
 
+// 关闭间隙（Close Gaps）：位移完全在后端计算（含“锁定参数线”联动），
+// 前端只传轨道 id 与右键点击位置。
+export const closeTrackGapsRemote = createAsyncThunk(
+    "session/closeTrackGapsRemote",
+    async (payload: { trackId: string; fromSec: number }) => {
+        return webApi.closeTrackGaps(payload.trackId, payload.fromSec);
+    },
+);
+
+// 静音检测（干跑）：供设置对话框实时预览，不修改任何状态。
+export const analyzeSilenceRemote = createAsyncThunk(
+    "session/analyzeSilenceRemote",
+    async (payload: { clipIds: string[]; options: SilenceDetectOptionsPayload }) => {
+        return (await webApi.analyzeClipSilence(
+            payload.clipIds,
+            payload.options,
+        )) as SilenceAnalyzeResult;
+    },
+);
+
+// 静音切除：后端单命令完成“切分 → 删除 → 闭合 → 切边淡化”（单次撤销）。
+export const removeSilenceRemote = createAsyncThunk(
+    "session/removeSilenceRemote",
+    async (payload: { clipIds: string[]; options: SilenceDetectOptionsPayload }) => {
+        return (await webApi.removeClipSilence(
+            payload.clipIds,
+            payload.options,
+        )) as RemoveSilenceResult;
+    },
+);
+
 export const moveClipRemote = createAsyncThunk(
     "session/moveClipRemote",
-    async (payload: {
-        clipId: string;
-        startSec: number;
-        trackId?: string;
-        moveLinkedParams?: boolean;
-    }) => {
-        return webApi.moveClip(payload);
+    async (
+        payload: {
+            clipId: string;
+            startSec: number;
+            trackId?: string;
+            moveLinkedParams?: boolean;
+        },
+        { rejectWithValue },
+    ) => {
+        try {
+            return await webApi.moveClip(payload);
+        } catch (error) {
+            return rejectWithValue(clipEditRejection(error));
+        }
     },
 );
 
 export const moveClipsRemote = createAsyncThunk(
     "session/moveClipsRemote",
-    async (payload: {
-        moves: Array<{
-            clipId: string;
-            startSec: number;
-            trackId?: string;
-        }>;
-        moveLinkedParams?: boolean;
-    }) => {
-        return webApi.moveClips(payload);
+    async (
+        payload: {
+            moves: Array<{
+                clipId: string;
+                startSec: number;
+                trackId?: string;
+                /** 自动交叉淡化目标值（与几何同一次命令落盘）。 */
+                autoFadeInSec?: number;
+                autoFadeOutSec?: number;
+            }>;
+            moveLinkedParams?: boolean;
+        },
+        { rejectWithValue },
+    ) => {
+        try {
+            return await webApi.moveClips(payload);
+        } catch (error) {
+            return rejectWithValue(clipEditRejection(error));
+        }
     },
 );
 
+/**
+ * 载荷类型只有一处定义：`services/api/timeline.ts` 里的命令签名。
+ *
+ * 【为什么不再手抄一份】这里曾把字段表抄了一遍，于是 `ClipStatePatch` 把裸
+ * `gain` 改名 `take_gain` 时，API 层改了、thunk 层没改 —— 类型检查依旧全绿，
+ * 直到有人真的走这条路径才在运行期发现。派生类型让"改名"永远是一处改动。
+ */
+type SetClipStatePayload = Parameters<typeof webApi.setClipState>[0];
+export type SetClipsStateBulkPayload = Parameters<typeof webApi.setClipsStateBulk>[0] & {
+    /**
+     * 这次调用是**手势提交**（而不是逐帧预览）。
+     *
+     * 【为什么它必须存在】批量 clip 补丁的回包是**手势提交的权威快照**，但旧实现
+     * 与逐帧预览共用同一条闸门：提交发出时交互锁还没释放，回包于是被"手势进行中"
+     * 推迟；等 `endKernelGestureInteraction` 在 `.finally` 里释放锁时，那份载荷
+     * 才被落地 —— 而它并不总是全量时间线。一次形状不符就是一次永久卡死。
+     *
+     * 标了它之后，回包**当场落地**（`force: true` 只跳过手势闸门，版本仲裁照旧），
+     * "提交回包被推迟 → 再落地"这条路径在提交上根本不会被走到。
+     */
+    settlesGesture?: boolean;
+};
+
 export const setClipStateRemote = createAsyncThunk(
     "session/setClipStateRemote",
-    async (payload: {
-        clipId: string;
-        name?: string;
-        color?: string;
-        startSec?: number;
-        lengthSec?: number;
-        gain?: number;
-        muted?: boolean;
-        sourceStartSec?: number;
-        sourceEndSec?: number;
-        playbackRate?: number;
-        clipPlaybackRate?: number;
-        reversed?: boolean;
-        loopEnabled?: boolean;
-        snapOffsetSec?: number;
-        fadeInSec?: number;
-        fadeOutSec?: number;
-        fadeInShape?: number;
-        fadeOutShape?: number;
-        fadeInDir?: number;
-        fadeOutDir?: number;
-        autoFadeInSec?: number;
-        autoFadeOutSec?: number;
-        formantMorph?: {
-            enabled: boolean;
-            targetF1Hz: number;
-            targetF2Hz: number;
-            strength: number;
-        };
-        checkpoint?: boolean;
-    }) => {
-        return webApi.setClipState(payload);
+    async (payload: SetClipStatePayload, { rejectWithValue }) => {
+        try {
+            return await webApi.setClipState(payload);
+        } catch (error) {
+            return rejectWithValue(clipEditRejection(error));
+        }
     },
 );
 
@@ -366,6 +462,56 @@ export const setClipTakeReversedRemote = createAsyncThunk(
     },
 );
 
+export const setClipTakeChannelModeRemote = createAsyncThunk(
+    "session/setClipTakeChannelModeRemote",
+    async (
+        payload: {
+            clipId: string;
+            takeId: string;
+            channelMode: number;
+            checkpoint?: boolean;
+        },
+        { dispatch, rejectWithValue },
+    ) => {
+        let result: Awaited<ReturnType<typeof webApi.setClipTakeChannelMode>>;
+        try {
+            result = await webApi.setClipTakeChannelMode(payload);
+        } catch (err) {
+            // 自愈：IPC 断链（如命令漏映射）时乐观更新已生效，必须拉权威
+            // 时间线回滚，否则"波形变了、后端从未收到"的状态分叉会一直留存。
+            void dispatch(fetchTimeline());
+            throw err;
+        }
+        if (!result.ok) {
+            void dispatch(fetchTimeline());
+            return rejectWithValue(result);
+        }
+        return result;
+    },
+);
+
+export const scanAndConvertFakeStereoRemote = createAsyncThunk(
+    "session/scanAndConvertFakeStereoRemote",
+    async (payload: { clipIds?: string[]; dryRun?: boolean }, { dispatch, rejectWithValue }) => {
+        let result: Awaited<ReturnType<typeof webApi.scanAndConvertFakeStereo>>;
+        try {
+            result = await webApi.scanAndConvertFakeStereo(payload);
+        } catch (err) {
+            void dispatch(fetchTimeline());
+            throw err;
+        }
+        // 扫描本身只报告；只有实扫（dryRun 缺省）才改动了时间轴。后端整批只打
+        // 一个撤销步，前端因此不做逐条乐观更新，直接拉权威时间线对齐。
+        if (!payload.dryRun) {
+            void dispatch(fetchTimeline());
+        }
+        if (!result.ok) {
+            return rejectWithValue(result);
+        }
+        return result;
+    },
+);
+
 export const addClipTakeFromMediaRemote = createAsyncThunk(
     "session/addClipTakeFromMediaRemote",
     async (payload: {
@@ -380,46 +526,41 @@ export const addClipTakeFromMediaRemote = createAsyncThunk(
 
 export const setClipsStateBulkRemote = createAsyncThunk(
     "session/setClipsStateBulkRemote",
-    async (payload: {
-        updates: Array<{
-            clipId: string;
-            gain?: number;
-            muted?: boolean;
-            startSec?: number;
-            lengthSec?: number;
-            sourceStartSec?: number;
-            sourceEndSec?: number;
-            snapOffsetSec?: number;
-            clipPlaybackRate?: number;
-            fadeInSec?: number;
-            fadeOutSec?: number;
-            fadeInShape?: number;
-            fadeInDir?: number;
-            fadeOutShape?: number;
-            fadeOutDir?: number;
-            autoFadeInSec?: number;
-            autoFadeOutSec?: number;
-            reversed?: boolean;
-            loopEnabled?: boolean;
-        }>;
-        checkpoint?: boolean;
-    }) => {
-        return webApi.setClipsStateBulk(payload);
+    async (payload: SetClipsStateBulkPayload, { rejectWithValue }) => {
+        try {
+            return await webApi.setClipsStateBulk(payload);
+        } catch (error) {
+            return rejectWithValue(clipEditRejection(error));
+        }
     },
 );
 
 export const pasteTimelineClipboardRemote = createAsyncThunk(
     "session/pasteTimelineClipboardRemote",
-    async (mode: "selected" | "new_tracks" | undefined, { rejectWithValue }) => {
+    async (mode: "selected" | "new_tracks" | undefined, { rejectWithValue, getState }) => {
+        // 在发起粘贴前捕获现有 clip id 集合：await 期间其他 thunk 的
+        // fulfilled 可能已把新 clip 写进 state，事后 diff 兜底会得到空集。
+        const beforeClipIds = new Set(
+            (getState() as { session: SessionState }).session.clips.map((c) => c.id),
+        );
         const result = await webApi.pasteTimelineClipboard(mode);
         if (!result?.ok) {
             return rejectWithValue(result?.error ?? "paste_timeline_clipboard_failed");
         }
-        const createdClipIds = Array.isArray(result.created_clip_ids)
+        // 剪贴板无 HiFiShifter 数据时后端会回退到 REAPERMedia 粘贴，其载荷
+        // 现在同样携带 created_clip_ids；这里对缺失该字段的载荷以前后 diff
+        // 兜底，保证"选中新 Clip + 光标跳末尾"两条需求在任何路径都生效。
+        const rawCreated = Array.isArray(result.created_clip_ids)
             ? result.created_clip_ids
             : Array.isArray((result as { createdClipIds?: string[] }).createdClipIds)
               ? ((result as { createdClipIds?: string[] }).createdClipIds as string[])
               : [];
+        let createdClipIds = rawCreated.filter((id): id is string => typeof id === "string");
+        if (createdClipIds.length === 0) {
+            createdClipIds = ((result as { clips?: Array<{ id?: string }> }).clips ?? [])
+                .map((c) => c.id)
+                .filter((id): id is string => !!id && !beforeClipIds.has(id));
+        }
         // 粘贴产生 Clip 后，把播放光标跳到所有新 Clip 中最靠右的结束位置，
         // 并同步后端 transport，保证前后端一致。
         let pasteEndSec: number | null = null;

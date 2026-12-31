@@ -1,0 +1,31 @@
+# The optional Headless CLI package.
+#
+# [Why its own package] The user asked for the Headless CLI to be an install-time choice in
+# every channel. A Debian package has no checkboxes, so the optional component is a separate
+# package which hifishifter recommends (installed by default, removable independently).
+#
+# [Why the command is hifs, not hfs] Debian/Ubuntu's hfsutils owns /usr/bin/hfs.
+# Shipping the same path would make dpkg refuse to unpack this package; hifs is the
+# unambiguous HiFiShifter CLI name.
+
+name: hifs
+arch: ${HFS_PKG_ARCH}
+platform: linux
+version: ${HFS_PKG_VERSION}
+release: ${HFS_PKG_RELEASE}
+section: sound
+priority: optional
+maintainer: ${HFS_PKG_MAINTAINER}
+vendor: HiFiShifter
+homepage: ${HFS_PKG_HOMEPAGE}
+license: MIT
+description: |
+    The HiFiShifter Headless CLI command line (hifs): scripted editing, batch
+    processing and MCP automation without opening the app. It shares the application's
+    runtime libraries and model library; install hifishifter alongside it.
+depends:
+    - hifishifter (= ${HFS_PKG_VERSION})
+overrides:
+    rpm:
+        depends:
+            - hifishifter = ${HFS_PKG_VERSION}

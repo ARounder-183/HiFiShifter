@@ -1,665 +1,289 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Flex, Text, IconButton, Select, Slider, TextField, ScrollArea } from "@radix-ui/themes";
+// 文件浏览器复用 App 界面；插件原生目录选择失败也要显示原因。
+// 列表/搜索、选择、菜单、拖拽分别拆到 fileBrowserPanel/ 下的 hook。
+import React, { useCallback, useMemo } from "react";
+import { Flex, IconButton, TextField } from "@radix-ui/themes";
 import {
-    Cross2Icon,
-    FileIcon,
-    MagnifyingGlassIcon,
-    ReloadIcon,
+    ChevronDownIcon,
+    ChevronLeftIcon,
+    ChevronRightIcon,
     ChevronUpIcon,
-    SpeakerLoudIcon,
+    Cross2Icon,
+    GearIcon,
+    MagnifyingGlassIcon,
     PlayIcon,
-    StopIcon,
+    ReloadIcon,
+    SpeakerLoudIcon,
+    StarIcon,
 } from "@radix-ui/react-icons";
-import { useAppDispatch, useAppSelector } from "../../app/hooks";
-import type { RootState } from "../../app/store";
-import { useI18n } from "../../i18n/I18nProvider";
 import {
-    loadDirectory,
     setPreviewVolume,
-    setPreviewingFile,
     setSearchQuery,
-    setVisible,
     searchFilesRecursive,
     toggleRegex,
-    setSortMode,
-    toggleAudioOnly,
-    type SortMode,
 } from "../../features/fileBrowser/fileBrowserSlice";
-import { audioPreview } from "../../features/fileBrowser/audioPreview";
-import { fileBrowserApi, type FileEntry } from "../../services/api/fileBrowser";
-import { applySelectWheelChange } from "../../utils/selectWheel";
-import { isPrimaryModifierDown } from "../../utils/platform";
-
-/** 支持的音频与视频媒体扩展名（视频按音轨导入） */
-const AUDIO_EXTENSIONS = new Set([
-    "wav",
-    "mp3",
-    "flac",
-    "ogg",
-    "oga",
-    "opus",
-    "aac",
-    "m4a",
-    "aif",
-    "aiff",
-    "wma",
-    "ac3",
-    "eac3",
-    "ape",
-    "wv",
-    "mp2",
-    "mpa",
-    "dts",
-    "amr",
-    "mp4",
-    "m4v",
-    "mov",
-    "mkv",
-    "webm",
-    "avi",
-    "flv",
-    "wmv",
-    "ts",
-    "mts",
-    "m2ts",
-    "vob",
-    "mpg",
-    "mpeg",
-    "3gp",
-    "3g2",
-    "ogv",
-    "rm",
-    "rmvb",
-]);
-/** 支持的 MIDI 文件扩展名（可拖拽导入到时间轴或参数编辑器） */
-const MIDI_EXTENSIONS = new Set(["mid", "midi"]);
+import { fileBrowserSearchRequest } from "../../features/fileBrowser/fileBrowserSearchOptions";
+import {
+    rowDensityOf,
+    type FileBrowserViewOptions,
+} from "../../features/fileBrowser/fileBrowserViewOptions";
+import {
+    persistUiSettings,
+    setFileBrowserView,
+    setSearchSettings,
+    setSearchSettingsDialogOpen,
+} from "../../features/session/sessionSlice";
+import type { FileEntry } from "../../services/api/fileBrowser";
+import { SearchTranslitToggle } from "./search/SearchTranslitToggle";
+import { PanelToolbar, PanelToolbarButton } from "./shared/PanelToolbar";
+import {
+    AppContextMenu,
+    AppDialog,
+    AppEmptyState,
+    AppIconButton,
+    AppSelect,
+    AppSlider,
+    AppSliderReadout,
+} from "../../ui";
+import { DockInlineRename } from "../dock/DockInlineRename";
+import { FileEntryRow } from "./fileBrowser/FileEntryRow";
+import { formatModified, formatSize } from "./fileBrowser/formatFile";
+import { FileKindIcon, FolderIcon, MediaIcon } from "./fileBrowser/fileIcons";
+import { FilePropertiesDialog } from "./fileBrowser/FilePropertiesDialog";
+import { FileBrowserViewOptionsDialog } from "./fileBrowser/FileBrowserViewOptionsDialog";
+import { useFileBrowserListing } from "./fileBrowserPanel/useFileBrowserListing";
+import { useFileBrowserSelection } from "./fileBrowserPanel/useFileBrowserSelection";
+import { useFileBrowserActions } from "./fileBrowserPanel/useFileBrowserActions";
+import { useFileBrowserDrag } from "./fileBrowserPanel/useFileBrowserDrag";
 
 /**
- * 支持的工程文件扩展名（可拖拽导入；备份文件如 .hshp-bak 不在其中，
- * 无需高亮）。注意 FileEntry.extension 是最后一个点后的完整后缀，
- * 因此 "proj.hshp-bak" 的 extension 为 "hshp-bak"，天然不会误命中。
+ * fileBrowserSlice 写入 `fb.error` 的兜底文案 → i18n 键。
+ *
+ * slice 里的字面量是运输格式（与 session 的 status 通道同一架构）：真正展示在
+ * 「加载目录出错：」之后时按当前语言取词；后端 / 运行时的真实错误消息（err.message）
+ * 不在表内，原样保留诊断信息。
  */
-const PROJECT_EXTENSIONS = new Set(["hshp", "hsp", "rpp", "vshp", "vsp"]);
-
-const SORT_MODE_OPTIONS: SortMode[] = ["name", "date", "size"];
-
-function isAudioFile(entry: FileEntry): boolean {
-    return !entry.isDir && !!entry.extension && AUDIO_EXTENSIONS.has(entry.extension);
-}
-
-function isMidiFile(entry: FileEntry): boolean {
-    return !entry.isDir && !!entry.extension && MIDI_EXTENSIONS.has(entry.extension);
-}
-
-/** 工程文件（HiFiShifter / Reaper / VocalShifter 工程）。 */
-function isProjectFile(entry: FileEntry): boolean {
-    return !entry.isDir && !!entry.extension && PROJECT_EXTENSIONS.has(entry.extension);
-}
-
-/**
- * 可拖拽的文件：音频/视频（拖入时间轴）+ MIDI（拖入时间轴或参数编辑器）
- * + 工程文件（拖入时间轴弹出 打开/导入 操作）。
- */
-function isDraggableFile(entry: FileEntry): boolean {
-    return isAudioFile(entry) || isMidiFile(entry) || isProjectFile(entry);
-}
-
-const VIDEO_EXTENSIONS = new Set([
-    "mp4",
-    "m4v",
-    "mov",
-    "mkv",
-    "webm",
-    "avi",
-    "flv",
-    "wmv",
-    "ts",
-    "mts",
-    "m2ts",
-    "vob",
-    "mpg",
-    "mpeg",
-    "3gp",
-    "3g2",
-    "ogv",
-    "rm",
-    "rmvb",
-]);
-
-function isVideoFile(entry: FileEntry): boolean {
-    return isAudioFile(entry) && !!entry.extension && VIDEO_EXTENSIONS.has(entry.extension);
-}
-
-/** 格式化文件大小 */
-function formatSize(bytes: number | null): string {
-    if (bytes == null) return "";
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-/** 文件夹图标 SVG */
-function FolderIcon({ className }: { className?: string }) {
-    return (
-        <svg width="14" height="14" viewBox="0 0 15 15" fill="none" className={className}>
-            <path
-                d="M1 3.5C1 3.22386 1.22386 3 1.5 3H5.29289L6.64645 4.35355C6.74021 4.44732 6.86739 4.5 7 4.5H13.5C13.7761 4.5 14 4.72386 14 5V12.5C14 12.7761 13.7761 13 13.5 13H1.5C1.22386 13 1 12.7761 1 12.5V3.5Z"
-                fill="currentColor"
-            />
-        </svg>
-    );
-}
-
-/** 视频媒体图标 SVG */
-function VideoIcon({ className }: { className?: string }) {
-    return (
-        <svg width="14" height="14" viewBox="0 0 15 15" fill="none" className={className}>
-            <rect
-                x="1.5"
-                y="2.5"
-                width="12"
-                height="10"
-                rx="1.5"
-                stroke="currentColor"
-                strokeWidth="1.2"
-            />
-            <path d="M6 5.5V9.5L9.5 7.5L6 5.5Z" fill="currentColor" />
-        </svg>
-    );
-}
-
-/** 音频文件图标 SVG */
-function AudioIcon({ className }: { className?: string }) {
-    return (
-        <svg width="14" height="14" viewBox="0 0 15 15" fill="none" className={className}>
-            <path
-                d="M7.5 0.75L7.5 14.25M10.5 3L10.5 12M4.5 3L4.5 12M13.5 5.5L13.5 9.5M1.5 5.5L1.5 9.5"
-                stroke="currentColor"
-                strokeWidth="1.2"
-                strokeLinecap="round"
-            />
-        </svg>
-    );
-}
-
-/** MIDI 文件图标 SVG（双音符） */
-function MidiIcon({ className }: { className?: string }) {
-    return (
-        <svg width="14" height="14" viewBox="0 0 15 15" fill="none" className={className}>
-            <path
-                d="M5 2.5V9.5M5 9.5C5 8.39543 4.10457 7.5 3 7.5C1.89543 7.5 1 8.39543 1 9.5C1 10.6046 1.89543 11.5 3 11.5C4.10457 11.5 5 10.6046 5 9.5ZM12.5 3.5V9.5M12.5 9.5C12.5 8.39543 11.6046 7.5 10.5 7.5C9.39543 7.5 8.5 8.39543 8.5 9.5C8.5 10.6046 9.39543 11.5 10.5 11.5C11.6046 11.5 12.5 10.6046 12.5 9.5Z"
-                stroke="currentColor"
-                strokeWidth="1.2"
-                strokeLinecap="round"
-            />
-            <path d="M5 2.5L12.5 1" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-        </svg>
-    );
-}
-
-/** 工程文件图标 SVG（文档 + 星标），用于高亮 hshp/hsp/rpp/vshp/vsp。 */
-function ProjectIcon({ className }: { className?: string }) {
-    return (
-        <svg width="14" height="14" viewBox="0 0 15 15" fill="none" className={className}>
-            <path
-                d="M2.5 1.5H6.5L9 4V13.5H2.5V1.5Z"
-                stroke="currentColor"
-                strokeWidth="1.2"
-                strokeLinejoin="round"
-            />
-            <path d="M6.5 1.5V4H9" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
-            <path
-                d="M7.75 6.75L8.36 8.02L9.75 8.18L8.72 9.14L8.96 10.52L7.75 9.84L6.54 10.52L6.78 9.14L5.75 8.18L7.14 8.02L7.75 6.75Z"
-                fill="currentColor"
-            />
-        </svg>
-    );
-}
+const FB_ERROR_KEY: Record<string, string> = {
+    "Failed to load directory": "fb_error_load_directory",
+    "Search failed": "fb_error_search_failed",
+    "Unknown error": "fb_error_unknown",
+};
 
 export const FileBrowserPanel: React.FC = () => {
-    const dispatch = useAppDispatch();
-    const { t } = useI18n();
-    const tAny = t as (key: string) => string;
-    const fb = useAppSelector((state: RootState) => state.fileBrowser);
-    const searchInputRef = useRef<HTMLInputElement>(null);
-    const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const listing = useFileBrowserListing();
+    const selection = useFileBrowserSelection(listing);
+    const actions = useFileBrowserActions(listing, selection);
+    const drag = useFileBrowserDrag(listing, selection);
 
-    // 清除 debounce
-    useEffect(
-        () => () => {
-            if (debounceRef.current) clearTimeout(debounceRef.current);
+    const {
+        dispatch,
+        t,
+        tf,
+        tVars,
+        plural,
+        number,
+        fb,
+        searchSettings,
+        view,
+        searchInputRef,
+        debounceRef,
+        searchOptions,
+        formatMatchReason,
+        canGoBack,
+        canGoForward,
+        goBack,
+        goForward,
+        handleParentDir,
+        handleOpenFolder,
+        handleRefresh,
+        navigateTo,
+        handleEnterDir,
+        isSearchMode,
+        trimmedSearchQuery,
+        hasRegexError,
+        isComputerLevel,
+        displayEntries,
+        getRelativeDirHint,
+    } = listing;
+    const {
+        selectedPaths,
+        activeIndex,
+        registerRowRef,
+        listScrollRef,
+        listWindow,
+        handleListScroll,
+        handleRowFocus,
+        handleRowClick,
+        reserveSecondLine,
+        handleListKeyDown,
+    } = selection;
+    const {
+        propertiesEntry,
+        setPropertiesEntry,
+        viewOptionsOpen,
+        setViewOptionsOpen,
+        deleteRequest,
+        setDeleteRequest,
+        editing,
+        setEditing,
+        pathDraft,
+        setPathDraft,
+        transientError,
+        menu,
+        setMenu,
+        panelRootRef,
+        handlePanelPointerDown,
+        handlePanelMouseDown,
+        handlePanelKeyDown,
+        handleRowContextMenu,
+        handleBackgroundContextMenu,
+        locationsButtonRef,
+        locationsAt,
+        setLocationsAt,
+        locationItems,
+        handleRenameCommit,
+        handleNewFolderCommit,
+        handleDelete,
+        menuItems,
+    } = actions;
+    const { dragState, ghostRef, handlePointerDownForDrag } = drag;
+
+    // 列表真正渲染出条目时，容器才承担 listbox 语义（加载/错误/空态不是列表）。
+    const showEntries =
+        !fb.loading &&
+        !fb.error &&
+        !!fb.currentPath &&
+        !(isSearchMode && fb.searchLoading) &&
+        displayEntries.length > 0;
+
+    // roving tabindex 的起点：尚无活动行时首行可 Tab 进入。
+    const tabbableIndex = activeIndex >= 0 ? activeIndex : 0;
+
+    const detailTextOf = useCallback(
+        (entry: FileEntry): string | undefined => {
+            if (view.detailsColumn === "none" || entry.isDir) return undefined;
+            if (view.detailsColumn === "date") return formatModified(entry.modifiedTime);
+            return formatSize(entry.size);
         },
-        [],
+        [view.detailsColumn],
     );
 
-    // 预览音量同步
-    useEffect(() => {
-        audioPreview.setVolume(fb.previewVolume);
-    }, [fb.previewVolume]);
-
-    // 组件挂载时，如果有上次的路径，自动加载
-    useEffect(() => {
-        if (fb.currentPath && fb.entries.length === 0 && !fb.loading) {
-            void dispatch(loadDirectory(fb.currentPath));
+    /*
+     * 状态行的数量按**当前语系**格式化（`20,000` 而不是 `20000`）。
+     */
+    const statusText = useMemo(() => {
+        const parts = [plural("fb_status_items", displayEntries.length)];
+        if (selectedPaths.size > 0) {
+            parts.push(tVars("fb_status_selected", { count: number(selectedPaths.size) }));
         }
-    }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-    // 根据搜索模式决定展示配表
-    const isSearchMode = fb.searchQuery.trim().length > 0;
-    const trimmedSearchQuery = fb.searchQuery.trim();
-
-    const hasRegexError = useMemo(() => {
-        if (!isSearchMode || !fb.regexEnabled || !trimmedSearchQuery) {
-            return false;
-        }
-        try {
-            // Validate regex and let UI display an explicit error.
-            void new RegExp(trimmedSearchQuery, "i");
-            return false;
-        } catch {
-            return true;
-        }
-    }, [isSearchMode, fb.regexEnabled, trimmedSearchQuery]);
-
-    // 客户端正则过滤（仅在搜索模式且 regexEnabled 时）
-    const regexFilteredEntries = useMemo(() => {
-        const rawEntries = isSearchMode ? (fb.searchResults ?? []) : fb.entries;
-        if (!isSearchMode || !fb.regexEnabled || !trimmedSearchQuery) {
-            return rawEntries;
-        }
-        try {
-            const re = new RegExp(trimmedSearchQuery, "i");
-            return rawEntries.filter((e) => re.test(e.name));
-        } catch {
-            return [];
-        }
-    }, [isSearchMode, fb.entries, fb.searchResults, fb.regexEnabled, trimmedSearchQuery]);
-
-    // 音频过滤
-    const audioFilteredEntries = useMemo(() => {
-        if (!fb.audioOnly) return regexFilteredEntries;
-        // “仅显示媒体文件”：音频/视频 + MIDI（MIDI 可导入时间轴/参数编辑器）。
-        return regexFilteredEntries.filter((e) => e.isDir || isAudioFile(e) || isMidiFile(e));
-    }, [regexFilteredEntries, fb.audioOnly]);
-
-    // 排序
-    const displayEntries = useMemo(() => {
-        const sorted = [...audioFilteredEntries];
-        switch (fb.sortMode) {
-            case "name":
-                sorted.sort((a, b) => a.name.localeCompare(b.name));
-                break;
-            case "date":
-                sorted.sort((a, b) => (b.modifiedTime ?? 0) - (a.modifiedTime ?? 0));
-                break;
-            case "size":
-                sorted.sort((a, b) => (b.size ?? 0) - (a.size ?? 0));
-                break;
-        }
-        // 目录始终排在前面
-        sorted.sort((a, b) => (a.isDir === b.isDir ? 0 : a.isDir ? -1 : 1));
-        return sorted;
-    }, [audioFilteredEntries, fb.sortMode]);
-
-    // 计算展示相对路径（搜索模式下显示文件所在目录）
-    function getRelativeDirHint(fullPath: string): string {
-        const normalFull = fullPath.replace(/\\/g, "/");
-        const normalBase = fb.currentPath.replace(/\\/g, "/").replace(/\/$/, "");
-        if (normalFull.toLowerCase().startsWith(normalBase.toLowerCase() + "/")) {
-            const rel = normalFull.slice(normalBase.length + 1);
-            const lastSlash = rel.lastIndexOf("/");
-            return lastSlash >= 0 ? rel.slice(0, lastSlash) : "";
-        }
-        return "";
-    }
-
-    // 选择文件夹（通过后端 rfd dialog）
-    const handleOpenFolder = useCallback(async () => {
-        try {
-            const result = await fileBrowserApi.pickDirectory();
-            if (result.ok && !result.canceled && result.path) {
-                void dispatch(loadDirectory(result.path));
-            }
-        } catch {
-            // 忽略错误
-        }
-    }, [dispatch]);
-
-    // 刷新当前目录
-    const handleRefresh = useCallback(() => {
-        if (fb.currentPath) {
-            void dispatch(loadDirectory(fb.currentPath));
-        }
-    }, [dispatch, fb.currentPath]);
-
-    // 返回上级目录
-    const handleParentDir = useCallback(() => {
-        if (!fb.currentPath) return;
-        // 处理 Windows 和 Unix 路径
-        const normalized = fb.currentPath.replace(/\\/g, "/");
-        const parts = normalized.split("/").filter(Boolean);
-        if (parts.length <= 1) return; // 已经是根目录
-        parts.pop();
-        // Windows 路径恢复
-        let parentPath = parts.join("/");
-        if (/^[A-Za-z]:$/.test(parts[0])) {
-            parentPath = parts[0] + "/" + parts.slice(1).join("/");
-        }
-        if (fb.currentPath.includes("\\")) {
-            parentPath = parentPath.replace(/\//g, "\\");
-        }
-        void dispatch(loadDirectory(parentPath));
-    }, [dispatch, fb.currentPath]);
-
-    // 进入子目录
-    const handleEnterDir = useCallback(
-        (dirPath: string) => {
-            if (debounceRef.current) clearTimeout(debounceRef.current);
-            dispatch(setSearchQuery(""));
-            void dispatch(loadDirectory(dirPath));
-        },
-        [dispatch],
-    );
-
-    // ── 多选状态 ───────────────────────────────────────────────────────────
-    const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
-    const lastClickedIndexRef = useRef<number>(-1);
-
-    // 获取仅音频的列表用于 shift-range 选择
-    const audioEntries = useMemo(() => displayEntries.filter(isAudioFile), [displayEntries]);
-
-    const handleClickAudio = useCallback(
-        (entry: FileEntry, ev?: React.MouseEvent) => {
-            const idx = audioEntries.findIndex((e) => e.path === entry.path);
-
-            if (ev && isPrimaryModifierDown(ev)) {
-                // macOS: Command+click / Windows: Ctrl+click — toggle selection
-                setSelectedPaths((prev) => {
-                    const next = new Set(prev);
-                    if (next.has(entry.path)) next.delete(entry.path);
-                    else next.add(entry.path);
-                    return next;
-                });
-                lastClickedIndexRef.current = idx;
-                return;
-            }
-
-            if (ev?.shiftKey && lastClickedIndexRef.current >= 0) {
-                // Shift+click: range selection
-                const start = Math.min(lastClickedIndexRef.current, idx);
-                const end = Math.max(lastClickedIndexRef.current, idx);
-                setSelectedPaths((prev) => {
-                    const next = new Set(prev);
-                    for (let i = start; i <= end; i++) {
-                        next.add(audioEntries[i].path);
-                    }
-                    return next;
-                });
-                return;
-            }
-
-            // Normal click: clear selection, preview
-            setSelectedPaths(new Set());
-            lastClickedIndexRef.current = idx;
-            dispatch(setPreviewingFile(entry.path));
-            void audioPreview.play(entry.path, () => {
-                dispatch(setPreviewingFile(null));
-            });
-        },
-        [dispatch, audioEntries],
-    );
-
-    // Clear selection when directory changes
-    useEffect(() => {
-        setSelectedPaths(new Set());
-        lastClickedIndexRef.current = -1;
-    }, [fb.currentPath]);
-
-    // 拖拽开始 — 使用自定义 pointer 事件实现，替代 HTML5 drag API
-    const [dragState, setDragState] = useState<{
-        filePath: string;
-        fileName: string;
-        allFilePaths: string[];
-        startX: number;
-        startY: number;
-        active: boolean; // 超过阈值后才真正激活拖拽
-        isRightDrag: boolean; // 右键拖拽标记
-    } | null>(null);
-    const dragStateRef = useRef(dragState);
-    // eslint-disable-next-line react-hooks/refs -- render 期写 ref 镜像：命令式绘制/事件回调需在同一提交内读取最新值（热路径既有模式）
-    dragStateRef.current = dragState;
-
-    // ghost 元素跟随鼠标
-    const ghostRef = useRef<HTMLDivElement | null>(null);
-
-    const DRAG_THRESHOLD = 5; // 像素阈值，防止误触
-
-    const handlePointerDownForDrag = useCallback(
-        (e: React.PointerEvent<HTMLDivElement>, entry: FileEntry) => {
-            // 允许左键(0)和右键(2)拖拽
-            if (e.button !== 0 && e.button !== 2) return;
-            // Collect all selected paths (include current entry)
-            const paths =
-                selectedPaths.size > 0 && selectedPaths.has(entry.path)
-                    ? Array.from(selectedPaths)
-                    : [entry.path];
-            // 不拦截 pointer，让 click 事件仍能触发预览
-            setDragState({
-                filePath: entry.path,
-                fileName: entry.name,
-                allFilePaths: paths,
-                startX: e.clientX,
-                startY: e.clientY,
-                active: false,
-                isRightDrag: e.button === 2,
-            });
-        },
-        [selectedPaths],
-    );
-
-    useEffect(() => {
-        if (!dragState) return;
-
-        function onPointerMove(e: PointerEvent) {
-            const ds = dragStateRef.current;
-            if (!ds) return;
-
-            if (!ds.active) {
-                const dx = e.clientX - ds.startX;
-                const dy = e.clientY - ds.startY;
-                if (Math.sqrt(dx * dx + dy * dy) < DRAG_THRESHOLD) return;
-                // 激活拖拽
-                dragStateRef.current = { ...ds, active: true };
-                setDragState(dragStateRef.current);
-                // 发送拖拽开始事件
-                window.dispatchEvent(
-                    new CustomEvent("hifi-file-drag", {
-                        detail: {
-                            type: "start",
-                            filePath: ds.filePath,
-                            fileName: ds.fileName,
-                            filePaths: ds.allFilePaths,
-                            clientX: e.clientX,
-                            clientY: e.clientY,
-                            isRightDrag: ds.isRightDrag,
-                        },
-                    }),
-                );
-                // 异步获取音频时长，获取后通知 TimelinePanel 更新 ghost 宽度
-                fileBrowserApi
-                    .getAudioFileInfo(ds.filePath)
-                    .then((info) => {
-                        if (info && dragStateRef.current?.filePath === ds.filePath) {
-                            window.dispatchEvent(
-                                new CustomEvent("hifi-file-drag", {
-                                    detail: {
-                                        type: "duration",
-                                        filePath: ds.filePath,
-                                        durationSec: info.durationSec,
-                                    },
-                                }),
-                            );
-                        }
-                    })
-                    .catch(() => {
-                        /* 获取失败则保持默认宽度 */
-                    });
-            }
-
-            // 更新 ghost 位置（clamp 到窗口可视范围内，鼠标超出界面时 ghost 停在边缘）
-            if (ghostRef.current) {
-                const clampedX = Math.max(0, Math.min(e.clientX + 12, window.innerWidth - 100));
-                const clampedY = Math.max(0, Math.min(e.clientY + 12, window.innerHeight - 30));
-                ghostRef.current.style.left = `${clampedX}px`;
-                ghostRef.current.style.top = `${clampedY}px`;
-            }
-
-            // 发送拖拽移动事件（TimelinePanel 监听）
-            window.dispatchEvent(
-                new CustomEvent("hifi-file-drag", {
-                    detail: {
-                        type: "move",
-                        filePath: dragStateRef.current!.filePath,
-                        fileName: dragStateRef.current!.fileName,
-                        filePaths: dragStateRef.current!.allFilePaths,
-                        clientX: e.clientX,
-                        clientY: e.clientY,
-                        isRightDrag: dragStateRef.current!.isRightDrag,
-                    },
-                }),
-            );
-        }
-
-        function onPointerUp(e: PointerEvent) {
-            const ds = dragStateRef.current;
-            if (ds?.active) {
-                // 发送拖拽结束（drop）事件
-                window.dispatchEvent(
-                    new CustomEvent("hifi-file-drag", {
-                        detail: {
-                            type: "drop",
-                            filePath: ds.filePath,
-                            fileName: ds.fileName,
-                            filePaths: ds.allFilePaths,
-                            clientX: e.clientX,
-                            clientY: e.clientY,
-                            isRightDrag: ds.isRightDrag,
-                        },
-                    }),
-                );
-            }
-            setDragState(null);
-        }
-
-        // 右键拖拽时抑制浏览器原生右键菜单
-        function onContextMenu(e: MouseEvent) {
-            if (dragStateRef.current?.isRightDrag) {
-                e.preventDefault();
-            }
-        }
-
-        window.addEventListener("pointermove", onPointerMove);
-        window.addEventListener("pointerup", onPointerUp);
-        window.addEventListener("contextmenu", onContextMenu, true);
-        return () => {
-            window.removeEventListener("pointermove", onPointerMove);
-            window.removeEventListener("pointerup", onPointerUp);
-            window.removeEventListener("contextmenu", onContextMenu, true);
-        };
-    }, [dragState !== null]); // eslint-disable-line react-hooks/exhaustive-deps
+        return parts.join(" · ");
+    }, [displayEntries.length, selectedPaths.size, plural, tVars, number]);
 
     return (
-        <Flex direction="column" className="h-full bg-qt-window text-qt-text select-none">
-            {/* 标题栏 */}
-            <Flex
-                align="center"
-                justify="between"
-                className="h-8 px-2 border-b border-qt-border shrink-0"
-            >
-                <Text size="2" weight="medium" className="truncate">
-                    {(t as (key: string) => string)("fb_title")}
-                </Text>
-                <Flex align="center" gap="1">
-                    <IconButton
-                        size="1"
-                        variant="ghost"
-                        color="gray"
-                        data-tooltip={(t as (key: string) => string)("fb_open_folder")}
-                        onClick={handleOpenFolder}
-                    >
-                        <FolderIcon />
-                    </IconButton>
-                    <IconButton
-                        size="1"
-                        variant="ghost"
-                        color="gray"
-                        data-tooltip={(t as (key: string) => string)("fb_refresh")}
-                        onClick={handleRefresh}
-                    >
-                        <ReloadIcon />
-                    </IconButton>
-                    <IconButton
-                        size="1"
-                        variant="ghost"
-                        color="gray"
-                        data-tooltip={t("fb_close")}
-                        onClick={() => dispatch(setVisible(false))}
-                    >
-                        <Cross2Icon />
-                    </IconButton>
-                </Flex>
-            </Flex>
-
-            {/* 搜索栏 */}
-            <div className="px-2 py-1 border-b border-qt-border shrink-0">
-                <TextField.Root
-                    ref={searchInputRef}
-                    size="1"
-                    placeholder={(t as (key: string) => string)("fb_search_placeholder")}
-                    value={fb.searchQuery}
-                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                        const q = e.target.value;
-                        dispatch(setSearchQuery(q));
-                        if (debounceRef.current) clearTimeout(debounceRef.current);
-                        if (q.trim() && fb.currentPath) {
-                            const backendQuery = fb.regexEnabled ? "" : q.trim();
-                            debounceRef.current = setTimeout(() => {
-                                void dispatch(
-                                    searchFilesRecursive({
-                                        dirPath: fb.currentPath,
-                                        query: backendQuery,
-                                    }),
+        <Flex
+            ref={panelRootRef}
+            direction="column"
+            className="h-full bg-qt-window text-qt-text select-none"
+            onKeyDown={handlePanelKeyDown}
+            onPointerDown={handlePanelPointerDown}
+            onMouseDown={handlePanelMouseDown}
+            /*
+             * 这两个属性挂在**面板根**而不是列表容器上：面板的键盘模型（
+             * `handlePanelKeyDown`）本来就覆盖整个面板 —— 焦点在工具条按钮、路径栏
+             * 留白上时打字同样应该跳转。声明在列表上会让"点过工具条背景之后打不了字"。
+             */
+            data-hs-typeahead="1"
+            data-hs-surface="fileBrowser"
+        >
+            {/* 工具条：只放本面板**独有**的功能按钮。
+                标题与关闭属于窗框（停靠时是标签行、浮动时是浮动标题栏、独立窗口时
+                是系统标题栏），在这里再画一遍就是重复展示 —— 用户看到两个标题、两个
+                关闭键会困惑。 */}
+            <PanelToolbar
+                trailing={
+                    <>
+                        <PanelToolbarButton
+                            icon={<StarIcon />}
+                            tooltip={t("fb_locations")}
+                            buttonRef={locationsButtonRef}
+                            onClick={() => {
+                                const rect = locationsButtonRef.current?.getBoundingClientRect();
+                                setLocationsAt(
+                                    rect ? { x: rect.left, y: rect.bottom + 2 } : { x: 40, y: 40 },
                                 );
-                            }, 300);
-                        }
-                    }}
-                    style={{ backgroundColor: "var(--qt-base)" }}
-                >
-                    <TextField.Slot>
-                        <MagnifyingGlassIcon height="12" width="12" />
-                    </TextField.Slot>
-                    {fb.searchQuery && (
-                        <TextField.Slot>
-                            <IconButton
-                                size="1"
-                                variant="ghost"
-                                color="gray"
-                                onClick={() => dispatch(setSearchQuery(""))}
-                                style={{ width: 16, height: 16 }}
-                            >
-                                <Cross2Icon width="10" height="10" />
-                            </IconButton>
-                        </TextField.Slot>
-                    )}
-                </TextField.Root>
+                            }}
+                        />
+                        <PanelToolbarButton
+                            icon={<ReloadIcon />}
+                            tooltip={tf("fb_refresh")}
+                            onClick={handleRefresh}
+                        />
+                        <PanelToolbarButton
+                            icon={<GearIcon />}
+                            tooltip={t("fb_view_options")}
+                            onClick={() => setViewOptionsOpen(true)}
+                        />
+                    </>
+                }
+            />
 
-                {/* 正则切换 + 排序 */}
-                <Flex align="center" gap="1" mt="1">
-                    <IconButton
-                        size="1"
-                        variant={fb.regexEnabled ? "solid" : "ghost"}
-                        color="gray"
-                        data-tooltip={tAny("fb_regex")}
+            {/* 搜索栏。
+                两排，按"回答哪个问题"分组，并按**主次**分层：
+                  第一排 = 搜索框 + 正则 + 匹配方式（"怎么搜"）——搜索框是本面板的
+                    主要动作，因此它是这一屏里**最大**的控件（Radix size 2 = 32px），
+                    两侧的正则 / 匹配方式按钮是它的修饰，统一 24px 退居次位；
+                  第二排 = 仅显示媒体文件 + 排序方式 + 升降序（"列什么、怎么排"），
+                    整排 24px。过滤在最左：先筛出哪些行、再决定怎么排，与用户的心智
+                    顺序一致。
+                此前排序下拉比搜索框还大：`AppSelect` 的密度是从**容器**继承的，而
+                这两排不在 `PanelToolbar` 里（只有它下发 compact），于是下拉落到默认
+                的 form 密度、渲染成 32px，搜索框却按 `size="1"` 是 24px —— 次要控件
+                反而更抢眼。现在下拉显式声明 `density="compact"`。 */}
+            <div className="px-2 py-1 border-b border-qt-border shrink-0">
+                <Flex align="center" gap="1">
+                    <TextField.Root
+                        ref={searchInputRef}
+                        size="2"
+                        className="flex-1"
+                        placeholder={tf("fb_search_placeholder")}
+                        value={fb.searchQuery}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                            const q = e.target.value;
+                            dispatch(setSearchQuery(q));
+                            if (debounceRef.current) clearTimeout(debounceRef.current);
+                            if (q.trim() && fb.currentPath && !isComputerLevel) {
+                                const request = fileBrowserSearchRequest({
+                                    dirPath: fb.currentPath,
+                                    query: q.trim(),
+                                    regexEnabled: fb.regexEnabled,
+                                    options: searchOptions,
+                                });
+                                debounceRef.current = setTimeout(() => {
+                                    void dispatch(searchFilesRecursive(request));
+                                }, 300);
+                            }
+                        }}
+                        style={{ backgroundColor: "var(--qt-base)" }}
+                    >
+                        <TextField.Slot>
+                            <MagnifyingGlassIcon height="12" width="12" />
+                        </TextField.Slot>
+                        {fb.searchQuery && (
+                            <TextField.Slot>
+                                <IconButton
+                                    size="1"
+                                    variant="ghost"
+                                    color="gray"
+                                    onClick={() => dispatch(setSearchQuery(""))}
+                                    style={{ width: 16, height: 16 }}
+                                >
+                                    <Cross2Icon width="10" height="10" />
+                                </IconButton>
+                            </TextField.Slot>
+                        )}
+                    </TextField.Root>
+                    <AppIconButton
+                        active={fb.regexEnabled}
+                        tooltip={tf("fb_regex")}
                         onClick={() => {
                             const nextRegexEnabled = !fb.regexEnabled;
                             dispatch(toggleRegex());
@@ -668,158 +292,412 @@ export const FileBrowserPanel: React.FC = () => {
                                 clearTimeout(debounceRef.current);
                             }
 
-                            if (trimmedSearchQuery && fb.currentPath) {
+                            if (trimmedSearchQuery && fb.currentPath && !isComputerLevel) {
                                 void dispatch(
-                                    searchFilesRecursive({
-                                        dirPath: fb.currentPath,
-                                        query: nextRegexEnabled ? "" : trimmedSearchQuery,
-                                    }),
+                                    searchFilesRecursive(
+                                        fileBrowserSearchRequest({
+                                            dirPath: fb.currentPath,
+                                            query: trimmedSearchQuery,
+                                            regexEnabled: nextRegexEnabled,
+                                            // 正则模式下匹配模式降为 off（与 searchOptions 同源，
+                                            // 但这里用的是**切换后**的取值，所以显式给一份）。
+                                            options: nextRegexEnabled
+                                                ? { ...searchOptions, mode: "off" }
+                                                : searchOptions,
+                                        }),
+                                    ),
                                 );
                             }
                         }}
                         style={{
                             fontFamily: "monospace",
-                            fontSize: 10,
-                            width: 22,
-                            height: 22,
+                            fontSize: "var(--qt-fs-micro)",
+                            width: "var(--qt-ctl-md)",
+                            height: "var(--qt-ctl-md)",
+                            flexShrink: 0,
                         }}
-                    >
-                        .*
-                    </IconButton>
-                    <IconButton
-                        size="1"
-                        variant={fb.audioOnly ? "solid" : "ghost"}
-                        color="gray"
-                        data-tooltip={tAny("fb_audio_only")}
-                        onClick={() => dispatch(toggleAudioOnly())}
+                        icon=".*"
+                    />
+                    <SearchTranslitToggle
+                        size="var(--qt-ctl-md)"
+                        settings={searchSettings}
+                        onChange={(patch) => {
+                            dispatch(setSearchSettings(patch));
+                            void dispatch(persistUiSettings());
+                        }}
+                        regexActive={fb.regexEnabled}
+                        onOpenSettings={() => dispatch(setSearchSettingsDialogOpen(true))}
+                    />
+                </Flex>
+
+                {/* 第二排：仅显示媒体文件 + 排序方式 + 升降序 —— 都在回答"列什么、怎么排"。
+                    过滤开关放在最左：它决定"有哪些行"，排序决定"这些行怎么排" ——
+                    先筛后排，顺序与用户的心智顺序一致。 */}
+                <Flex align="center" gap="1" mt="1">
+                    <AppIconButton
+                        active={view.mediaOnly}
+                        tooltip={tf("fb_audio_only")}
+                        onClick={() => {
+                            dispatch(setFileBrowserView({ mediaOnly: !view.mediaOnly }));
+                            void dispatch(persistUiSettings());
+                        }}
                         style={{
-                            width: 22,
-                            height: 22,
+                            width: "var(--qt-ctl-md)",
+                            height: "var(--qt-ctl-md)",
+                            flexShrink: 0,
                         }}
-                    >
-                        <AudioIcon />
-                    </IconButton>
-                    <Select.Root
-                        value={fb.sortMode}
-                        size="1"
-                        onValueChange={(v) => dispatch(setSortMode(v as SortMode))}
-                    >
-                        <Select.Trigger
-                            style={{ fontSize: 11, height: 22, flex: 1 }}
-                            onWheel={(event) => {
-                                applySelectWheelChange({
-                                    event,
-                                    currentValue: fb.sortMode,
-                                    options: SORT_MODE_OPTIONS,
-                                    onChange: (next) => dispatch(setSortMode(next as SortMode)),
-                                });
-                            }}
-                        />
-                        <Select.Content>
-                            <Select.Item value="name">{tAny("fb_sort_name")}</Select.Item>
-                            <Select.Item value="date">{tAny("fb_sort_date")}</Select.Item>
-                            <Select.Item value="size">{tAny("fb_sort_size")}</Select.Item>
-                        </Select.Content>
-                    </Select.Root>
+                        icon={<MediaIcon />}
+                    />
+                    <AppSelect
+                        fullWidth={false}
+                        className="flex-1"
+                        // 本面板的这两排不在 PanelToolbar 内，继承不到 compact 密度；
+                        // 不声明就会落到 form（32px），比搜索框还大。
+                        density="compact"
+                        value={view.sortMode}
+                        onValueChange={(value) => {
+                            dispatch(
+                                setFileBrowserView({
+                                    sortMode: value as FileBrowserViewOptions["sortMode"],
+                                }),
+                            );
+                            void dispatch(persistUiSettings());
+                        }}
+                        options={[
+                            { value: "name", label: tf("fb_sort_name") },
+                            { value: "date", label: tf("fb_sort_date") },
+                            { value: "size", label: tf("fb_sort_size") },
+                        ]}
+                    />
+                    {/* 方向按钮：箭头与提示都表达**当前**方向，不必点开才知道。 */}
+                    <AppIconButton
+                        active={view.sortDescending}
+                        tooltip={
+                            view.sortDescending ? t("fb_sort_descending") : t("fb_sort_ascending")
+                        }
+                        onClick={() => {
+                            dispatch(setFileBrowserView({ sortDescending: !view.sortDescending }));
+                            void dispatch(persistUiSettings());
+                        }}
+                        style={{
+                            width: "var(--qt-ctl-md)",
+                            height: "var(--qt-ctl-md)",
+                            flexShrink: 0,
+                        }}
+                        icon={view.sortDescending ? <ChevronDownIcon /> : <ChevronUpIcon />}
+                    />
                 </Flex>
 
                 {hasRegexError && (
-                    <Text size="1" color="red" mt="1">
-                        {tAny("fb_regex_error")}
-                    </Text>
+                    <span className="hs-type-label" style={{ color: "var(--qt-danger-text)" }}>
+                        {tf("fb_regex_error")}
+                    </span>
+                )}
+                {transientError && (
+                    /* 失败原因可能很长（后端逐条汇总路径 + 系统错误原文）：
+                       单行截断显示，完整内容走 tooltip，避免把这一屏撑破。 */
+                    <span
+                        className="hs-type-label truncate block"
+                        style={{ color: "var(--qt-danger-text)" }}
+                        data-tooltip={transientError}
+                    >
+                        {transientError}
+                    </span>
                 )}
             </div>
 
-            {/* 路径栏 */}
-            {fb.currentPath && (
-                <Flex
-                    align="center"
-                    gap="1"
-                    className="px-2 py-1 border-b border-qt-border shrink-0 min-h-[28px]"
-                >
-                    <IconButton
-                        size="1"
-                        variant="ghost"
-                        color="gray"
-                        data-tooltip={(t as (key: string) => string)("fb_parent_dir")}
-                        onClick={handleParentDir}
-                    >
-                        <ChevronUpIcon />
-                    </IconButton>
-                    <Text
-                        size="1"
-                        color="gray"
-                        className="truncate flex-1"
-                        data-tooltip={fb.currentPath}
-                    >
-                        {fb.currentPath}
-                    </Text>
-                </Flex>
-            )}
-
-            {/* 文件列表 */}
-            <ScrollArea className="flex-1 min-h-0" scrollbars="vertical">
-                <div className="py-1">
-                    {fb.loading ? (
-                        <Text size="1" color="gray" className="px-3 py-4 block text-center">
-                            {(t as (key: string) => string)("fb_loading")}
-                        </Text>
-                    ) : fb.error ? (
-                        <Text size="1" color="red" className="px-3 py-4 block text-center">
-                            {(t as (key: string) => string)("fb_error")}: {fb.error}
-                        </Text>
-                    ) : !fb.currentPath ? (
-                        <Text size="1" color="gray" className="px-3 py-4 block text-center">
-                            {(t as (key: string) => string)("fb_no_folder")}
-                        </Text>
-                    ) : isSearchMode && fb.searchLoading ? (
-                        <Text size="1" color="gray" className="px-3 py-4 block text-center">
-                            {(t as (key: string) => string)("fb_searching")}
-                        </Text>
-                    ) : displayEntries.length === 0 ? (
-                        <Text size="1" color="gray" className="px-3 py-4 block text-center">
-                            {isSearchMode
-                                ? (t as (key: string) => string)("fb_no_results")
-                                : (t as (key: string) => string)("fb_empty_folder")}
-                        </Text>
-                    ) : (
-                        displayEntries.map((entry) => (
-                            <FileEntryRow
-                                key={entry.path}
-                                entry={entry}
-                                isPlaying={fb.previewingFile === entry.path}
-                                isSelected={selectedPaths.has(entry.path)}
-                                onDoubleClickDir={handleEnterDir}
-                                onClickAudio={handleClickAudio}
-                                onPointerDownForDrag={handlePointerDownForDrag}
-                                isDragging={
-                                    dragState?.active === true &&
-                                    dragState.allFilePaths.includes(entry.path)
-                                }
-                                pathHint={isSearchMode ? getRelativeDirHint(entry.path) : undefined}
+            {/* 导航栏：后退 / 前进 / 上级 + 可编辑路径 + 「打开文件夹」。
+                「打开文件夹」放在这里（路径输入框最右侧）：它回答的正是"去哪"，
+                与这一排的导航动作同属一件事 —— 放在顶部工具条里反而离它的语义最远。
+                整排**始终渲染**：路径为空时它是"打开一个文件夹"的唯一常驻入口。 */}
+            <Flex
+                align="center"
+                gap="1"
+                className="px-2 py-1 border-b border-qt-border shrink-0 min-h-[28px]"
+            >
+                {fb.currentPath && (
+                    <>
+                        <IconButton
+                            size="1"
+                            variant="ghost"
+                            color="gray"
+                            data-tooltip={t("fb_nav_back")}
+                            disabled={!canGoBack}
+                            onClick={goBack}
+                        >
+                            <ChevronLeftIcon />
+                        </IconButton>
+                        <IconButton
+                            size="1"
+                            variant="ghost"
+                            color="gray"
+                            data-tooltip={t("fb_nav_forward")}
+                            disabled={!canGoForward}
+                            onClick={goForward}
+                        >
+                            <ChevronRightIcon />
+                        </IconButton>
+                        <IconButton
+                            size="1"
+                            variant="ghost"
+                            color="gray"
+                            data-tooltip={tf("fb_parent_dir")}
+                            onClick={handleParentDir}
+                        >
+                            <ChevronUpIcon />
+                        </IconButton>
+                        {pathDraft === null ? (
+                            /*
+                             * 路径过长时显示**末尾**（`…\assets\audio\takes`），而不是
+                             * 开头：辨认一条路径靠的是最后几段，`C:\Users\…` 几乎没有
+                             * 信息量。
+                             *
+                             * 做法：`row-reverse` 的 flex 容器 + 子元素 `margin-right: auto`。
+                             * - 文本装得下时，auto 边距吃掉剩余空间 → 子元素被推到左边
+                             *   （与普通左对齐一样）；
+                             * - 文本装不下时，负剩余空间让 auto 边距归零 → 子元素贴住容器
+                             *   右侧、向左溢出，容器裁掉左侧 → 露出的正是路径末尾。
+                             *
+                             * 【为什么不用 `direction: rtl`】那是同类需求最常见的写法，
+                             * 但它会让路径里的中性字符（`:` `\`）按双向文本规则重排 ——
+                             * 例如 `D:\` 会被渲染成 `\D:`。
+                             */
+                            <div
+                                className="flex min-w-0 flex-1 overflow-hidden cursor-text"
+                                style={{
+                                    flexDirection: "row-reverse",
+                                    justifyContent: "flex-start",
+                                }}
+                                data-tooltip={isComputerLevel ? tf("fb_computer") : fb.currentPath}
+                                onClick={() => setPathDraft(isComputerLevel ? "" : fb.currentPath)}
+                            >
+                                {/* `flex: none`：不让它被压缩，否则文本会退回"从开头显示"。 */}
+                                <span
+                                    className="hs-type-label whitespace-nowrap"
+                                    style={{ flex: "none", marginRight: "auto" }}
+                                >
+                                    {isComputerLevel ? tf("fb_computer") : fb.currentPath}
+                                </span>
+                            </div>
+                        ) : (
+                            <input
+                                autoFocus
+                                className="hs-type-label flex-1 min-w-0 bg-qt-base rounded px-1 outline-hidden"
+                                style={{ border: "1px solid var(--qt-border)" }}
+                                value={pathDraft}
+                                aria-label={t("fb_path_edit_tooltip")}
+                                onChange={(e) => setPathDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                        e.preventDefault();
+                                        const next = pathDraft.trim();
+                                        setPathDraft(null);
+                                        if (next) navigateTo(next);
+                                    } else if (e.key === "Escape") {
+                                        e.preventDefault();
+                                        setPathDraft(null);
+                                    }
+                                }}
+                                onBlur={() => setPathDraft(null)}
                             />
-                        ))
+                        )}
+                    </>
+                )}
+                {/* `marginLeft: auto`：路径为空时这一排没有 `flex-1` 元素，
+                    按钮仍应贴在右侧（与路径非空时的位置一致）。 */}
+                <AppIconButton
+                    tooltip={tf("fb_open_folder")}
+                    onClick={() => void handleOpenFolder()}
+                    style={{ flexShrink: 0, marginLeft: "auto" }}
+                    icon={<FolderIcon />}
+                />
+            </Flex>
+
+            {/* 文件列表。
+                用原生滚动容器而不是 Radix ScrollArea：窗口化需要**自己**读写
+                `scrollTop` / `clientHeight`，而 ScrollArea 的滚动元素是它内部
+                自绘的（要靠 `[data-radix-scroll-area-viewport]` 这种内部属性去找，
+                一旦上游改名，窗口就永远不动、列表看起来卡死）。原生容器还给回
+                全仓统一的主题滚动条（见 index.css 的滚动条说明）。 */}
+            <div
+                ref={listScrollRef}
+                // `focus:outline-hidden`：容器只是"焦点落点"，视觉指示由**活动行**的
+                // 描边负责（`index.css` 的 `[data-active]:focus`）。不关掉的话，浏览器
+                // 会给这个可聚焦的 div 画一圈默认的黑色描边 —— 那不是本应用的焦点样式。
+                className="hs-scroll-gutter flex-1 min-h-0 overflow-y-auto focus:outline-hidden"
+                onScroll={handleListScroll}
+                /*
+                 * listbox 角色挂在**滚动容器**上（内层只是 `role="presentation"` 的
+                 * 排版壳）。
+                 *
+                 * 【为什么】`listbox` 同时是"这个表面拥有方向键"的判据
+                 * （`useKeybindings` 的 ARROW_OWNING_SELECTOR）与"焦点落点"。
+                 * 角色挂在里层时，焦点在容器上（点面板留白后就是这样）就找不到
+                 * 归属，方向键会漏给全局绑定。挂在容器上则两种焦点位置都成立；
+                 * `presentation` 让里层壳在无障碍树里透明，选项仍是 listbox 的直接子项。
+                 */
+                role={showEntries ? "listbox" : undefined}
+                aria-label={showEntries ? tf("fb_file_list") : undefined}
+                // 列表本就支持 Ctrl/Shift 多选，声明多选语义以免读屏按单选播报。
+                aria-multiselectable={showEntries ? true : undefined}
+                // 始终可聚焦：面板里点在没有焦点的空白处时，焦点要落回这里
+                // （见 handlePanelPointerDown），键盘模型才活得起来。
+                tabIndex={-1}
+                onKeyDown={showEntries ? handleListKeyDown : undefined}
+            >
+                <div
+                    className="py-1"
+                    role={showEntries ? "presentation" : undefined}
+                    onContextMenu={handleBackgroundContextMenu}
+                >
+                    {fb.loading ? (
+                        <AppEmptyState>{tf("fb_loading")}</AppEmptyState>
+                    ) : fb.error ? (
+                        <AppEmptyState tone="danger">
+                            {tf("fb_error")}:{" "}
+                            {FB_ERROR_KEY[fb.error] ? tf(FB_ERROR_KEY[fb.error]) : fb.error}
+                        </AppEmptyState>
+                    ) : !fb.currentPath ? (
+                        <AppEmptyState>{tf("fb_no_folder")}</AppEmptyState>
+                    ) : isSearchMode && fb.searchLoading ? (
+                        <AppEmptyState>{tf("fb_searching")}</AppEmptyState>
+                    ) : displayEntries.length === 0 && editing?.kind !== "newFolder" ? (
+                        <AppEmptyState>
+                            {isSearchMode ? tf("fb_no_results") : tf("fb_empty_folder")}
+                        </AppEmptyState>
+                    ) : (
+                        <>
+                            {editing?.kind === "newFolder" && (
+                                <Flex
+                                    align="center"
+                                    gap="1.5"
+                                    className="px-2 py-qt-1 min-h-[22px]"
+                                >
+                                    <FolderIcon className="text-yellow-500 shrink-0" />
+                                    <DockInlineRename
+                                        initial=""
+                                        placeholder={t("fb_new_folder_default")}
+                                        ariaLabel={t("fb_ctx_new_folder")}
+                                        onCommit={(name) => void handleNewFolderCommit(name)}
+                                        onCancel={() => setEditing(null)}
+                                    />
+                                </Flex>
+                            )}
+                            {/* 全量高度撑起滚动条，窗口内容整体偏移到对应位置。 */}
+                            <div
+                                style={{
+                                    position: "relative",
+                                    height: listWindow.totalHeight,
+                                }}
+                            >
+                                <div
+                                    style={{
+                                        transform: `translateY(${listWindow.offsetTop}px)`,
+                                    }}
+                                >
+                                    {displayEntries
+                                        .slice(listWindow.first, listWindow.last)
+                                        .map((entry, offset) => {
+                                            const index = listWindow.first + offset;
+                                            return editing?.kind === "rename" &&
+                                                editing.path === entry.path ? (
+                                                <Flex
+                                                    key={entry.path}
+                                                    align="center"
+                                                    gap="1.5"
+                                                    className="px-2 py-qt-1 min-h-[22px]"
+                                                >
+                                                    <FileKindIcon entry={entry} />
+                                                    <DockInlineRename
+                                                        initial={editing.initial}
+                                                        ariaLabel={t("fb_ctx_rename")}
+                                                        onCommit={(name) =>
+                                                            void handleRenameCommit(entry, name)
+                                                        }
+                                                        onCancel={() => setEditing(null)}
+                                                    />
+                                                </Flex>
+                                            ) : (
+                                                <FileEntryRow
+                                                    key={entry.path}
+                                                    entry={entry}
+                                                    index={index}
+                                                    tabIndex={index === tabbableIndex ? 0 : -1}
+                                                    ariaPosInSet={index + 1}
+                                                    ariaSetSize={displayEntries.length}
+                                                    active={index === activeIndex}
+                                                    density={rowDensityOf(view.density)}
+                                                    onFocus={handleRowFocus}
+                                                    registerRowRef={registerRowRef}
+                                                    isPlaying={fb.previewingFile === entry.path}
+                                                    isSelected={selectedPaths.has(entry.path)}
+                                                    onDoubleClickDir={handleEnterDir}
+                                                    onRowClick={handleRowClick}
+                                                    onPointerDownForDrag={handlePointerDownForDrag}
+                                                    onContextMenu={handleRowContextMenu}
+                                                    isDragging={
+                                                        dragState?.active === true &&
+                                                        dragState.allFilePaths.includes(entry.path)
+                                                    }
+                                                    pathHint={
+                                                        view.showPathHint || isSearchMode
+                                                            ? getRelativeDirHint(entry.path)
+                                                            : undefined
+                                                    }
+                                                    matchReason={formatMatchReason(entry)}
+                                                    detailText={detailTextOf(entry)}
+                                                    reserveSecondLine={reserveSecondLine}
+                                                    allowDrag={!isComputerLevel}
+                                                />
+                                            );
+                                        })}
+                                </div>
+                            </div>
+                        </>
                     )}
                 </div>
-            </ScrollArea>
+            </div>
 
-            {/* 底部音量滑块 */}
-            <Flex align="center" gap="2" className="px-2 py-1.5 border-t border-qt-border shrink-0">
+            {/* 状态行：项数 / 选中数 */}
+            {view.statusBarVisible && (
+                <div className="px-2 py-0.5 border-t border-qt-border shrink-0 hs-type-caption">
+                    {statusText}
+                </div>
+            )}
+
+            {/* 底部：点击试听开关 + 音量滑块 —— 两者回答同一个问题（"点一下会发生什么"），
+                所以同一行。开关放行首（音量控件的最左侧）。 */}
+            <Flex
+                align="center"
+                gap="2"
+                className="px-2 py-1.5 border-t border-qt-border shrink-0"
+                wrap="wrap"
+            >
+                <AppIconButton
+                    active={view.previewOnClick}
+                    // 表达"这个功能开着"，必须显式声明 accent（默认 neutral 是灰的）。
+                    emphasis="accent"
+                    tooltip={tf("fb_preview_on_click")}
+                    size="sm"
+                    onClick={() => {
+                        dispatch(setFileBrowserView({ previewOnClick: !view.previewOnClick }));
+                        void dispatch(persistUiSettings());
+                    }}
+                    style={{ width: "var(--qt-ctl-sm)", height: "var(--qt-ctl-sm)", flexShrink: 0 }}
+                    icon={<PlayIcon />}
+                />
                 <SpeakerLoudIcon width="14" height="14" className="text-qt-text-muted shrink-0" />
-                <Slider
-                    size="1"
+                <AppSlider
+                    value={Math.round(fb.previewVolume * 100)}
+                    unit="percent"
                     min={0}
                     max={100}
-                    step={1}
-                    value={[Math.round(fb.previewVolume * 100)]}
-                    onValueChange={(values: number[]) => {
-                        dispatch(setPreviewVolume(values[0] / 100));
+                    ariaLabel={tf("fb_preview_volume")}
+                    onChange={(next) => {
+                        dispatch(setPreviewVolume(next / 100));
                     }}
-                    className="flex-1"
                 />
-                <Text size="1" color="gray" className="w-[32px] text-right shrink-0">
-                    {Math.round(fb.previewVolume * 100)}%
-                </Text>
+                <AppSliderReadout>{Math.round(fb.previewVolume * 100)}%</AppSliderReadout>
             </Flex>
 
             {/* 拖拽 ghost 元素 */}
@@ -835,8 +713,8 @@ export const FileBrowserPanel: React.FC = () => {
                         background: "var(--qt-highlight)",
                         color: "var(--qt-text)",
                         padding: "2px 8px",
-                        borderRadius: 4,
-                        fontSize: 11,
+                        borderRadius: "var(--qt-radius-sm)",
+                        fontSize: "var(--qt-fs-xs)",
                         whiteSpace: "nowrap",
                         opacity: 0.9,
                         boxShadow: "0 2px 8px rgba(0,0,0,0.3)",
@@ -848,122 +726,73 @@ export const FileBrowserPanel: React.FC = () => {
                         : dragState.fileName}
                 </div>
             )}
+
+            {/* 右键菜单 */}
+            {menu && (
+                <AppContextMenu
+                    x={menu.x}
+                    y={menu.y}
+                    ariaLabel={tf("fb_file_list")}
+                    items={menuItems}
+                    onClose={() => setMenu(null)}
+                />
+            )}
+
+            {/* 常用位置 */}
+            {locationsAt && (
+                <AppContextMenu
+                    x={locationsAt.x}
+                    y={locationsAt.y}
+                    ariaLabel={t("fb_locations")}
+                    items={locationItems}
+                    onClose={() => setLocationsAt(null)}
+                />
+            )}
+
+            {/* 属性。key 让换条目时重新挂载 —— 探测结果（音频信息 / 目录条目数）
+                随之重置，不必在对话框内部用 effect 清 state。 */}
+            <FilePropertiesDialog
+                key={propertiesEntry?.path ?? "none"}
+                open={propertiesEntry !== null}
+                onOpenChange={(open) => {
+                    if (!open) setPropertiesEntry(null);
+                }}
+                entry={propertiesEntry}
+            />
+
+            {/* 视图选项 */}
+            <FileBrowserViewOptionsDialog
+                open={viewOptionsOpen}
+                onOpenChange={setViewOptionsOpen}
+            />
+
+            {/* 删除确认：默认进回收站，永久删除是次要（靠左、危险色）动作 */}
+            <AppDialog
+                open={deleteRequest !== null}
+                onOpenChange={(open) => {
+                    if (!open) setDeleteRequest(null);
+                }}
+                title={t("fb_delete_confirm_title")}
+                message={plural("fb_delete_confirm_message", deleteRequest?.length ?? 0)}
+                tone="danger"
+                size="sm"
+                actions={[
+                    {
+                        id: "permanent",
+                        label: t("fb_delete_permanent"),
+                        intent: "danger",
+                        align: "start",
+                        onClick: () => void handleDelete(true),
+                    },
+                    { id: "cancel", label: t("cancel"), onClick: () => setDeleteRequest(null) },
+                    {
+                        id: "trash",
+                        label: t("fb_ctx_delete"),
+                        intent: "primary",
+                        onClick: () => void handleDelete(false),
+                    },
+                ]}
+            />
         </Flex>
     );
 };
-
-// ============================================================
-// 文件条目行组件
-// ============================================================
-
-interface FileEntryRowProps {
-    entry: FileEntry;
-    isPlaying: boolean;
-    isSelected?: boolean;
-    onDoubleClickDir: (dirPath: string) => void;
-    onClickAudio: (entry: FileEntry, ev?: React.MouseEvent) => void;
-    onPointerDownForDrag: (e: React.PointerEvent<HTMLDivElement>, entry: FileEntry) => void;
-    isDragging: boolean;
-    pathHint?: string;
-}
-
-const FileEntryRow: React.FC<FileEntryRowProps> = React.memo(
-    ({
-        entry,
-        isPlaying,
-        isSelected,
-        onDoubleClickDir,
-        onClickAudio,
-        onPointerDownForDrag,
-        isDragging,
-        pathHint,
-    }) => {
-        const isAudio = isAudioFile(entry);
-        const isMidi = isMidiFile(entry);
-        const isProject = isProjectFile(entry);
-        const isDraggable = isDraggableFile(entry);
-
-        return (
-            <div
-                className={[
-                    "flex items-center gap-1.5 px-2 py-[3px] cursor-default",
-                    "hover:bg-[color-mix(in_oklab,var(--qt-highlight)_12%,transparent)]",
-                    isSelected
-                        ? "bg-[color-mix(in_oklab,var(--qt-highlight)_25%,transparent)]"
-                        : isPlaying
-                          ? "bg-[color-mix(in_oklab,var(--qt-highlight)_20%,transparent)]"
-                          : "",
-                    isDragging ? "opacity-50" : "",
-                    !entry.isDir && !isDraggable ? "opacity-50" : "",
-                ]
-                    .filter(Boolean)
-                    .join(" ")}
-                onPointerDown={isDraggable ? (e) => onPointerDownForDrag(e, entry) : undefined}
-                onDoubleClick={entry.isDir ? () => onDoubleClickDir(entry.path) : undefined}
-                onClick={isAudio ? (ev: React.MouseEvent) => onClickAudio(entry, ev) : undefined}
-            >
-                {/* 图标 */}
-                <span className="shrink-0 w-[14px] flex items-center justify-center">
-                    {entry.isDir ? (
-                        <FolderIcon className="text-yellow-500" />
-                    ) : isAudio ? (
-                        isPlaying ? (
-                            <StopIcon width="12" height="12" className="text-qt-highlight" />
-                        ) : isVideoFile(entry) ? (
-                            <VideoIcon className="text-purple-400" />
-                        ) : (
-                            <AudioIcon className="text-blue-400" />
-                        )
-                    ) : isMidi ? (
-                        <MidiIcon className="text-qt-highlight" />
-                    ) : isProject ? (
-                        // 工程文件高亮：橙色星标文档图标（备份文件如 .hshp-bak 不在此列）。
-                        <ProjectIcon className="text-amber-400" />
-                    ) : (
-                        <FileIcon width="12" height="12" className="text-qt-text-muted" />
-                    )}
-                </span>
-
-                {/* 文件名 + 路径提示 */}
-                <div className="flex flex-col min-w-0 flex-1">
-                    <Text
-                        size="1"
-                        className={isProject ? "truncate text-amber-300" : "truncate"}
-                        data-tooltip={entry.name}
-                    >
-                        {entry.name}
-                        {entry.isDir ? "/" : ""}
-                    </Text>
-                    {pathHint && (
-                        <Text
-                            size="1"
-                            color="gray"
-                            className="truncate leading-none"
-                            style={{ fontSize: 10 }}
-                        >
-                            {pathHint}
-                        </Text>
-                    )}
-                </div>
-
-                {/* 右侧信息 */}
-                {!entry.isDir && entry.size != null && (
-                    <Text size="1" color="gray" className="shrink-0 text-[10px]">
-                        {formatSize(entry.size)}
-                    </Text>
-                )}
-
-                {/* 音频播放指示 */}
-                {isPlaying && (
-                    <PlayIcon
-                        width="10"
-                        height="10"
-                        className="shrink-0 text-qt-highlight animate-pulse"
-                    />
-                )}
-            </div>
-        );
-    },
-);
-
-FileEntryRow.displayName = "FileEntryRow";
