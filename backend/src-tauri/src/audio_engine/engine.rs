@@ -3642,7 +3642,8 @@ mod tests {
 
     #[test]
     fn handle_update_timeline_without_scale_change_does_not_invalidate() {
-        let alive = run_scale_update_scenario(make_scale_dependency_timeline("nochange"), "nochange");
+        let alive =
+            run_scale_update_scenario(make_scale_dependency_timeline("nochange"), "nochange");
         assert_eq!(
             alive,
             [true, true, true],

@@ -2140,13 +2140,10 @@ fn after_musical_context_write(session: &EditorSession) {
 ///
 /// 唯一判据是内核的 `clip_scale_dependency`（只认子轨 `child_pitch_offset_degrees`
 /// 在 clip 帧窗口内非零）。逐 clip 扫是廉价纯函数（O(命中窗口的帧数)）。
-fn timeline_has_scale_dependent_clip(
-    timeline: &hifishifter_kernel::state::TimelineState,
-) -> bool {
-    timeline
-        .clips
-        .iter()
-        .any(|clip| hifishifter_kernel::pitch_editing::clip_scale_dependency(timeline, clip).is_some())
+fn timeline_has_scale_dependent_clip(timeline: &hifishifter_kernel::state::TimelineState) -> bool {
+    timeline.clips.iter().any(|clip| {
+        hifishifter_kernel::pitch_editing::clip_scale_dependency(timeline, clip).is_some()
+    })
 }
 /// 一条源的峰值文件；`Ok(None)` = **还没轮到它**（宿主尚未授权这条刚导入的源）。
 ///

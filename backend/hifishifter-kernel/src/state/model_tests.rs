@@ -1526,10 +1526,7 @@ fn render_scale_signature_for_frame_window_includes_segment_active_at_start() {
 
     // 窗口 2s..6s：G 段起点 5s 落在窗口内，相对秒 = 3.0。
     let sig2 = tl.render_scale_signature_for_frame_window(400, 1200, 5.0);
-    assert_eq!(
-        sig2,
-        "0.000000:0,2,4,5,7,9,11|3.000000:7,9,11,0,2,4,6"
-    );
+    assert_eq!(sig2, "0.000000:0,2,4,5,7,9,11|3.000000:7,9,11,0,2,4,6");
 }
 
 #[test]

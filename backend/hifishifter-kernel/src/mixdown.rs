@@ -4381,12 +4381,9 @@ mod tests {
             // 计算之间变了，按旧键写的条目就永远不可能被命中 —— 那正是"重试也救不回"
             // 的假失败。重算后，条目与下一次渲染必然用同一把键。
             let attempt_timeline = build("clip_breath");
-            let key = export_clip_render_cache_key(
-                &attempt_timeline,
-                &attempt_timeline.clips[0],
-                44_100,
-            )
-            .expect("夹具 clip 必须参与渲染，否则没有可复用的缓存键");
+            let key =
+                export_clip_render_cache_key(&attempt_timeline, &attempt_timeline.clips[0], 44_100)
+                    .expect("夹具 clip 必须参与渲染，否则没有可复用的缓存键");
             crate::render_cache::store_rendered(
                 &key,
                 &crate::synth_clip_cache::RenderedClipCacheEntry {

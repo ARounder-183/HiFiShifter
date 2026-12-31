@@ -1002,7 +1002,10 @@ mod tests {
     }
 
     /// 构造「root → child」子轨夹具，并在父链上挂一条度数差曲线。
-    fn timeline_with_child_degree_curve(degree: Vec<f32>, length_sec: f64) -> (TimelineState, Clip) {
+    fn timeline_with_child_degree_curve(
+        degree: Vec<f32>,
+        length_sec: f64,
+    ) -> (TimelineState, Clip) {
         let mut timeline = TimelineState::default();
         let root = timeline.add_track(Some("root".to_string()), None, None);
         let child = timeline.add_track(Some("child".to_string()), Some(root.clone()), None);
@@ -1010,10 +1013,9 @@ mod tests {
             frame_period_ms: 5.0,
             ..Default::default()
         };
-        entry.extra_curves.insert(
-            format!("child_pitch_offset_degrees@{child}"),
-            degree,
-        );
+        entry
+            .extra_curves
+            .insert(format!("child_pitch_offset_degrees@{child}"), degree);
         timeline.params_by_root_track.insert(root, entry);
         let mut clip = make_clip();
         clip.track_id = child;
@@ -1040,9 +1042,10 @@ mod tests {
             frame_period_ms: 5.0,
             ..Default::default()
         };
-        entry
-            .extra_curves
-            .insert(format!("child_pitch_offset_cents@{child}"), vec![100.0; 400]);
+        entry.extra_curves.insert(
+            format!("child_pitch_offset_cents@{child}"),
+            vec![100.0; 400],
+        );
         timeline.params_by_root_track.insert(root, entry);
         let mut clip = make_clip();
         clip.track_id = child;
@@ -2052,10 +2055,7 @@ pub struct ClipScaleDependency {
 /// - 阈值与 `apply_child_pitch_offset_to_midi` 的 `steps.abs() > 1e-9` 逐字一致，
 ///   且先 `is_finite()` 过滤（NaN / Inf 按 0 处理）；
 /// - 嵌套子轨沿整条父链逐层查：任一非零即 `Some`（同一窗口）。
-pub fn clip_scale_dependency(
-    timeline: &TimelineState,
-    clip: &Clip,
-) -> Option<ClipScaleDependency> {
+pub fn clip_scale_dependency(timeline: &TimelineState, clip: &Clip) -> Option<ClipScaleDependency> {
     let track = timeline
         .tracks
         .iter()
