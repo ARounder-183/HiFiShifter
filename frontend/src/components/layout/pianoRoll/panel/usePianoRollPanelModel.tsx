@@ -544,35 +544,9 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         adjusted: boolean;
         clientX: number;
         clientY: number;
-        /** 画布容器 rect 快照（随 HUD 同帧采集，与 paramValuePreview 同一口径）。 */
-        rectLeft: number;
-        rectTop: number;
     } | null>(null);
-    /** 落地时顺手快照画布 rect：渲染期（EditorArea）不再量 getBoundingClientRect。 */
-    const setVibratoDragHud = useCallback(
-        (
-            hud: {
-                presetId: string;
-                depthCents: number;
-                rateHz: number;
-                adjusted: boolean;
-                clientX: number;
-                clientY: number;
-            } | null,
-        ) => {
-            if (!hud) {
-                setVibratoDragHudState(null);
-                return;
-            }
-            const rect = canvasRef.current?.getBoundingClientRect();
-            setVibratoDragHudState({
-                ...hud,
-                rectLeft: rect?.left ?? 0,
-                rectTop: rect?.top ?? 0,
-            });
-        },
-        [],
-    );
+    /** 读数已移入 portal 层（视口坐标），不再需要画布 rect 快照。 */
+    const setVibratoDragHud = setVibratoDragHudState;
     /**
      * 颤音窗口是否打开。
      *
@@ -694,25 +668,18 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         clientY: number;
         value: number;
         displayText?: string;
-        /** 画布容器 rect 快照（随读数同帧采集，见下方合帧注释）。 */
-        rectLeft: number;
-        rectTop: number;
     } | null>(null);
 
     /**
      * 纵轴标尺的悬浮读数（`弹出展示参数` 在左轴上的形态）。
      *
-     * 【为什么与 `paramValuePreview` 分开】那个浮窗挂**曲线画布**的坐标系
-     * （`canvasRef` 的 rect），本浮窗挂轴列（`axisWrapRef` 的 rect）。两者坐标系
-     * 不同，混用会让浮窗横向偏出 56px 宽的轴列。
+     * 【为什么与 `paramValuePreview` 分开】两者由不同来源写入（轴列悬停 vs 曲线
+     * 指针 / 手势），读数层在 portal 里按 data-hs-param-readout 分成两枚节点。
      */
     const [axisValuePreview, setAxisValuePreview] = useState<{
         clientX: number;
         clientY: number;
         text: string;
-        /** 轴列容器 rect 快照（随读数同帧采集，见 usePianoRollAxisInteractions）。 */
-        rectLeft: number;
-        rectTop: number;
     } | null>(null);
 
     /**
@@ -2600,7 +2567,6 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
      * 另写一份 setState —— 那会绕过合帧，并且出现两个写入者。
      */
     const publishParamValuePreview = useParamValuePreviewPublisher({
-        canvasRef,
         setPreview: setParamValuePreview,
     });
     /** MIDI 音高吸附：按当前范围找覆盖该时刻的最近音符。 */

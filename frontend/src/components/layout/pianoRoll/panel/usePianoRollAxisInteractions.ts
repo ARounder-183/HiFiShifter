@@ -60,9 +60,6 @@ type PianoRollAxisInputs = {
             clientX: number;
             clientY: number;
             text: string;
-            /** 轴列容器 rect 快照（flushPreview 内随读数同帧采集）。 */
-            rectLeft: number;
-            rectTop: number;
         } | null,
     ) => void;
 };
@@ -260,14 +257,7 @@ export function usePianoRollAxisInteractions({
         const flushPreview = () => {
             previewRafId = null;
             if (pending === undefined) return;
-            // 容器 rect 在这里（rAF 内、事件后）随读数同帧快照：EditorArea
-            // 渲染期只消费数值，不再 getBoundingClientRect（渲染期强制同步布局）。
-            if (pending) {
-                const rect = el.getBoundingClientRect();
-                setAxisValuePreview({ ...pending, rectLeft: rect.left, rectTop: rect.top });
-            } else {
-                setAxisValuePreview(pending);
-            }
+            setAxisValuePreview(pending);
             pending = undefined;
         };
 
@@ -352,8 +342,6 @@ export function usePianoRollAxisInteractions({
             clientX: pointer.clientX,
             clientY: pointer.clientY,
             text,
-            rectLeft: bounds.left,
-            rectTop: bounds.top,
         });
     }, [
         s.showParamValuePopup,

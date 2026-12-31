@@ -17,15 +17,7 @@ import { PianoRollWaveformSurface } from "../PianoRollWaveformSurface";
 import { MidiNotePreviewCanvas } from "../MidiNotePreviewCanvas";
 import { PianoRollSnapGuideLayer } from "./PianoRollSnapGuideLayer";
 import { pianoRollViewportBus } from "../pianoRollViewportBus";
-import { READOUT_OVERLAY_CLASS, readoutTransform } from "../../shared/readoutOverlay";
-import { VibratoPresetGlyph } from "../../vibrato/VibratoPresetGlyph";
-import { findVibratoPreset } from "../../../../features/vibrato/vibratoPresetList";
-import {
-    depthForParam,
-    depthUnitLabelKey,
-    formatNumber,
-    vibratoPresetLabel,
-} from "../../vibrato/vibratoDialogLogic";
+import { ParamReadoutOverlay } from "./ParamReadoutOverlay";
 import { PARAM_EDITOR_VERTICAL_SCROLL_RANGE_PX } from "./panelHelpers";
 
 import {
@@ -301,32 +293,6 @@ export function EditorArea({ m }: Props) {
                         </div>
                     ) : null}
 
-                    {/* 纵轴浮动读数（`弹出展示参数` 的轴列形态）：挂在轴列坐标系里，
-                        底边对齐光标向上展开——与曲线浮窗同一观感。rect 随读数在
-                        rAF flush 里同帧快照（见 usePianoRollAxisInteractions），
-                        渲染期只消费数值、不再强制同步布局。 */}
-                    {s.showParamValuePopup && axisValuePreview
-                        ? (() => {
-                              const rect = {
-                                  left: axisValuePreview.rectLeft,
-                                  top: axisValuePreview.rectTop,
-                              };
-                              return (
-                                  <div
-                                      data-hs-param-readout="axis"
-                                      className={`absolute z-20 ${READOUT_OVERLAY_CLASS}`}
-                                      style={{
-                                          // 位移走合成层 transform：`left/top` 上的小数坐标会让
-                                          // 文字逐帧重栅格化而抖动（见 `shared/readoutOverlay`）。
-                                          ...readoutTransform(axisValuePreview, rect),
-                                          whiteSpace: "nowrap",
-                                      }}
-                                  >
-                                      {axisValuePreview.text}
-                                  </div>
-                              );
-                          })()
-                        : null}
                 </div>
             </Flex>
 
@@ -549,87 +515,6 @@ export function EditorArea({ m }: Props) {
                                     viewHeight={viewSize.h}
                                 />
 
-                                {/* 指针旁的实时读数：**参数值 + 颤音拖拽状态合成一个
-                                    气泡**。两者曾经各弹一个，颤音那个还压在值上面，
-                                    用户只能看到后弹出的那个 —— 合成之后第一行是参数值
-                                    （"这一笔落在什么值上"），其下才是预设 / 深度 / 速率。
-                                    共用「弹出展示参数」开关。 */}
-                                {s.showParamValuePopup &&
-                                    (paramValuePreview || vibratoDragHud) &&
-                                    (() => {
-                                        // rect 随读数/HUD 在各自的落地时机同帧快照
-                                        //（模型层的合帧 flush / setVibratoDragHud 包装），
-                                        // 渲染期只消费数值、不再强制同步布局。
-                                        // 位置以值读数为准（它本就贴着指针）；只有 HUD
-                                        // 时（例如不产生值读数的路径）用 HUD 的位置。
-                                        const anchor = paramValuePreview ?? vibratoDragHud;
-                                        if (!anchor) return null;
-                                        const rect = {
-                                            left: anchor.rectLeft,
-                                            top: anchor.rectTop,
-                                        };
-                                        const hudPreset = vibratoDragHud
-                                            ? findVibratoPreset(
-                                                  resolvedVibratoPresets,
-                                                  vibratoDragHud.presetId,
-                                              )
-                                            : undefined;
-                                        const depthUnitKey = depthUnitLabelKey(editParam);
-                                        return (
-                                            <div
-                                                data-hs-param-readout="pointer"
-                                                className={`absolute z-20 ${READOUT_OVERLAY_CLASS}`}
-                                                style={{
-                                                    // 位移走合成层 transform：`clientX/Y` 在 HiDPI 屏上
-                                                    // 带小数，直接当 `left/top` 会让气泡里的文字每帧换一个
-                                                    // 次像素相位、被反复重栅格化 —— 看起来就是"文字在抖"
-                                                    // （见 `shared/readoutOverlay`）。
-                                                    ...readoutTransform(anchor, rect),
-                                                    whiteSpace: "nowrap",
-                                                }}
-                                            >
-                                                {paramValuePreview ? (
-                                                    <div>
-                                                        {paramValuePreview.displayText ??
-                                                            formatParamValuePreview(
-                                                                paramValuePreview.value,
-                                                            )}
-                                                    </div>
-                                                ) : null}
-                                                {vibratoDragHud ? (
-                                                    <div
-                                                        className={
-                                                            paramValuePreview ? "mt-1" : undefined
-                                                        }
-                                                    >
-                                                        <div className="flex items-center gap-1.5">
-                                                            {hudPreset ? (
-                                                                <VibratoPresetGlyph
-                                                                    preset={hudPreset}
-                                                                    width={20}
-                                                                    height={10}
-                                                                />
-                                                            ) : null}
-                                                            <span>
-                                                                {hudPreset
-                                                                    ? vibratoPresetLabel(
-                                                                          hudPreset,
-                                                                          t,
-                                                                      )
-                                                                    : ""}
-                                                            </span>
-                                                            {vibratoDragHud.adjusted
-                                                                ? ` · ${t("vibrato_adjusted")}`
-                                                                : ""}
-                                                        </div>
-                                                        <div className="text-qt-text-muted tabular-nums">
-                                                            {`${formatNumber(depthForParam(vibratoDragHud.depthCents, editParam, currentParamRange))}${depthUnitKey ? ` ${t(depthUnitKey)}` : ""} · ${formatNumber(vibratoDragHud.rateHz)} ${t("vibrato_unit_hz")}`}
-                                                        </div>
-                                                    </div>
-                                                ) : null}
-                                            </div>
-                                        );
-                                    })()}
                             </div>
                         </div>
 
@@ -686,6 +571,19 @@ export function EditorArea({ m }: Props) {
                         />
                     </div>
                 </div>
+            {/* 「弹出展示参数」读数浮层：portal 到主题容器，不受滚动视口裁切。 */}
+            <ParamReadoutOverlay
+                show={s.showParamValuePopup}
+                pointerPreview={paramValuePreview}
+                vibratoDragHud={vibratoDragHud}
+                axisPreview={axisValuePreview}
+                resolvedVibratoPresets={resolvedVibratoPresets}
+                editParam={editParam}
+                currentParamRange={currentParamRange}
+                formatParamValuePreview={formatParamValuePreview}
+                t={t}
+            />
+
             </Flex>
         </Flex>
     );

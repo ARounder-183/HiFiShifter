@@ -10,9 +10,9 @@
  * 以事件频率重渲。这里只记最新载荷、每渲染帧至多提交一次；浮窗是纯读数 UI，滞后
  * 一帧不可感知。
  */
-import { useCallback, useEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef } from "react";
 
-/** 浮窗载荷（不含容器 rect —— 那个在 rAF 内随读数同帧采集）。 */
+/** 浮窗载荷（客户端坐标：读数已移入 portal 层，不再需要容器 rect）。 */
 export type ParamValuePreviewPayload = {
     readonly clientX: number;
     readonly clientY: number;
@@ -20,17 +20,12 @@ export type ParamValuePreviewPayload = {
     readonly displayText?: string;
 };
 
-/** 提交给面板 state 的完整读数（含容器 rect 快照）。 */
-export type ParamValuePreviewEntry = ParamValuePreviewPayload & {
-    readonly rectLeft: number;
-    readonly rectTop: number;
-};
+export type ParamValuePreviewEntry = ParamValuePreviewPayload;
 
 export function useParamValuePreviewPublisher(args: {
-    readonly canvasRef: RefObject<HTMLCanvasElement | null>;
     readonly setPreview: (next: ParamValuePreviewEntry | null) => void;
 }): (next: ParamValuePreviewPayload | null) => void {
-    const { canvasRef, setPreview } = args;
+    const { setPreview } = args;
     const rafRef = useRef<number | null>(null);
     const pendingRef = useRef<{ payload: ParamValuePreviewPayload | null } | null>(null);
     useEffect(() => {
@@ -51,25 +46,9 @@ export function useParamValuePreviewPublisher(args: {
                 const pending = pendingRef.current;
                 pendingRef.current = null;
                 if (!pending) return;
-                /*
-                 * 容器 rect 在这里（rAF 内、事件后）随读数同帧快照：EditorArea 渲染期
-                 * 只消费数值，不再 getBoundingClientRect（渲染期强制同步布局，hover
-                 * 时每帧都付一次）。
-                 */
-                const rect = canvasRef.current?.getBoundingClientRect();
-                // 画布已卸载 / 面板已收起时拿不到定位基准：用 (0,0) 兜底会让
-                // 浮窗在视口左上角闪一帧。此时直接清掉预览才是正确语义。
-                setPreview(
-                    pending.payload && rect
-                        ? {
-                              ...pending.payload,
-                              rectLeft: rect.left,
-                              rectTop: rect.top,
-                          }
-                        : null,
-                );
+                setPreview(pending.payload);
             });
         },
-        [canvasRef, setPreview],
+        [setPreview],
     );
 }

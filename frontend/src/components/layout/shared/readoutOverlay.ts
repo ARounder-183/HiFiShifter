@@ -35,6 +35,9 @@ export interface ReadoutAnchor {
  *
  * @param anchor 指针的客户端坐标。
  * @param container 气泡所在容器的 rect（两个面板各用自己的根节点）。
+ *
+ * 容器坐标系用于 MIDI 编辑器的读数层（它的节点住在面板容器内）。
+ * 视口 / portal 坐标系请用 viewportReadoutTransform。
  */
 export function readoutTransform(
     anchor: ReadoutAnchor,
@@ -46,4 +49,28 @@ export function readoutTransform(
     willChange: "transform";
 } {
     return pointerOverlayStyle(anchor, container);
+}
+
+/**
+ * 视口坐标（position: fixed / portal）的读数定位：直接以 clientX/clientY 为锚。
+ *
+ * 【为什么不减 rect】portal 已经脱离被裁切的滚动视口，读数挂在主题容器里、
+ * 以视口为坐标系；再减容器 rect 反而会把锚点错移一个容器偏移。
+ */
+export function viewportReadoutTransform(anchor: ReadoutAnchor): {
+    left: number;
+    top: number;
+    transform: string;
+    willChange: "transform";
+} {
+    const x = Number.isFinite(anchor.clientX) ? anchor.clientX : 0;
+    const y = Number.isFinite(anchor.clientY) ? anchor.clientY : 0;
+    return {
+        left: 0,
+        top: 0,
+        // 位移走合成层 transform：HiDPI 的小数 clientX/Y 直接写 left/top 会让
+        // 文字每帧换一次次像素相位、被反复重栅格化（"文字在抖"）。
+        transform: `translate3d(${x}px, ${y}px, 0) translateY(-100%)`,
+        willChange: "transform",
+    };
 }
