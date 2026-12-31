@@ -21,6 +21,7 @@ import { consumeHoldRepeatKeyDown } from "./holdRepeat";
 import { isShortcutSuppressed } from "../../ui/shortcutScope";
 import { exitMenuKeyboardMode, isMenuKeyboardMode } from "../../ui/menuKeyboardMode";
 import { midiEditorOwnsEscape } from "../../components/layout/midiEditor/midiEditorActiveRoot";
+import { isNativeRangeTarget, isTextEntryTarget } from "../../utils/keyboardTargets";
 import {
     matchesKeybinding,
     matchesAnyKeybinding,
@@ -46,18 +47,14 @@ const VIBRATO_DRAG_KEYBOARD_ACTIONS: ActionId[] = [
     "pianoRoll.vibratoPresetNext",
 ];
 /**
- * 判断当前焦点是否在可编辑元素上（输入框等），此时不拦截快捷键
+ * 判断当前焦点是否在文本录入控件上（输入框 / 多行文本 / 下拉 / 内容可编辑）。
+ *
+ * 【为什么不再把所有 input 都算可编辑】原生 range 滑块不消费 Space / Enter，
+ * 只拥有方向键；此前聚焦平滑度滑块后按空格无法播放，正是这条过宽的判据所致。
+ * 语义统一放在 utils/keyboardTargets.ts，与菜单的 Enter/Space 守卫同源。
  */
 function isEditableTarget(target: EventTarget | null): boolean {
-    const el = target as HTMLElement | null;
-    if (!el) return false;
-    const tag = (el.tagName ?? "").toLowerCase();
-    if (tag === "input" || tag === "textarea" || tag === "select") {
-        return true;
-    }
-    if (el.isContentEditable) return true;
-    if (el.closest?.('input,textarea,select,[contenteditable="true"]')) return true;
-    return false;
+    return isTextEntryTarget(target);
 }
 
 /**
@@ -122,6 +119,8 @@ function ownsArrowKeys(target: EventTarget | null): boolean {
     if (!el?.closest) return false;
     // 语义投影层不是复合控件：它不拥有方向键。
     if (el.closest(A11Y_PROJECTION_SELECTOR)) return false;
+    // 原生 range 滑块的方向键归它自己（空格不归它，由全局播放绑定接管）。
+    if (isNativeRangeTarget(el)) return true;
     return el.closest(ARROW_OWNING_SELECTOR) !== null;
 }
 

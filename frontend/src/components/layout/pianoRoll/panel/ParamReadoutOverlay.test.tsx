@@ -9,19 +9,18 @@ import { menuPortalContainer } from "../../../../ui/portalContainer";
 import { viewportReadoutTransform } from "../../shared/readoutOverlay";
 
 let container: HTMLDivElement;
-let root: Root | undefined;
+let root!: Root;
 
 function render(node: React.ReactElement) {
     container = document.createElement("div");
     container.dataset.pianoRollScroller = "1";
     document.body.appendChild(container);
     root = createRoot(container);
-    act(() => root!.render(node));
+    act(() => root.render(node));
 }
 
 afterEach(() => {
-    if (root) act(() => root.unmount());
-    root = undefined;
+    act(() => root.unmount());
     container.remove();
 });
 
