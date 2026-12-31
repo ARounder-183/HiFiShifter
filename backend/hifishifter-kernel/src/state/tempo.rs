@@ -166,7 +166,12 @@ impl TimelineState {
         segments
     }
 
-    /// 渲染相关的“生效音阶”签名。
+    /// 渲染相关的“生效音阶”签名（**全工程**，仅用于诊断 / 便宜门 / 测试）。
+    ///
+    /// 【不得再作为渲染键输入】渲染键只混入逐 clip 的窗口内签名
+    /// （`render_key::clip_scale_signature`）：全工程签名进键会让改一次音阶就
+    /// 把每个 clip 的渲染键一起改掉（全量重渲染）。这里保留全工程签名用于
+    /// `scale_changed_clip_ids` 的便宜门与诊断。
     ///
     /// 该签名基于 `scale_segments()` 的实际生效音阶，并压缩相邻相同音阶段。
     /// 与只统计“显式音阶变化点”不同，因此：
@@ -211,51 +216,8 @@ impl TimelineState {
         end_frame: usize,
         frame_period_ms: f64,
     ) -> String {
-        if end_frame <= start_frame {
-            return String::new();
-        }
         let segs = self.scale_segments();
-        if segs.is_empty() {
-            return String::new();
-        }
-        let start = crate::frame_grid::time_at_frame(start_frame, frame_period_ms);
-        let last = crate::frame_grid::time_at_frame(end_frame.saturating_sub(1), frame_period_ms);
-        let mut idx = 0usize;
-        while idx + 1 < segs.len() && segs[idx + 1].0 <= start + 1e-9 {
-            idx += 1;
-        }
-
-        fn emit_segment<'a>(
-            out: &mut String,
-            last_notes: &mut Option<&'a [u8]>,
-            rel_sec: f64,
-            notes: &'a [u8],
-        ) {
-            if *last_notes == Some(notes) {
-                return;
-            }
-            if !out.is_empty() {
-                out.push('|');
-            }
-            let notes_text = notes
-                .iter()
-                .map(|v| v.to_string())
-                .collect::<Vec<_>>()
-                .join(",");
-            out.push_str(&format!("{:.6}:{}", rel_sec, notes_text));
-            *last_notes = Some(notes);
-        }
-
-        let mut out = String::new();
-        let mut last_notes: Option<&[u8]> = None;
-        emit_segment(&mut out, &mut last_notes, 0.0, &segs[idx].1);
-        for (sec, notes) in &segs[idx + 1..] {
-            if *sec > last + 1e-9 {
-                break;
-            }
-            emit_segment(&mut out, &mut last_notes, sec - start, notes);
-        }
-        out
+        render_scale_signature_for_frame_window_of(&segs, start_frame, end_frame, frame_period_ms)
     }
 
     pub fn set_project_length(&mut self, project_sec: f64) {
@@ -263,4 +225,55 @@ impl TimelineState {
             self.project_sec = project_sec.max(4.0);
         }
     }
+}
+
+/// [`TimelineState::render_scale_signature_for_frame_window`] 的纯函数版本：
+/// 调用方已经持有 `scale_segments()` 时复用，避免逐 clip 重新遍历 Tempo Map。
+pub fn render_scale_signature_for_frame_window_of(
+    segs: &[(f64, Vec<u8>)],
+    start_frame: usize,
+    end_frame: usize,
+    frame_period_ms: f64,
+) -> String {
+    if end_frame <= start_frame || segs.is_empty() {
+        return String::new();
+    }
+    let start = crate::frame_grid::time_at_frame(start_frame, frame_period_ms);
+    let last = crate::frame_grid::time_at_frame(end_frame.saturating_sub(1), frame_period_ms);
+    let mut idx = 0usize;
+    while idx + 1 < segs.len() && segs[idx + 1].0 <= start + 1e-9 {
+        idx += 1;
+    }
+
+    fn emit_segment<'a>(
+        out: &mut String,
+        last_notes: &mut Option<&'a [u8]>,
+        rel_sec: f64,
+        notes: &'a [u8],
+    ) {
+        if *last_notes == Some(notes) {
+            return;
+        }
+        if !out.is_empty() {
+            out.push('|');
+        }
+        let notes_text = notes
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        out.push_str(&format!("{:.6}:{}", rel_sec, notes_text));
+        *last_notes = Some(notes);
+    }
+
+    let mut out = String::new();
+    let mut last_notes: Option<&[u8]> = None;
+    emit_segment(&mut out, &mut last_notes, 0.0, &segs[idx].1);
+    for (sec, notes) in &segs[idx + 1..] {
+        if *sec > last + 1e-9 {
+            break;
+        }
+        emit_segment(&mut out, &mut last_notes, sec - start, notes);
+    }
+    out
 }

@@ -153,13 +153,7 @@ pub fn rendered_cache_key_for_clip(
     clip: &crate::state::Clip,
     sample_rate: u32,
 ) -> Option<crate::synth_clip_cache::RenderedClipCacheKey> {
-    let scale_signature = timeline.render_scale_signature();
-    let input = crate::render_key::rendered_hash_input_for_clip(
-        timeline,
-        clip,
-        sample_rate,
-        &scale_signature,
-    )?;
+    let input = crate::render_key::rendered_hash_input_for_clip(timeline, clip, sample_rate)?;
     Some(crate::synth_clip_cache::RenderedClipCacheKey {
         clip_id: clip.id.clone(),
         param_hash: crate::synth_clip_cache::compute_rendered_clip_hash(&input),
@@ -667,7 +661,8 @@ pub fn render_single_clip(
                 let kind =
                     crate::state::SynthPipelineKind::from_track_algo(&track.pitch_analysis_algo);
                 let renderer_id = crate::renderer::get_renderer(kind).id();
-                let scale_signature = timeline.render_scale_signature();
+                // 逐 clip 的窗口内音阶签名（只有子轨度数差依赖它；其余 clip 为空串）。
+                let scale_signature = crate::render_key::clip_scale_signature(timeline, clip);
                 let hash_input = crate::render_key::build_rendered_hash_input(
                     clip,
                     entry,
@@ -675,7 +670,7 @@ pub fn render_single_clip(
                     out_rate,
                     None,
                     track.compose_enabled,
-                    scale_signature.as_str(),
+                    scale_signature,
                 );
                 let param_hash = crate::synth_clip_cache::compute_breath_noise_hash(&hash_input);
                 Some(crate::synth_clip_cache::BreathNoiseCacheKey {

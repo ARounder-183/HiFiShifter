@@ -16,7 +16,8 @@
 
 use crate::models::PlaybackStatePayload;
 use crate::render_key::{
-    build_rendered_hash_input, rendered_hash_input_for_clip, resolve_render_material,
+    build_rendered_hash_input, clip_scale_signature_with_segments, rendered_hash_input_for_clip,
+    resolve_render_material,
 };
 use crate::state::AppState;
 use tauri::Emitter;
@@ -420,8 +421,7 @@ fn log_render_key_drift(
 ) {
     use crate::synth_clip_cache::{compute_rendered_clip_hash_excluding, HashExclusions};
 
-    let scale_signature = timeline.render_scale_signature();
-    let Some(input) = rendered_hash_input_for_clip(timeline, clip, sr, &scale_signature) else {
+    let Some(input) = rendered_hash_input_for_clip(timeline, clip, sr) else {
         return;
     };
     for (label, exclusions) in HashExclusions::DIAGNOSTIC_CANDIDATES {
@@ -459,8 +459,9 @@ fn collect_clips_needing_render(
     // 预构建轨道的 O(1) 查找表，消除内部的 O(N) 线性扫描
     let tracks_by_id: std::collections::HashMap<&str, &crate::state::Track> =
         timeline.tracks.iter().map(|t| (t.id.as_str(), t)).collect();
-    // 生效音阶签名在整个收集过程中不变，只需算一次（它遍历 Tempo Map）。
-    let scale_signature = timeline.render_scale_signature();
+    // 生效音阶分段在整个收集过程中不变，只需算一次（它遍历 Tempo Map）；
+    // 逐 clip 只取其帧窗口内的子段（「是否依赖音阶」由 clip_scale_dependency 判）。
+    let scale_segments = timeline.scale_segments();
 
     for clip in &timeline.clips {
         let Some(material) =
@@ -473,6 +474,9 @@ fn collect_clips_needing_render(
         let renderer_id = crate::renderer::get_renderer(kind).id();
 
         // 渲染参数哈希：与渲染线程、快照回退共用同一份输入口径。
+        // 音阶签名是**逐 clip 的窗口内签名**：不受音阶影响的 clip 为空串；
+        // 不要退回全工程 render_scale_signature()（那会让一次音阶改动全量重渲）。
+        let scale_signature = clip_scale_signature_with_segments(timeline, clip, &scale_segments);
         let hash_input = build_rendered_hash_input(
             clip,
             material.entry,
@@ -480,7 +484,7 @@ fn collect_clips_needing_render(
             sr,
             None,
             material.track.compose_enabled,
-            scale_signature.as_str(),
+            scale_signature,
         );
         let param_hash = crate::synth_clip_cache::compute_rendered_clip_hash(&hash_input);
         let cache_key = crate::synth_clip_cache::RenderedClipCacheKey {

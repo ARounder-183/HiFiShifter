@@ -11,9 +11,10 @@
 //! # 契约
 //! - 键由三部分组成：clip 自身（源身份 / 时间与源窗口 / 速率 / 倒放 / Loop / 声道 /
 //!   formant / Take）、根轨道的参数状态（pitch 曲线切片、extra 曲线与参数、帧周期）、
-//!   以及调用方传入的渲染器 id、采样率、Compose 开关与音阶签名；随后由
-//!   [`crate::synth_clip_cache::compute_rendered_clip_hash`] 混入**管线指纹**与
-//!   拉伸设置。
+//!   以及调用方传入的渲染器 id、采样率、Compose 开关与**该 clip 的窗口内音阶签名**
+//!   （[`clip_scale_signature`]：只认子轨度数差、只看该 clip 的帧窗口；不受影响时
+//!   为空串）；随后由 [`crate::synth_clip_cache::compute_rendered_clip_hash`] 混入
+//!   **管线指纹**与拉伸设置。
 //! - "这个 clip 是否参与渲染"由 [`resolve_render_material`] 统一回答
 //!   （muted / 无源 / 无需处理器渲染 → 不参与）。它同时是"能否复用缓存"的天然门禁。
 //!
@@ -82,7 +83,7 @@ pub fn build_rendered_hash_input<'a>(
     sr: u32,
     input_pitch_curve: Option<&'a [f32]>,
     compose_enabled: bool,
-    scale_signature: &'a str,
+    scale_signature: impl Into<String>,
 ) -> RenderedClipHashInput<'a> {
     let start_frame = (clip.start_sec.max(0.0) * sr as f64).round() as u64;
     let end_frame = start_frame + (clip.length_sec.max(0.0) * sr as f64).round().max(1.0) as u64;
@@ -113,17 +114,84 @@ pub fn build_rendered_hash_input<'a>(
         formant_morph: clip.formant_morph.as_ref().filter(|params| params.enabled),
         input_pitch_curve,
         compose_enabled,
-        scale_signature,
+        scale_signature: scale_signature.into(),
         source_file_size: clip.source_file_size,
     }
 }
 
+/// 该 clip 的渲染键应混入的音阶签名（唯一入口）。
+///
+/// 不受音阶影响 → 空串（`compute_rendered_clip_hash` 对空串不混入）。
+/// **不得**用 `timeline.render_scale_signature()`（全工程签名）代替：那会让
+/// 改一次音阶就把所有 clip 的渲染键一起改掉（全量重渲染）。
+pub fn clip_scale_signature(timeline: &TimelineState, clip: &Clip) -> String {
+    let Some(dep) = crate::pitch_editing::clip_scale_dependency(timeline, clip) else {
+        return String::new();
+    };
+    timeline.render_scale_signature_for_frame_window(
+        dep.start_frame,
+        dep.end_frame,
+        dep.frame_period_ms,
+    )
+}
+
+/// [`clip_scale_signature`] 的复用版本：调用方已持有 `scale_segments()` 时使用，
+/// 避免在逐 clip 循环里重新遍历 Tempo Map（O(clip 数 × Tempo Map 点数)）。
+pub fn clip_scale_signature_with_segments(
+    timeline: &TimelineState,
+    clip: &Clip,
+    segments: &[(f64, Vec<u8>)],
+) -> String {
+    let Some(dep) = crate::pitch_editing::clip_scale_dependency(timeline, clip) else {
+        return String::new();
+    };
+    crate::state::render_scale_signature_for_frame_window_of(
+        segments,
+        dep.start_frame,
+        dep.end_frame,
+        dep.frame_period_ms,
+    )
+}
+
+/// 比较前后两份时间线，返回「因生效音阶变化而必须失效」的 clip id。
+///
+/// 判据就是 `clip_scale_signature` 前后是否不同（它已把「只认子轨度数差」
+/// 与「只看 clip 帧窗口」编码在内）。新增 clip（before 里没有）不返回：
+/// 新 clip 本来就没有旧缓存。
+pub fn scale_changed_clip_ids(before: &TimelineState, after: &TimelineState) -> Vec<String> {
+    if before.render_scale_signature() == after.render_scale_signature() {
+        return Vec::new();
+    }
+    let before_segments = before.scale_segments();
+    let after_segments = after.scale_segments();
+    let after_by_id: std::collections::HashMap<&str, &Clip> = after
+        .clips
+        .iter()
+        .map(|clip| (clip.id.as_str(), clip))
+        .collect();
+    let mut changed = Vec::new();
+    for old_clip in &before.clips {
+        let Some(new_clip) = after_by_id.get(old_clip.id.as_str()).copied() else {
+            continue;
+        };
+        let old_sig = clip_scale_signature_with_segments(before, old_clip, &before_segments);
+        let new_sig = clip_scale_signature_with_segments(after, new_clip, &after_segments);
+        if old_sig != new_sig {
+            changed.push(old_clip.id.clone());
+        }
+    }
+    changed
+}
+
 /// 组装单个 clip 的渲染键输入（与收集、快照回退共用同一口径）。
+///
+/// 【音阶签名在内部算】用逐 clip 的 `clip_scale_signature`（只看窗口内的
+/// 生效音阶），不接受调用方传入全工程签名 —— 那正是「改一次音阶全量重渲」的
+/// 根因，参数化只会让下一个调用点再传一次全局签名。
 pub fn rendered_hash_input_for_clip<'a>(
     timeline: &'a TimelineState,
     clip: &'a Clip,
     sr: u32,
-    scale_signature: &'a str,
 ) -> Option<RenderedClipHashInput<'a>> {
     let material = resolve_render_material(timeline, clip, |id| {
         timeline.tracks.iter().find(|t| t.id == id)
@@ -138,7 +206,7 @@ pub fn rendered_hash_input_for_clip<'a>(
         sr,
         None,
         material.track.compose_enabled,
-        scale_signature,
+        clip_scale_signature(timeline, clip),
     ))
 }
 
@@ -479,5 +547,211 @@ mod tests {
         assert_eq!(clip_playback_rate(&c), 1.0);
         c.playback_rate = 0.5;
         assert_eq!(clip_playback_rate(&c), 0.5);
+    }
+
+    /// 三 clip 夹具：根轨 clip、子轨（无度数差）clip、子轨（窗口内有度数差）clip。
+    fn scale_test_timeline() -> (TimelineState, Clip, Clip, Clip) {
+        let mut timeline = TimelineState::default();
+        let root = timeline.add_track(Some("scale-root".to_string()), None, None);
+        let child_plain = timeline.add_track(
+            Some("scale-child-plain".to_string()),
+            Some(root.clone()),
+            None,
+        );
+        let child_degree = timeline.add_track(
+            Some("scale-child-degree".to_string()),
+            Some(root.clone()),
+            None,
+        );
+        let mut entry = TrackParamsState {
+            frame_period_ms: 5.0,
+            ..Default::default()
+        };
+        let mut degree = vec![0.0f32; 400];
+        degree[100] = 1.0;
+        entry
+            .extra_curves
+            .insert(format!("child_pitch_offset_degrees@{child_degree}"), degree);
+        timeline.params_by_root_track.insert(root.clone(), entry);
+
+        let mut root_clip = base_clip();
+        root_clip.id = "clip-root".to_string();
+        root_clip.track_id = root;
+        let mut plain_clip = base_clip();
+        plain_clip.id = "clip-child-plain".to_string();
+        plain_clip.track_id = child_plain;
+        let mut degree_clip = base_clip();
+        degree_clip.id = "clip-child-degree".to_string();
+        degree_clip.track_id = child_degree;
+        for clip in [&root_clip, &plain_clip, &degree_clip] {
+            timeline.clips.push(clip.clone());
+        }
+        (timeline, root_clip, plain_clip, degree_clip)
+    }
+
+    fn clip_hash(tl: &TimelineState, clip: &Clip) -> u64 {
+        let root = tl.resolve_root_track_id(&clip.track_id).unwrap();
+        let entry = tl.params_by_root_track.get(&root).unwrap();
+        let input = build_rendered_hash_input(
+            clip,
+            entry,
+            RENDERER,
+            SR,
+            None,
+            true,
+            clip_scale_signature(tl, clip),
+        );
+        compute_rendered_clip_hash(&input)
+    }
+
+    #[test]
+    fn clip_scale_signature_empty_for_unaffected_clip() {
+        let (tl, root_clip, plain_clip, degree_clip) = scale_test_timeline();
+        assert_eq!(clip_scale_signature(&tl, &root_clip), "");
+        assert_eq!(clip_scale_signature(&tl, &plain_clip), "");
+        assert!(!clip_scale_signature(&tl, &degree_clip).is_empty());
+    }
+
+    #[test]
+    fn clip_scale_signature_nonempty_for_degree_clip_and_uses_window_only() {
+        let (mut tl, _root_clip, _plain_clip, degree_clip) = scale_test_timeline();
+        let base_sig = clip_scale_signature(&tl, &degree_clip);
+        assert_eq!(base_sig, "0.000000:0,2,4,5,7,9,11");
+
+        // 10s 处的音阶变化点在 0..2s 窗口之外：窗口签名不变。
+        tl.tempo_map = Some(vec![
+            crate::state::TempoPointData {
+                id: "tp0".to_string(),
+                position_sec: 0.0,
+                bpm: 120.0,
+                numerator: Some(4),
+                denominator: Some(4),
+                scale: Some(crate::state::TempoScaleData {
+                    key: Some("C".to_string()),
+                    name: None,
+                    notes: None,
+                }),
+            },
+            crate::state::TempoPointData {
+                id: "tp10".to_string(),
+                position_sec: 10.0,
+                bpm: 120.0,
+                numerator: Some(4),
+                denominator: Some(4),
+                scale: Some(crate::state::TempoScaleData {
+                    key: Some("G".to_string()),
+                    name: None,
+                    notes: None,
+                }),
+            },
+        ]);
+        assert_eq!(clip_scale_signature(&tl, &degree_clip), base_sig);
+
+        // 窗口内有音阶变化点 → 窗口签名改变。
+        tl.tempo_map.as_mut().unwrap()[1].position_sec = 1.0;
+        assert_ne!(clip_scale_signature(&tl, &degree_clip), base_sig);
+        assert!(clip_scale_signature(&tl, &degree_clip).contains("|1.000000:"));
+    }
+
+    #[test]
+    fn changing_project_scale_changes_hash_only_for_dependent_clips() {
+        let (tl, root_clip, plain_clip, degree_clip) = scale_test_timeline();
+        let before = [
+            clip_hash(&tl, &root_clip),
+            clip_hash(&tl, &plain_clip),
+            clip_hash(&tl, &degree_clip),
+        ];
+        let mut after_tl = tl.clone();
+        after_tl.project_scale_notes = crate::state::scale_notes_for_key("G").unwrap();
+        let after = [
+            clip_hash(&after_tl, &root_clip),
+            clip_hash(&after_tl, &plain_clip),
+            clip_hash(&after_tl, &degree_clip),
+        ];
+        assert_eq!(before[0], after[0], "根轨 clip 的键不得因音阶变化");
+        assert_eq!(before[1], after[1], "无度数差子轨 clip 的键不得因音阶变化");
+        assert_ne!(before[2], after[2], "有度数差 clip 的键必须因音阶变化");
+    }
+
+    #[test]
+    fn scale_changed_clip_ids_returns_only_dependent_clips_whose_window_signature_changed() {
+        let (tl, _root_clip, _plain_clip, _degree_clip) = scale_test_timeline();
+
+        // 全局签名变化的来源在窗口外：没有任何 clip 的窗口签名变化 → 返回空。
+        let mut outside = tl.clone();
+        outside.tempo_map = Some(vec![
+            crate::state::TempoPointData {
+                id: "tp0".to_string(),
+                position_sec: 0.0,
+                bpm: 120.0,
+                numerator: Some(4),
+                denominator: Some(4),
+                scale: Some(crate::state::TempoScaleData {
+                    key: Some("C".to_string()),
+                    name: None,
+                    notes: None,
+                }),
+            },
+            crate::state::TempoPointData {
+                id: "tp10".to_string(),
+                position_sec: 10.0,
+                bpm: 120.0,
+                numerator: Some(4),
+                denominator: Some(4),
+                scale: Some(crate::state::TempoScaleData {
+                    key: Some("G".to_string()),
+                    name: None,
+                    notes: None,
+                }),
+            },
+        ]);
+        assert_ne!(
+            tl.render_scale_signature(),
+            outside.render_scale_signature()
+        );
+        assert!(scale_changed_clip_ids(&tl, &outside).is_empty());
+
+        // 工程基准音阶变化 → 只有度数差 clip 的窗口签名变化。
+        let mut after = tl.clone();
+        after.project_scale_notes = crate::state::scale_notes_for_key("G").unwrap();
+        assert_eq!(
+            scale_changed_clip_ids(&tl, &after),
+            vec!["clip-child-degree".to_string()]
+        );
+    }
+
+    #[test]
+    fn scale_changed_clip_ids_ignores_new_clips() {
+        let (tl, _root_clip, _plain_clip, degree_clip) = scale_test_timeline();
+        let mut after = tl.clone();
+        after.project_scale_notes = crate::state::scale_notes_for_key("G").unwrap();
+        let mut new_clip = degree_clip.clone();
+        new_clip.id = "clip-new".to_string();
+        after.clips.push(new_clip);
+        let ids = scale_changed_clip_ids(&tl, &after);
+        assert!(ids.contains(&"clip-child-degree".to_string()));
+        assert!(!ids.contains(&"clip-new".to_string()));
+    }
+
+    #[test]
+    fn rendered_hash_input_scale_signature_is_not_global() {
+        let (mut tl, root_clip, _plain_clip, degree_clip) = scale_test_timeline();
+        // 全工程签名非空，但不受影响的 clip 的签名必须为空 —— 键里不能是全局签名。
+        assert!(!tl.render_scale_signature().is_empty());
+        assert_eq!(clip_scale_signature(&tl, &root_clip), "");
+
+        // 走 rendered_hash_input_for_clip（度数差 clip 自己触发处理器渲染）时，
+        // 混入的也是逐 clip 的窗口签名。
+        let root = tl.resolve_root_track_id(&degree_clip.track_id).unwrap();
+        tl.params_by_root_track
+            .get_mut(&root)
+            .unwrap()
+            .pitch_edit_user_modified = true;
+        let input = rendered_hash_input_for_clip(&tl, &degree_clip, SR)
+            .expect("度数差 clip 必须参与处理器渲染");
+        assert_eq!(
+            input.scale_signature,
+            clip_scale_signature(&tl, &degree_clip)
+        );
     }
 }

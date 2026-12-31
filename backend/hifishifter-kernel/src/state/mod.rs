@@ -22,6 +22,7 @@ pub use midi::{
     PitchSourceUpdate,
 };
 pub use model::*;
+pub use tempo::render_scale_signature_for_frame_window_of;
 pub use tracks::{compute_track_output_gains, TrackOutputGain};
 
 #[cfg(test)]

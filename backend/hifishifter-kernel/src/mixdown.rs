@@ -821,10 +821,8 @@ fn export_clip_render_cache_key(
     timeline: &TimelineState,
     clip: &crate::state::Clip,
     sr: u32,
-    scale_signature: &str,
 ) -> Option<crate::synth_clip_cache::RenderedClipCacheKey> {
-    let input =
-        crate::render_key::rendered_hash_input_for_clip(timeline, clip, sr, scale_signature)?;
+    let input = crate::render_key::rendered_hash_input_for_clip(timeline, clip, sr)?;
     Some(crate::synth_clip_cache::RenderedClipCacheKey {
         clip_id: clip.id.clone(),
         param_hash: crate::synth_clip_cache::compute_rendered_clip_hash(&input),
@@ -1840,9 +1838,6 @@ fn render_mixdown_internal(
     // 混音相位进度（`0..1` 的混音比例；映射到整体进度由调用方负责）。
     let mix_progress = MixdownProgress::new(timeline.clips.len(), opts.progress.as_ref());
 
-    // 音阶签名（渲染缓存键的一部分）：整趟导出只算一次（它遍历 Tempo Map），
-    // 与 `collect_clips_needing_render` 的取法一致。
-    let scale_signature = timeline.render_scale_signature();
     let mut host_hashes = HashMap::new();
 
     // 【按 path 去重解码】独立文件入口（`sources: None`）下，同一源文件常被
@@ -2316,7 +2311,7 @@ fn render_mixdown_internal(
             && !clip_growl_active
             && segment.len() == clip_total_frames * 2
         {
-            export_clip_render_cache_key(timeline, clip, out_rate, scale_signature.as_str())
+            export_clip_render_cache_key(timeline, clip, out_rate)
         } else {
             None
         };
@@ -4390,7 +4385,6 @@ mod tests {
                 &attempt_timeline,
                 &attempt_timeline.clips[0],
                 44_100,
-                attempt_timeline.render_scale_signature().as_str(),
             )
             .expect("夹具 clip 必须参与渲染，否则没有可复用的缓存键");
             crate::render_cache::store_rendered(

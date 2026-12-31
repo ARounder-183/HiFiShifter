@@ -520,7 +520,7 @@ pub const RENDER_PIPELINE_VERSION: u32 = 11;
 /// 采用结构体而非长参数列表：新增渲染输入时只需扩字段，调用方按名填写，
 /// 不会因位置参数错排而静默产出错误哈希 —— 那是本缓存"宁失效不误用"
 /// 契约最危险的破坏方式。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct RenderedClipHashInput<'a> {
     /// clip 唯一标识。
     pub clip_id: &'a str,
@@ -571,12 +571,14 @@ pub struct RenderedClipHashInput<'a> {
     /// （见 `pitch_editing::processor_should_handle_stretch`）。开着与关着产出
     /// 的 PCM 完全不同，却从未进入按键 —— 切换开关后只能靠命令式失效点传导。
     pub compose_enabled: bool,
-    /// 实际生效音阶的签名（工程音阶 + Tempo Map 分段音阶）。
+    /// 该 clip 的**窗口内**生效音阶签名；**不受音阶影响时为空串**（空串不混入
+    /// 哈希，见 `compute_rendered_clip_hash` 的 `if !scale_signature.is_empty()`）。
     ///
-    /// 子轨音高/共振峰差经音阶量化后写进渲染输入（`apply_child_pitch_offset_to_midi`
-    /// 消费 `scale_segments()`），而音阶此前完全不在按键里：改音阶只能靠四处
-    /// 命令式失效调用点覆盖，漏一处就会长期播错音高。
-    pub scale_signature: &'a str,
+    /// 只能来自 `render_key::clip_scale_signature`（逐 clip：只认子轨度数差，
+    /// 且只看该 clip 的帧窗口）。**不得**再传 `timeline.render_scale_signature()`
+    /// （全工程签名）—— 那会让改一次音阶就把每个 clip 的渲染键一起改掉，
+    /// 触发全量重渲染。
+    pub scale_signature: String,
     /// 源文件大小（字节）。
     ///
     /// `source_file_mtime` 只有整秒精度，同秒内被替换为**同大小**文件时 mtime
@@ -670,7 +672,9 @@ pub fn compute_rendered_clip_hash_excluding(
     input: &RenderedClipHashInput<'_>,
     exclusions: HashExclusions,
 ) -> u64 {
-    // 解构输入（结构体是 Copy）：让下游混入代码保持单纯的字段名读写。
+    // 解构输入（`scale_signature` 是拥有所有权的 String，clone 一次拿自有副本）：
+    // 让下游混入代码保持单纯的字段名读写。
+    let input = input.clone();
     let RenderedClipHashInput {
         clip_id,
         source_path,
@@ -696,7 +700,7 @@ pub fn compute_rendered_clip_hash_excluding(
         compose_enabled,
         scale_signature,
         source_file_size,
-    } = *input;
+    } = input;
 
     // 被排除的可选输入直接置空：下游混入代码因此保持**与全量口径逐字一致**，
     // 不存在"某处忘了加守卫"的风险 —— 这正是排除法诊断可信的前提。
@@ -962,7 +966,7 @@ pub fn compute_breath_noise_hash(input: &RenderedClipHashInput<'_>) -> u64 {
         // 只排除曲线不够：clip 级 morph 同样只作用于谐波分量，留着它会让
         // "仅改 morph" churn 掉噪声缓存，违背本函数的存在意义。
         formant_morph: None,
-        ..*input
+        ..input.clone()
     })
 }
 
@@ -1251,7 +1255,7 @@ mod tests {
                 formant_morph: self.formant_morph.as_ref(),
                 input_pitch_curve: self.input_pitch_curve.as_deref(),
                 compose_enabled: true,
-                scale_signature: "",
+                scale_signature: String::new(),
                 source_file_size: None,
             }
         }

@@ -241,10 +241,6 @@ pub(crate) fn build_snapshot(
     // `track_id -> root_track_id`：按 clip 的热循环里一次建表、全程 O(1) 查询
     // （见下方 clip 循环与 `TimelineState::root_track_map` 的说明）。
     let root_by_track = timeline.root_track_map();
-    // 生效音阶签名：必须与渲染线程的按键口径一致（它遍历 Tempo Map，故在
-    // 循环外算一次），否则快照自行算出的哈希永远对不上渲染线程写入的键。
-    let scale_signature = timeline.render_scale_signature();
-
     // 预分配内存
     let mut clips_out: Vec<EngineClip> = Vec::with_capacity(timeline.clips.len());
 
@@ -769,6 +765,10 @@ pub(crate) fn build_snapshot(
                         // 与渲染线程 / 收集待渲染共用同一份输入口径（见
                         // `commands::playback::build_rendered_hash_input`）：
                         // 任何字段缺失都会让快照无法经 pending key 命中缓存。
+                        // 音阶签名是**逐 clip 的窗口内签名**（与收集待渲染同源）；
+                        // 不能再传全工程 render_scale_signature()。
+                        let scale_signature =
+                            crate::render_key::clip_scale_signature(timeline, clip);
                         let param_hash = crate::synth_clip_cache::compute_rendered_clip_hash(
                             &crate::synth_clip_cache::RenderedClipHashInput {
                                 clip_id: &clip.id,
@@ -805,7 +805,7 @@ pub(crate) fn build_snapshot(
                                     .and_then(|root| timeline.tracks.iter().find(|t| &t.id == root))
                                     .map(|t| t.compose_enabled)
                                     .unwrap_or(false),
-                                scale_signature: scale_signature.as_str(),
+                                scale_signature,
                                 source_file_size: clip.source_file_size,
                             },
                         );
