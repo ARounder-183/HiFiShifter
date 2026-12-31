@@ -79,6 +79,7 @@ import {
 } from "./menuTypeahead";
 import { menuPortalContainer } from "./portalContainer";
 import { ownsArrowKeys, useMenuKeyboard } from "./useMenuKeyboard";
+import { isTextEntryTarget } from "../utils/keyboardTargets";
 
 /**
  * 菜单模态背板：透明、可命中，阻断背景画布的 pointermove / click。
@@ -671,7 +672,9 @@ export function AppContextMenu({
             // 打字 —— 悬停残留的 activeIndex 不得把打字劫持成"激活菜单项"
             // （表现为输入一个空格反而触发了某条菜单并关掉整窗）。
             if (event.defaultPrevented) return;
-            if (ownsArrowKeys(document.activeElement)) return;
+            // 文本录入控件自己消费 Enter/Space（打字）；range 这类原生控件不消费
+            // 它们，应由菜单吞掉，绝不能落到浏览器默认行为（滚动焦点容器）。
+            if (isTextEntryTarget(document.activeElement)) return;
             // 焦点已经坐进**另一层菜单表面**（嵌套子面板用真实 DOM 焦点导航并
             // 自己处理激活）：本层的 activeIndex 还停在触发项上 —— 不让路的
             // 话，Enter 会被当成"再点一次触发项"，把刚展开的子菜单关回去，
@@ -681,6 +684,10 @@ export function AppContextMenu({
                 const surface = focused.closest<HTMLElement>('[data-hs-context-menu="1"]');
                 if (surface !== null && surface !== ref.current) return;
             }
+            // 弹出表面是 Enter/Space 的属主：先阻止默认行为，再决定是否真的激活。
+            // 右键打开后 activeIndex 为 -1（无悬停高亮），此前直接 return 会让
+            // Space 落到焦点所在的可滚动容器，把原对象向下滚一屏。
+            event.preventDefault();
             const index = activeIndex;
             if (index < 0) return;
             const item = items[index];
@@ -697,14 +704,12 @@ export function AppContextMenu({
              * 产生默认的 click。
              */
             if (item.items?.length) {
-                event.preventDefault();
                 const trigger = Array.from(
                     ref.current?.querySelectorAll<HTMLElement>("[data-menu-key]") ?? [],
                 ).find((element) => element.dataset.menuKey === item.key);
                 trigger?.click();
                 return;
             }
-            event.preventDefault();
             item.onSelect?.();
             onClose();
         }

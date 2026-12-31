@@ -16,7 +16,7 @@ function render(node: React.ReactElement) {
     container.dataset.pianoRollScroller = "1";
     document.body.appendChild(container);
     root = createRoot(container);
-    act(() => root.render(node));
+    act(() => root!.render(node));
 }
 
 afterEach(() => {

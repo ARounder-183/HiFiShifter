@@ -209,3 +209,24 @@ test("收敛不丢条目字段（onSelect / checked / disabled 原样保留）",
     expect(collapsed[0]).toMatchObject({ checked: true, danger: true });
     expect(collapsed[0]!.onSelect).toBe(onSelect);
 });
+
+test("右键菜单无高亮项时仍吞掉 Space / Enter，不让原对象向下滚动", () => {
+    let selected = 0;
+    mountMenu([
+        {
+            key: "a",
+            label: "Cut",
+            onSelect: () => {
+                selected += 1;
+            },
+        },
+    ]);
+    // 右键打开后没有悬停高亮项（activeIndex === -1）。
+    expect(document.querySelector('[data-active="1"]')).toBeNull();
+    for (const key of [" ", "Enter"]) {
+        const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        act(() => document.dispatchEvent(event));
+        expect(event.defaultPrevented, `${key} 必须被菜单吞掉`).toBe(true);
+    }
+    expect(selected, "没有高亮项时不得激活任何命令").toBe(0);
+});

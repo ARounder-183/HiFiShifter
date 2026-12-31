@@ -148,6 +148,16 @@ export function useMenuKeyboard(
             // 而不是跳到下一个菜单项。
             if (ownsArrowKeys(focused)) return;
 
+            // 弹出表面是 Enter/Space 的属主：焦点不在菜单项上时吞掉按键，
+            // 绝不让它落到浏览器默认行为（滚动焦点所在的原对象）。
+            // 焦点在菜单项（原生 <button>）上时放行，让原生激活走 onSelect。
+            if (event.key === "Enter" || event.key === " ") {
+                const items = menuItemsOf(container);
+                const current = focused instanceof HTMLElement ? items.indexOf(focused) : -1;
+                if (current < 0) event.preventDefault();
+                return;
+            }
+
             const items = menuItemsOf(container);
             if (items.length === 0) return;
 

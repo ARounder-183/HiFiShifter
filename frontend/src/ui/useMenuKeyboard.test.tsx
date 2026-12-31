@@ -405,3 +405,20 @@ test("ArrowLeft 只让子面板退出，外层不响应", async () => {
     await press("ArrowLeft");
     expect(dismissed).toBe(1);
 });
+
+test("焦点不在菜单项上时吞掉 Space / Enter（不落到浏览器默认滚动）", async () => {
+    const m = await mount();
+    // 焦点留在触发按钮上（与鼠标点开 AppAnchoredMenu 的真实形态一致）。
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    await act(async () => trigger.focus());
+    for (const key of [" ", "Enter"]) {
+        const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        await act(async () => {
+            document.dispatchEvent(event);
+        });
+        expect(event.defaultPrevented, `${key} 必须被菜单吞掉`).toBe(true);
+    }
+    expect(m.focusedId()).toBe("BUTTON");
+    trigger.remove();
+});
