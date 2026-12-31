@@ -81,7 +81,11 @@ test("features/session/sessionSlice.paramsEpoch.test.ts scripted checks", async 
                 ok: true,
                 project: {
                     use_custom_scale: true,
-                    custom_scale: { id: "custom-1", name: "MyScale", notes: [0, 1, 3, 5, 7, 8, 10] },
+                    custom_scale: {
+                        id: "custom-1",
+                        name: "MyScale",
+                        notes: [0, 1, 3, 5, 7, 8, 10],
+                    },
                     dirty: true,
                 },
             } as never,
