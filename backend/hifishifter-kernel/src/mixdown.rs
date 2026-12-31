@@ -821,8 +821,14 @@ fn export_clip_render_cache_key(
     timeline: &TimelineState,
     clip: &crate::state::Clip,
     sr: u32,
+    scale_segments: &[(f64, Vec<u8>)],
 ) -> Option<crate::synth_clip_cache::RenderedClipCacheKey> {
-    let input = crate::render_key::rendered_hash_input_for_clip(timeline, clip, sr)?;
+    let input = crate::render_key::rendered_hash_input_for_clip_with_segments(
+        timeline,
+        clip,
+        sr,
+        scale_segments,
+    )?;
     Some(crate::synth_clip_cache::RenderedClipCacheKey {
         clip_id: clip.id.clone(),
         param_hash: crate::synth_clip_cache::compute_rendered_clip_hash(&input),
@@ -1838,6 +1844,8 @@ fn render_mixdown_internal(
     // 混音相位进度（`0..1` 的混音比例；映射到整体进度由调用方负责）。
     let mix_progress = MixdownProgress::new(timeline.clips.len(), opts.progress.as_ref());
 
+    // 生效音阶分段：整趟导出只遍历 Tempo Map 一次；逐 clip 只取窗口内子段。
+    let scale_segments = timeline.scale_segments();
     let mut host_hashes = HashMap::new();
 
     // 【按 path 去重解码】独立文件入口（`sources: None`）下，同一源文件常被
@@ -2311,7 +2319,7 @@ fn render_mixdown_internal(
             && !clip_growl_active
             && segment.len() == clip_total_frames * 2
         {
-            export_clip_render_cache_key(timeline, clip, out_rate)
+            export_clip_render_cache_key(timeline, clip, out_rate, &scale_segments)
         } else {
             None
         };
@@ -4381,9 +4389,14 @@ mod tests {
             // 计算之间变了，按旧键写的条目就永远不可能被命中 —— 那正是"重试也救不回"
             // 的假失败。重算后，条目与下一次渲染必然用同一把键。
             let attempt_timeline = build("clip_breath");
-            let key =
-                export_clip_render_cache_key(&attempt_timeline, &attempt_timeline.clips[0], 44_100)
-                    .expect("夹具 clip 必须参与渲染，否则没有可复用的缓存键");
+            let attempt_scale_segments = attempt_timeline.scale_segments();
+            let key = export_clip_render_cache_key(
+                &attempt_timeline,
+                &attempt_timeline.clips[0],
+                44_100,
+                &attempt_scale_segments,
+            )
+            .expect("夹具 clip 必须参与渲染，否则没有可复用的缓存键");
             crate::render_cache::store_rendered(
                 &key,
                 &crate::synth_clip_cache::RenderedClipCacheEntry {

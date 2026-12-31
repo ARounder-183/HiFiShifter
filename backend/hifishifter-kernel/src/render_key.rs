@@ -193,6 +193,18 @@ pub fn rendered_hash_input_for_clip<'a>(
     clip: &'a Clip,
     sr: u32,
 ) -> Option<RenderedClipHashInput<'a>> {
+    let segments = timeline.scale_segments();
+    rendered_hash_input_for_clip_with_segments(timeline, clip, sr, &segments)
+}
+
+/// [`rendered_hash_input_for_clip`] 的复用版本：调用方已持有 `scale_segments()`
+/// 时使用（逐 clip 循环不应每次重新遍历 Tempo Map）。
+pub fn rendered_hash_input_for_clip_with_segments<'a>(
+    timeline: &'a TimelineState,
+    clip: &'a Clip,
+    sr: u32,
+    scale_segments: &[(f64, Vec<u8>)],
+) -> Option<RenderedClipHashInput<'a>> {
     let material = resolve_render_material(timeline, clip, |id| {
         timeline.tracks.iter().find(|t| t.id == id)
     })?;
@@ -206,7 +218,7 @@ pub fn rendered_hash_input_for_clip<'a>(
         sr,
         None,
         material.track.compose_enabled,
-        clip_scale_signature(timeline, clip),
+        clip_scale_signature_with_segments(timeline, clip, scale_segments),
     ))
 }
 

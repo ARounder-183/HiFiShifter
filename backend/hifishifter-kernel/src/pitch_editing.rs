@@ -2091,7 +2091,7 @@ pub fn clip_scale_dependency(timeline: &TimelineState, clip: &Clip) -> Option<Cl
         let hi = end_frame.min(curve.len());
         if curve[lo..hi]
             .iter()
-            .any(|v| v.is_finite() && v.abs() > 1e-9)
+            .any(|v| v.is_finite() && f64::from(*v).abs() > 1e-9)
         {
             return Some(ClipScaleDependency {
                 start_frame,

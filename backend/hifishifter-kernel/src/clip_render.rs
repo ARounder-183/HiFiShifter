@@ -153,7 +153,24 @@ pub fn rendered_cache_key_for_clip(
     clip: &crate::state::Clip,
     sample_rate: u32,
 ) -> Option<crate::synth_clip_cache::RenderedClipCacheKey> {
-    let input = crate::render_key::rendered_hash_input_for_clip(timeline, clip, sample_rate)?;
+    let scale_segments = timeline.scale_segments();
+    rendered_cache_key_for_clip_with_segments(timeline, clip, sample_rate, &scale_segments)
+}
+
+/// [`rendered_cache_key_for_clip`] 的复用版本：循环里已有 `scale_segments()` 时用，
+/// 避免逐 clip 重新遍历 Tempo Map。
+pub fn rendered_cache_key_for_clip_with_segments(
+    timeline: &crate::state::TimelineState,
+    clip: &crate::state::Clip,
+    sample_rate: u32,
+    scale_segments: &[(f64, Vec<u8>)],
+) -> Option<crate::synth_clip_cache::RenderedClipCacheKey> {
+    let input = crate::render_key::rendered_hash_input_for_clip_with_segments(
+        timeline,
+        clip,
+        sample_rate,
+        scale_segments,
+    )?;
     Some(crate::synth_clip_cache::RenderedClipCacheKey {
         clip_id: clip.id.clone(),
         param_hash: crate::synth_clip_cache::compute_rendered_clip_hash(&input),
@@ -172,6 +189,7 @@ pub fn render_pending_clips(
     let started = Instant::now();
     let mut report = ClipRenderReport::default();
     let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Acquire));
+    let scale_segments = timeline.scale_segments();
     for clip in &timeline.clips {
         if cancelled() {
             report.failed.push(ClipRenderFailure {
@@ -189,7 +207,9 @@ pub fn render_pending_clips(
         {
             continue;
         }
-        let Some(key) = rendered_cache_key_for_clip(timeline, clip, sample_rate) else {
+        let Some(key) =
+            rendered_cache_key_for_clip_with_segments(timeline, clip, sample_rate, &scale_segments)
+        else {
             continue;
         };
         let memory_hit = {
