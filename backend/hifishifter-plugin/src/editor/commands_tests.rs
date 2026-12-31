@@ -1550,3 +1550,22 @@ fn tempo_authority_flips_with_the_host_tempo_map_and_reaches_the_bootstrap() {
     assert_eq!(bootstrap["tempoAuthority"], "plugin");
     document.close();
 }
+
+/// 文档级 gate：没有任何 clip 依赖音阶时，改基准音阶不得推进 `render_epoch`
+/// （否则文档的全部实例都要白重排一次）。
+#[test]
+fn after_musical_context_write_skips_render_epoch_bump_when_no_clip_uses_scale() {
+    crate::settings_store::test_support::reset();
+    let (model, owner, _id) = crate::editor::session::tests::fixture();
+    let document = model.session();
+    let editor = owner.editor_session().unwrap();
+    editor.ensure_loaded(false).unwrap();
+    let before = document.render_epoch.load(Ordering::Acquire);
+    let _ = dispatch(&editor, "set_project_base_scale", json!({"baseScale": "G"})).unwrap();
+    assert_eq!(
+        document.render_epoch.load(Ordering::Acquire),
+        before,
+        "无度数差 clip ⇒ 音阶变化不得推进 render_epoch"
+    );
+    document.close();
+}

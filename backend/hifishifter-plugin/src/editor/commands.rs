@@ -2122,11 +2122,31 @@ fn after_musical_context_write(session: &EditorSession) {
         return;
     };
     project_plugin_musical_context(session, &document);
-    let mut timeline = session
-        .timeline
-        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
-    sync_tempo_map_head_to_project(session, &mut timeline);
-    document.render_epoch.fetch_add(1, Ordering::AcqRel);
+    let any_scale_dependency = {
+        let mut timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        sync_tempo_map_head_to_project(session, &mut timeline);
+        timeline_has_scale_dependent_clip(&timeline)
+    };
+    // 文档级 gate：只有存在「子轨度数差」clip 时音阶才会进渲染输入。
+    // 没有任何 clip 依赖音阶 → 不推 render_epoch（否则所有实例白重排一次）。
+    if any_scale_dependency {
+        document.render_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// 当前时间线上是否有任何 clip 的渲染会读取「生效音阶」。
+///
+/// 唯一判据是内核的 `clip_scale_dependency`（只认子轨 `child_pitch_offset_degrees`
+/// 在 clip 帧窗口内非零）。逐 clip 扫是廉价纯函数（O(命中窗口的帧数)）。
+fn timeline_has_scale_dependent_clip(
+    timeline: &hifishifter_kernel::state::TimelineState,
+) -> bool {
+    timeline
+        .clips
+        .iter()
+        .any(|clip| hifishifter_kernel::pitch_editing::clip_scale_dependency(timeline, clip).is_some())
 }
 /// 一条源的峰值文件；`Ok(None)` = **还没轮到它**（宿主尚未授权这条刚导入的源）。
 ///
@@ -2317,13 +2337,18 @@ fn set_plugin_owned_tempo_map(
         edits.revision = edits.revision.saturating_add(1);
     }
     project_plugin_musical_context(session, &document);
-    {
+    let any_scale_dependency = {
         let mut timeline = session
             .timeline
             .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         sync_tempo_map_head_to_project(session, &mut timeline);
+        timeline_has_scale_dependent_clip(&timeline)
+    };
+    // 与 `after_musical_context_write` 同一道文档级 gate：Tempo Map 里的 BPM / 拍号
+    // 不进入音频渲染（音阶才有消费者），没有依赖音阶的 clip 就不必让全部实例重排。
+    if any_scale_dependency {
+        document.render_epoch.fetch_add(1, Ordering::AcqRel);
     }
-    document.render_epoch.fetch_add(1, Ordering::AcqRel);
     session.mark_dirty();
     after_write(session, json!({"ok": true}))?;
     payload(session, true)
