@@ -41,7 +41,10 @@ export function isTextEntryTarget(target: EventTarget | null): boolean {
 /** 焦点是否在原生范围滑块上（拥有方向键，但不拥有 Space / Enter）。 */
 export function isNativeRangeTarget(target: EventTarget | null): boolean {
     if (!(target instanceof HTMLElement)) return false;
-    if (target.tagName === "INPUT" && (target.getAttribute("type") ?? "").toLowerCase() === "range") {
+    if (
+        target.tagName === "INPUT" &&
+        (target.getAttribute("type") ?? "").toLowerCase() === "range"
+    ) {
         return true;
     }
     return target.closest('input[type="range"]') !== null;

@@ -128,9 +128,7 @@ export function ParamReadoutOverlay({
                                 {hudPreset ? (
                                     <VibratoPresetGlyph preset={hudPreset} width={20} height={10} />
                                 ) : null}
-                                <span>
-                                    {hudPreset ? vibratoPresetLabel(hudPreset, t) : ""}
-                                </span>
+                                <span>{hudPreset ? vibratoPresetLabel(hudPreset, t) : ""}</span>
                                 {vibratoDragHud.adjusted ? ` · ${t("vibrato_adjusted")}` : ""}
                             </div>
                             <div className="text-qt-text-muted tabular-nums">

@@ -37,16 +37,24 @@ function installBar() {
 
 async function altTap() {
     await act(async () => {
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", bubbles: true, cancelable: true }));
-        document.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt", bubbles: true, cancelable: true }));
+        document.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Alt", bubbles: true, cancelable: true }),
+        );
+        document.dispatchEvent(
+            new KeyboardEvent("keyup", { key: "Alt", bubbles: true, cancelable: true }),
+        );
     });
 }
 
 async function altWith(event: Event) {
     await act(async () => {
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Alt", bubbles: true, cancelable: true }));
+        document.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Alt", bubbles: true, cancelable: true }),
+        );
         document.dispatchEvent(event);
-        document.dispatchEvent(new KeyboardEvent("keyup", { key: "Alt", bubbles: true, cancelable: true }));
+        document.dispatchEvent(
+            new KeyboardEvent("keyup", { key: "Alt", bubbles: true, cancelable: true }),
+        );
     });
 }
 

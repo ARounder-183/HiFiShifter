@@ -42,7 +42,7 @@ test("ParamReadoutOverlay renders into the theme portal with fixed positioning a
             {...baseProps}
             pointerPreview={{ clientX: 120, clientY: 80, value: 60, displayText: "60" }}
             axisPreview={{ clientX: 12, clientY: 90, text: "C4" }}
-        />
+        />,
     );
 
     const pointer = document.querySelector<HTMLElement>('[data-hs-param-readout="pointer"]');
@@ -50,7 +50,10 @@ test("ParamReadoutOverlay renders into the theme portal with fixed positioning a
     expect(pointer).not.toBeNull();
     expect(axis).not.toBeNull();
     for (const node of [pointer!, axis!]) {
-        expect(node.closest("[data-piano-roll-scroller]"), "must escape the clipped scroller").toBeNull();
+        expect(
+            node.closest("[data-piano-roll-scroller]"),
+            "must escape the clipped scroller",
+        ).toBeNull();
         expect(menuPortalContainer().contains(node), "must live in the theme portal").toBe(true);
         expect(node.style.position).toBe("fixed");
         expect(node.style.zIndex).toContain("--qt-z-popover");
@@ -69,7 +72,7 @@ test("ParamReadoutOverlay renders nothing when hidden", () => {
             show={false}
             pointerPreview={{ clientX: 120, clientY: 80, value: 60 }}
             axisPreview={{ clientX: 12, clientY: 90, text: "C4" }}
-        />
+        />,
     );
     expect(document.querySelector("[data-hs-param-readout]")).toBeNull();
 });

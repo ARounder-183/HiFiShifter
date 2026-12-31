@@ -1264,7 +1264,11 @@ test("features/session/sessionSlice.playheadGuard.test.ts engine play_start_sec 
             dispatchedAtMs: performance.now(),
         }),
     );
-    assertEqual(state.playbackAnchorSec, 12.5, "the worker-resolved play start corrects the anchor");
+    assertEqual(
+        state.playbackAnchorSec,
+        12.5,
+        "the worker-resolved play start corrects the anchor",
+    );
 
     // 停止 → 光标回到 12.5，而不是 0。
     state = reducer(
@@ -1288,22 +1292,20 @@ test("features/session/sessionSlice.playheadGuard.test.ts engine play_start_sec 
     // 它在早退之前写入，否则起播即等待渲染的会话永远拿不到真实锚点。
     const waiting = reducer(
         { ...base, playheadSec: 30, playbackAnchorSec: 0 },
-        syncPlaybackState.fulfilled(
-            syncPayload(true, 30, 30) as any,
-            "req-wait",
-            { epoch: 0, dispatchedAtMs: performance.now() },
-        ),
+        syncPlaybackState.fulfilled(syncPayload(true, 30, 30) as any, "req-wait", {
+            epoch: 0,
+            dispatchedAtMs: performance.now(),
+        }),
     );
     assertEqual(waiting.playbackAnchorSec, 30, "waiting-for-render samples still adopt the anchor");
 
     // 停止态采样（is_playing=false）不得把旧会话的 play_start_sec 灌回锚点。
     const stopped = reducer(
         { ...base, playheadSec: 40, playbackAnchorSec: 12.5 },
-        syncPlaybackState.fulfilled(
-            syncPayload(false, 40, 0),
-            "req-stopped",
-            { epoch: 0, dispatchedAtMs: performance.now() },
-        ),
+        syncPlaybackState.fulfilled(syncPayload(false, 40, 0), "req-stopped", {
+            epoch: 0,
+            dispatchedAtMs: performance.now(),
+        }),
     );
     assertEqual(stopped.playbackAnchorSec, 12.5, "stopped samples must not overwrite the anchor");
 });

@@ -233,7 +233,12 @@ test("Alt 拖拽 / 自动重复 / blur 都不会误入菜单键盘模式", async
         const altDown = (repeat = false) =>
             act(async () => {
                 document.dispatchEvent(
-                    new KeyboardEvent("keydown", { key: "Alt", bubbles: true, cancelable: true, repeat }),
+                    new KeyboardEvent("keydown", {
+                        key: "Alt",
+                        bubbles: true,
+                        cancelable: true,
+                        repeat,
+                    }),
                 );
             });
         const altUp = () =>

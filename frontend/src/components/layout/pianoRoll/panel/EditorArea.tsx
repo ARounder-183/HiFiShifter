@@ -292,7 +292,6 @@ export function EditorArea({ m }: Props) {
                                 : tf("param_axis_unit_ratio")}
                         </div>
                     ) : null}
-
                 </div>
             </Flex>
 
@@ -514,7 +513,6 @@ export function EditorArea({ m }: Props) {
                                     viewWidth={viewSize.w}
                                     viewHeight={viewSize.h}
                                 />
-
                             </div>
                         </div>
 
@@ -571,19 +569,18 @@ export function EditorArea({ m }: Props) {
                         />
                     </div>
                 </div>
-            {/* 「弹出展示参数」读数浮层：portal 到主题容器，不受滚动视口裁切。 */}
-            <ParamReadoutOverlay
-                show={s.showParamValuePopup}
-                pointerPreview={paramValuePreview}
-                vibratoDragHud={vibratoDragHud}
-                axisPreview={axisValuePreview}
-                resolvedVibratoPresets={resolvedVibratoPresets}
-                editParam={editParam}
-                currentParamRange={currentParamRange}
-                formatParamValuePreview={formatParamValuePreview}
-                t={t}
-            />
-
+                {/* 「弹出展示参数」读数浮层：portal 到主题容器，不受滚动视口裁切。 */}
+                <ParamReadoutOverlay
+                    show={s.showParamValuePopup}
+                    pointerPreview={paramValuePreview}
+                    vibratoDragHud={vibratoDragHud}
+                    axisPreview={axisValuePreview}
+                    resolvedVibratoPresets={resolvedVibratoPresets}
+                    editParam={editParam}
+                    currentParamRange={currentParamRange}
+                    formatParamValuePreview={formatParamValuePreview}
+                    t={t}
+                />
             </Flex>
         </Flex>
     );
