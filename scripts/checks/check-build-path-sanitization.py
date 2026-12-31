@@ -78,7 +78,9 @@ def main() -> int:
     if re.search(r"^\[target\.[^\]]+\]\s*\nrustflags\s*=", config, re.M):
         failures.append(".cargo/config.toml must not override dynamic RUSTFLAGS with static rustflags")
 
-    # 3. Env script derives flags from the current environment.
+    # 3. Env script derives flags from the current environment and stays idempotent.
+    # rustc rejects a repeated '--remap-path-scope', so dot-sourcing the script
+    # twice (for example via msvc-env.ps1 and a CI step) must not duplicate flags.
     for needle in (
         "--remap-path-scope=all",
         "--remap-path-prefix=",
@@ -88,9 +90,27 @@ def main() -> int:
         "USERPROFILE",
         "HOME",
         "Set-BuildPathSanitization",
+        "-notlike '--remap-path-scope*'",
+        "-notlike '--remap-path-prefix*'",
     ):
         if needle not in ps1:
             failures.append(f"scripts/env/build-sanitize.ps1 missing {needle}")
+    for env_script in (ROOT / "scripts" / "env" / "msvc-env.ps1", ROOT / "scripts" / "env" / "android-env.ps1"):
+        if "build-sanitize.ps1" in env_script.read_text(encoding="utf-8"):
+            failures.append(f"{env_script.name} dot-sources build-sanitize.ps1 unconditionally; callers must dot-source it once")
+    # Every PowerShell entrypoint that invokes cargo must dot-source the
+    # sanitizer exactly once (the script is idempotent, so overlapping imports
+    # from verify.ps1 / build.ps1 cannot duplicate rustc flags).
+    for cargo_script in (
+        ROOT / "scripts" / "build" / "build.ps1",
+        ROOT / "scripts" / "build" / "android.ps1",
+        ROOT / "scripts" / "clap" / "windows" / "build.ps1",
+        ROOT / "scripts" / "clap" / "windows" / "verify.ps1",
+        ROOT / "scripts" / "setup" / "export-msvc-env.ps1",
+    ):
+        text = cargo_script.read_text(encoding="utf-8")
+        if "build-sanitize.ps1" not in text:
+            failures.append(f"{cargo_script.relative_to(ROOT).as_posix()} runs cargo but does not dot-source build-sanitize.ps1")
 
     # 4. Native C/C++ build points must use the shared sanitizer.
     kernel = KERNEL_BUILD_RS.read_text(encoding="utf-8")

@@ -258,6 +258,9 @@ mod tests {
 
     /// 非零起点原样保留：与停止后的 Clip 同域同起点。
     #[test]
+    // A single Range is the literal representation of one contiguous capture run;
+    // clippy::single_range_in_vec_init would replace semantics with 48,000 empty ranges.
+    #[allow(clippy::single_range_in_vec_init)]
     fn a_non_zero_capture_start_is_published_verbatim() {
         let stored = CaptureSpan {
             start_frame: 348_000,

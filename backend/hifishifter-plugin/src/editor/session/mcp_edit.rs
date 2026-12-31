@@ -337,8 +337,8 @@ fn validate_candidate_delta(
     kind: TargetKind,
 ) -> Result<(), Failure> {
     let capture = matches!(kind, TargetKind::Capture);
-    let before_value = serde_json::to_value(before).map_err(|error| invalid_json(error))?;
-    let after_value = serde_json::to_value(after).map_err(|error| invalid_json(error))?;
+    let before_value = serde_json::to_value(before).map_err(invalid_json)?;
+    let after_value = serde_json::to_value(after).map_err(invalid_json)?;
     let mut a = before_value.clone();
     let mut b = after_value.clone();
     for value in [&mut a, &mut b] {

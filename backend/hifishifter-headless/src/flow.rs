@@ -2012,6 +2012,7 @@ fn flow_job_vars(
     vars
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_job_value(
     definition: &FlowDefinition,
     params: &Map<String, Value>,

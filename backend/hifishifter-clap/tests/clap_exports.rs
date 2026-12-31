@@ -51,6 +51,9 @@ fn is_system_module(name: &str) -> bool {
                 | "ntdll.dll"
                 | "dbghelp.dll"
                 | "setupapi.dll"
+                // Windows Sockets 2 是 System32 自带系统库；std::net / tokio 的
+                // 网络代码（MCP Hub / HTTP 客户端）会链接它，不需要随插件分发。
+                | "ws2_32.dll"
                 | "d3d12.dll"
                 | "dxgi.dll"
                 // ONNX Runtime 的 DirectML 执行提供器静态链接部分。它和 d3d12 / dxgi

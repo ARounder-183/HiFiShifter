@@ -220,7 +220,7 @@ impl TapeIndex {
     /// Build the suffix array on a non-audio thread.
     pub fn build(samples: &dyn TapeSamples) -> Option<TapeIndex> {
         let frames = samples.frames();
-        if frames < TAPE_WINDOW || frames > MAX_INDEX_FRAMES {
+        if !(TAPE_WINDOW..=MAX_INDEX_FRAMES).contains(&frames) {
             return None;
         }
         let origin = samples.origin();
@@ -290,8 +290,8 @@ impl TapeIndex {
 
     fn cmp_suffix(&self, position: u32, target: &[u32; TAPE_WINDOW]) -> Ordering {
         let start = position as usize;
-        for index in 0..TAPE_WINDOW {
-            match self.keys[start + index].cmp(&target[index]) {
+        for (index, &key) in self.keys[start..start + TAPE_WINDOW].iter().enumerate() {
+            match key.cmp(&target[index]) {
                 Ordering::Equal => {}
                 other => return other,
             }
@@ -321,9 +321,9 @@ impl TapeIndex {
         loop {
             let mut window = [0.0_f32; TAPE_WINDOW];
             let mut square_sum = 0.0_f64;
-            for index in 0..TAPE_WINDOW {
+            for (index, slot) in window.iter_mut().enumerate() {
                 let value = block.mono(offset + index);
-                window[index] = value;
+                *slot = value;
                 let wide = f64::from(value);
                 square_sum += wide * wide;
             }
@@ -384,7 +384,7 @@ impl TapeIndex {
                 window_hits,
             };
         }
-        let threshold = usable_windows.min(2).max(1);
+        let threshold = usable_windows.clamp(1, 2);
         let mut set = BlockCandidateSet {
             usable_windows,
             window_hits,
@@ -530,8 +530,8 @@ fn valid_window_mask(
         return mask;
     }
     if covered.is_empty() {
-        for index in 0..=frames - window {
-            mask[index] = true;
+        for slot in &mut mask[..=frames - window] {
+            *slot = true;
         }
         return mask;
     }
@@ -557,8 +557,8 @@ fn valid_window_mask(
     }
     for (start, end) in merged {
         if end.saturating_sub(start) >= window {
-            for index in start..=end - window {
-                mask[index] = true;
+            for slot in &mut mask[start..=end - window] {
+                *slot = true;
             }
         }
     }

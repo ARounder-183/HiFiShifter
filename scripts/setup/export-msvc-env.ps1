@@ -44,6 +44,7 @@ $before = Get-EnvironmentSnapshot
 # architecture therefore travels in HFS_MSVC_TARGET_ARCH.
 $env:HFS_MSVC_TARGET_ARCH = $Arch
 . (Join-Path $PSScriptRoot '..\env\msvc-env.ps1')
+. (Join-Path $PSScriptRoot '..\env\build-sanitize.ps1')
 
 $cl = Get-Command cl.exe -CommandType Application -ErrorAction SilentlyContinue
 $nmake = Get-Command nmake.exe -CommandType Application -ErrorAction SilentlyContinue

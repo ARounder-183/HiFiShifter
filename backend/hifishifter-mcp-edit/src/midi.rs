@@ -604,6 +604,7 @@ pub fn parse_midi_for_mcp(
     Ok(parsed)
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Turn a parsed .mid into MidiTakeData values using the same time scaling and
 /// merge semantics as the GUI importer. `merge` follows the caller's explicit
 /// option; when false only the first non-empty selected track is used.

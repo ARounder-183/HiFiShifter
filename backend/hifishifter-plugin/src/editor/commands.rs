@@ -2568,7 +2568,7 @@ fn import_midi_as_take_local(session: &EditorSession, input: &Value) -> Result<V
     let pitch_source = input["midiPitchSource"]
         .as_bool()
         .unwrap_or(false)
-        .then(|| hifishifter_kernel::midi_take::PitchSourceOptions::default());
+        .then(hifishifter_kernel::midi_take::PitchSourceOptions::default);
     let close_gap = input["closeLeadingGap"]
         .as_bool()
         .unwrap_or(pitch_source.is_some());
@@ -4446,6 +4446,7 @@ pub(super) fn dispatch(
             Ok(serde_json::json!({"ok": true, "skipped": "ara-atlas"}))
         }
         #[cfg(test)]
+        #[allow(clippy::needless_return)]
         "__test_set_host_track_state" => return test_set_host_track_state(session, input),
         "set_track_state" => {
             let object = input.as_object().ok_or("track arguments required")?;

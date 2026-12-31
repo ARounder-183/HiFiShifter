@@ -48,6 +48,7 @@ if (-not $env:HFS_MSVC_TARGET_ARCH) {
 }
 
 . .\scripts\env\msvc-env.ps1
+. .\scripts\env\build-sanitize.ps1
 . .\scripts\env\sdk-env.ps1
 Set-SdkEnvironment
 

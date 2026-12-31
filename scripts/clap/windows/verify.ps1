@@ -13,7 +13,10 @@ $ErrorActionPreference = "Stop"
 # generator used previously: NMake Makefiles".
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\.."))
 . (Join-Path $root "scripts\env\msvc-env.ps1")
+. (Join-Path $root "scripts\env\build-sanitize.ps1")
 if (!(Test-Path -LiteralPath $ModulePath)) { throw "CLAP module missing: $ModulePath" }
+# .NET LoadLibrary needs an absolute path; a relative -ModulePath silently fails with ERROR_MOD_NOT_FOUND.
+$ModulePath = [IO.Path]::GetFullPath($ModulePath)
 # A single-file CLAP's resources directory must sit beside the module; a missing plugin.html
 # shows up as the host scanning the plugin yet showing only a blank window (the frontend was
 # never loaded).

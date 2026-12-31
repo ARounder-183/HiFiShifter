@@ -2312,12 +2312,11 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                             None => {}
                         }
                     }
-                    if ids.is_none() {
-                        if command == "paste_timeline_clipboard" {
-                            has_local = editor.has_local_clipboard();
-                        } else if command == "has_timeline_clipboard" {
-                            has_local = editor.has_local_clipboard();
-                        }
+                    if ids.is_none()
+                        && (command == "paste_timeline_clipboard"
+                            || command == "has_timeline_clipboard")
+                    {
+                        has_local = editor.has_local_clipboard();
                     }
                     if has_local && has_host {
                         state.borrow_mut().post(serde_json::json!({

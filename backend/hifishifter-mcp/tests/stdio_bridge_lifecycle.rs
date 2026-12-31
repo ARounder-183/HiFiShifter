@@ -105,12 +105,12 @@ fn spawn_bridge(
 }
 
 async fn expect_exit(mut handle: JoinHandle<Result<(), String>>) {
-    let result = tokio::time::timeout(Duration::from_secs(3), &mut handle)
+    // 显式丢弃 `()` 结果：clippy 的 let_unit_value 在 -D warnings 下会拒绝 let 绑定。
+    tokio::time::timeout(Duration::from_secs(3), &mut handle)
         .await
         .expect("bridge must exit once its server lease is gone")
         .expect("bridge task join")
         .expect("bridge result");
-    assert_eq!(result, ());
 }
 
 #[tokio::test]

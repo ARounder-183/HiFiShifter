@@ -329,10 +329,7 @@ mod tests {
     /// 素材被移走 / 物化副本还没落盘），让真的调度器给出结论。
     #[test]
     fn a_root_whose_line_can_never_be_produced_stops_blocking_the_render() {
-        let mut tl = timeline_with_source(
-            true,
-            "/hfs-tests/analysis-gate/missing-source.wav",
-        );
+        let mut tl = timeline_with_source(true, "/hfs-tests/analysis-gate/missing-source.wav");
         {
             let params = tl.params_by_root_track.get_mut("root").unwrap();
             params.pitch_edit_user_modified = true;

@@ -161,11 +161,13 @@ fn build_output_spec(
     format: AudioExportFormat,
     quality: Option<&AudioExportQuality>,
 ) -> Result<crate::encode::OutputSpec, Failure> {
-    let mut spec = crate::encode::OutputSpec::default();
-    spec.format = match format {
-        AudioExportFormat::Wav => crate::encode::OutputFormat::Wav,
-        AudioExportFormat::Mp3 => crate::encode::OutputFormat::Mp3,
-        AudioExportFormat::Flac => crate::encode::OutputFormat::Flac,
+    let mut spec = crate::encode::OutputSpec {
+        format: match format {
+            AudioExportFormat::Wav => crate::encode::OutputFormat::Wav,
+            AudioExportFormat::Mp3 => crate::encode::OutputFormat::Mp3,
+            AudioExportFormat::Flac => crate::encode::OutputFormat::Flac,
+        },
+        ..crate::encode::OutputSpec::default()
     };
     let Some(quality) = quality else {
         return Ok(spec);
@@ -299,6 +301,7 @@ fn wav_should_stream(format: AudioExportFormat, requested_bytes: u64) -> bool {
     format == AudioExportFormat::Wav && requested_bytes > MAX_EXPORT_PCM_BYTES
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_audio_atomic(
     state: &dyn EditorHost,
     timeline: &TimelineState,
@@ -325,7 +328,7 @@ fn render_audio_atomic(
         if wav_should_stream(format, requested_bytes) {
             return render_wav_streaming_target(
                 state,
-                &target,
+                target,
                 timeline,
                 start_sec,
                 end_sec,
@@ -510,6 +513,7 @@ fn write_project_copy(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_wav_streaming_target(
     state: &dyn EditorHost,
     target: &path_safety::ResolvedPath,
@@ -1880,7 +1884,7 @@ mod tests {
         assert!(output.exists());
         assert!(value["sha256"].as_str().is_some_and(|sha| !sha.is_empty()));
         assert!(value["bytes_written"].as_u64().unwrap() > 0);
-        assert_eq!(value["snapshot_revision"].as_str().is_some(), true);
+        assert!(value["snapshot_revision"].as_str().is_some());
     }
 
     #[test]

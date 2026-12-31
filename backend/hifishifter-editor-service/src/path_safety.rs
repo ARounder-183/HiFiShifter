@@ -547,6 +547,7 @@ fn path_not_allowed_roots(candidate: &Path, label: &str, roots: &[PathBuf]) -> F
 /// The pure, permission-only half of output validation. It never creates a
 /// directory or writes a byte; callers that need the side effect call
 /// `ensure_allowed_output` after this check.
+#[allow(clippy::too_many_arguments)]
 fn validate_output_candidate_inner(
     candidate: &ResolvedPath,
     label: &str,

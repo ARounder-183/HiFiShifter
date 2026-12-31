@@ -1892,7 +1892,8 @@ mod tests {
             CandidateOrigin::Game,
         )
         .expect("wide candidate");
-        let (semitones, clamped) = midi_export::pitch_bend_range_semitones(&[wide.clone()]);
+        let (semitones, clamped) =
+            midi_export::pitch_bend_range_semitones(std::slice::from_ref(&wide));
         assert_eq!(semitones, 4);
         assert!(!clamped);
         let converter = midi_export::TempoTickConverter::new(&TimelineState::default(), 120.0);

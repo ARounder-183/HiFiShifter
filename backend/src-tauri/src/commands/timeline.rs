@@ -825,7 +825,7 @@ pub(super) fn move_clips(
         state.checkpoint_timeline(&tl, crate::state::HistoryOp::MoveClip);
 
         // 波纹编辑：记录被编辑剪辑的移动前状态（起点 / 右边缘 / 原轨道）。
-        let (ripple_mode, ripple_link) = ripple_settings(&state);
+        let (ripple_mode, ripple_link) = ripple_settings(state);
         let mut affected_root_tracks: HashSet<String> = HashSet::new();
         let before: HashMap<String, (String, f64, f64)> = moves
             .iter()

@@ -38,8 +38,8 @@ pub fn remap_pairs() -> Vec<(String, String)> {
 
     // 兜底：CI 工作区 / 当前 crate 所在源码树 / 当前用户主目录。
     if pairs.is_empty() {
-        if let Some(workspace) = std::env::var_os("GITHUB_WORKSPACE")
-            .or_else(|| std::env::var_os("CARGO_MANIFEST_DIR"))
+        if let Some(workspace) =
+            std::env::var_os("GITHUB_WORKSPACE").or_else(|| std::env::var_os("CARGO_MANIFEST_DIR"))
         {
             let Ok(workspace) = workspace.into_string() else {
                 return Vec::new();

@@ -39,8 +39,11 @@ pub struct DocumentRuntime {
     /// Optional content-derived revision override (the headless `hifs1:...`
     /// revision). Used by history CAS so the document-only host computes the
     /// same revision as its outer `HeadlessSession`.
-    pub revision_override: Option<Arc<dyn Fn(&TimelineState) -> String + Send + Sync>>,
+    pub revision_override: Option<RevisionOverride>,
 }
+
+/// Content-derived revision callback used by history CAS.
+pub type RevisionOverride = Arc<dyn Fn(&TimelineState) -> String + Send + Sync>;
 
 impl Default for DocumentRuntime {
     fn default() -> Self {
@@ -62,9 +65,10 @@ impl Default for DocumentRuntime {
 
 impl DocumentRuntime {
     pub fn with_session_id(session_id: impl Into<String>) -> Self {
-        let mut runtime = Self::default();
-        runtime.session_id = session_id.into();
-        runtime
+        Self {
+            session_id: session_id.into(),
+            ..Self::default()
+        }
     }
 
     pub fn bump_timeline_version(&self) -> u64 {

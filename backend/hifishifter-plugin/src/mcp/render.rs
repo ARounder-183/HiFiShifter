@@ -395,7 +395,7 @@ fn isolate_tracks(
     let mut keep: HashSet<String> = filter.iter().cloned().collect();
     for track in &timeline.tracks {
         if let Some(root) = timeline.resolve_root_track_id(&track.id) {
-            if filter.iter().any(|id| *id == root) {
+            if filter.contains(&root) {
                 keep.insert(track.id.clone());
             }
         }

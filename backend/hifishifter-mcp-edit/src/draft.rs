@@ -2339,6 +2339,7 @@ fn pitch_unavailable_failure(
         .with_remedies(remedies)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn transform_curve(
     draft: &Draft,
     id: &str,
@@ -2538,15 +2539,15 @@ fn transform_curve(
                 let hi = (i + half).min(source_edit.len().saturating_sub(1));
                 let mut acc = 0.0f64;
                 let mut n = 0usize;
-                for j in lo..=hi {
+                for (j, &sample) in source_edit.iter().enumerate().take(hi + 1).skip(lo) {
                     if pitch
                         && !include_unvoiced
                         && frames.orig.get(j).copied().unwrap_or(0.0) <= 0.0
                     {
                         continue;
                     }
-                    if source_edit[j].is_finite() {
-                        acc += source_edit[j] as f64;
+                    if sample.is_finite() {
+                        acc += sample as f64;
                         n += 1;
                     }
                 }

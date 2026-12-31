@@ -58,20 +58,21 @@ pub fn compute_scope_revisions(
     let mut track_revisions = BTreeMap::new();
     for root in tl.tracks.iter().filter(|t| t.parent_id.is_none()) {
         let member_ids = subtree_track_ids(tl, &root.id);
-        let mut sub_tl = TimelineState::default();
-        sub_tl.tracks = tl
-            .tracks
-            .iter()
-            .filter(|t| member_ids.contains(&t.id))
-            .cloned()
-            .collect();
-        sub_tl.clips = tl
-            .clips
-            .iter()
-            .filter(|c| member_ids.contains(&c.track_id))
-            .cloned()
-            .collect();
-        sub_tl.params_by_root_track.clear();
+        let mut sub_tl = TimelineState {
+            tracks: tl
+                .tracks
+                .iter()
+                .filter(|t| member_ids.contains(&t.id))
+                .cloned()
+                .collect(),
+            clips: tl
+                .clips
+                .iter()
+                .filter(|c| member_ids.contains(&c.track_id))
+                .cloned()
+                .collect(),
+            ..TimelineState::default()
+        };
         if let Some(params) = tl.params_by_root_track.get(&root.id) {
             sub_tl
                 .params_by_root_track

@@ -30,12 +30,12 @@
 // 默认不展示，`cargo build -vv` 时才原样出现。否则每次构建都被几十行正常路径的
 // WARNING 淹没，真正的告警反而看不见。
 
+#[path = "../build-support/build_sanitize.rs"]
+mod build_sanitize;
 #[path = "../build-support/git_info.rs"]
 mod git_info;
 #[path = "../build-support/product_version.rs"]
 mod product_version;
-#[path = "../build-support/build_sanitize.rs"]
-mod build_sanitize;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -591,7 +591,7 @@ fn render_manifest_verifies_and_tampering_fails() {
         &manifest,
     ]);
     assert_eq!(out.status, 0, "{}", out.stdout);
-    assert_eq!(out.json()["result"]["manifest_path"].is_string(), true);
+    assert!(out.json()["result"]["manifest_path"].is_string());
 
     let verified = fx.run(&["verify", &manifest]);
     assert_eq!(verified.status, 0, "{}", verified.stdout);
@@ -1102,13 +1102,10 @@ fn edit_reads_operations_from_stdin() {
     let ops = r#"[{"kind":"create_track","client_id":"v","name":"V"}]"#;
     let out = fx.run_with_stdin(&["edit", &project, "--operations", "-", "--save"], ops);
     assert_eq!(out.status, 0, "{}", out.stdout);
-    assert!(
-        out.json()["result"]["created_track_ids"]
-            .as_array()
-            .unwrap()
-            .len()
-            >= 1
-    );
+    assert!(!out.json()["result"]["created_track_ids"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 }
 
 // ---------------------------------------------------------------- AC-19 request output authorization
@@ -1714,7 +1711,7 @@ fn cli_help_and_hints_follow_the_selected_locale() {
             "{locale} help has no localized example label"
         );
         assert!(
-            out.stdout.contains(&format!("--lang <LOCALE>")) || locale == "zh-CN",
+            out.stdout.contains("--lang <LOCALE>") || locale == "zh-CN",
             "{locale} help should show the global --lang flag"
         );
         for key in hifishifter_headless::cli_i18n::catalog_keys(
@@ -3522,15 +3519,21 @@ fn project_copy_media_is_relative_and_survives_moving_the_handoff_directory() {
 fn load_boundary_receipt_reports_dense_pitch_edit_cleanup() {
     let fx = Fx::new();
     let path = fx.s("legacy-v2.json");
-    let mut timeline = hifishifter_kernel::state::TimelineState::default();
-    for index in 0..14 {
-        let mut entry = hifishifter_kernel::state::TrackParamsState::default();
-        entry.pitch_orig = vec![1.0; 8];
-        entry.pitch_edit = vec![1.0; 8];
-        timeline
-            .params_by_root_track
-            .insert(format!("root-{index}"), entry);
-    }
+    let timeline = hifishifter_kernel::state::TimelineState {
+        params_by_root_track: (0..14)
+            .map(|index| {
+                (
+                    format!("root-{index}"),
+                    hifishifter_kernel::state::TrackParamsState {
+                        pitch_orig: vec![1.0; 8],
+                        pitch_edit: vec![1.0; 8],
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect(),
+        ..Default::default()
+    };
     let mut pf = hifishifter_kernel::project::ProjectFile::new(
         "legacy".to_string(),
         timeline,

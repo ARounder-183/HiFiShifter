@@ -1296,7 +1296,7 @@ mod tests {
             let first_release = Arc::clone(&first_release);
             move || {
                 let current_generation = || generation.load(Ordering::Acquire);
-                let got = acquire_pooled_session(&pool, &limit, &current_generation, || {
+                let got = acquire_pooled_session(&pool, &limit, current_generation, || {
                     let call = builds.fetch_add(1, Ordering::AcqRel);
                     let built_for = generation.load(Ordering::Acquire);
                     if call == 0 {

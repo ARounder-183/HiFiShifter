@@ -1534,6 +1534,7 @@ fn check_choice(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_toggle(
     step: &str,
     args: &Map<String, Value>,
@@ -1550,7 +1551,7 @@ fn compile_toggle(
         .get(id_argument)
         .cloned()
         .unwrap_or_else(|| json!("main_clip"));
-    let on = resolved.get("on").cloned().unwrap_or_else(|| json!(true));
+    let on = resolved.get("on").cloned().unwrap_or(json!(true));
     let mut operation = Map::new();
     operation.insert("kind".into(), json!(kind));
     operation.insert(id_field.into(), id);

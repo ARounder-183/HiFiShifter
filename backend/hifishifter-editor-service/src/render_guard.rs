@@ -56,7 +56,7 @@ pub fn output_warnings(
             }
         }));
     }
-    if report.requested == false && report.status == "bypassed" {
+    if !report.requested && report.status == "bypassed" {
         warnings.push(json!({
             "code": "PITCH_EDIT_BYPASSED_BY_REQUEST",
             "severity": "warning",

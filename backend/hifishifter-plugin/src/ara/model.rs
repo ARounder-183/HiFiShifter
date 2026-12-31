@@ -1852,14 +1852,14 @@ fn quarters_to_seconds(tempo: &[(f64, f64, f64)], quarter: f64) -> Option<f64> {
         let (sec0, q0, bpm) = pair[0];
         let (_, q1, _) = pair[1];
         if quarter <= q1 {
-            if !(bpm > 0.0) {
+            if !bpm.is_finite() || bpm <= 0.0 {
                 return Some(sec0);
             }
             return Some(sec0 + (quarter - q0) * 60.0 / bpm);
         }
     }
     let (sec, q, bpm) = *tempo.last()?;
-    if !(bpm > 0.0) {
+    if !bpm.is_finite() || bpm <= 0.0 {
         return Some(sec);
     }
     Some(sec + (quarter - q) * 60.0 / bpm)
@@ -1913,7 +1913,10 @@ fn build_ara_host_tempo_map(tempo: &[AraTempoEvent], bars: &[AraBarEvent]) -> Op
             *bpm = last_bpm;
         }
     }
-    if raw.first().is_none_or(|(_, _, bpm)| !(*bpm > 0.0)) {
+    if raw
+        .first()
+        .is_none_or(|(_, _, bpm)| !bpm.is_finite() || *bpm <= 0.0)
+    {
         return None;
     }
     let tempo_points: Vec<(f64, f64)> = raw

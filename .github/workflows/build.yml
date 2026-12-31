@@ -158,11 +158,9 @@ jobs:
           # so it is explicitly cleared, making warnings visible but non-fatal.
           rustflags: ''
 
-
-
       # [Why path sanitization is set here] Derive --remap-path-prefix from the
       # actual runner / checkout instead of hardcoding user names in the repository.
-      # The same script is dot-sourced by local Windows env scripts.
+      # Local Windows builds dot-source the same script alongside msvc-env.ps1 / android-env.ps1.
       - name: Sanitize Rust build paths
         shell: pwsh
         run: . ./scripts/env/build-sanitize.ps1

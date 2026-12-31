@@ -19,6 +19,13 @@
 # --remap-path-prefix. RUSTFLAGS is therefore the single mechanism that covers
 # third-party dependencies and every shipped crate.
 #
+# [Why repeated dot-sourcing is safe] msvc-env.ps1 and android-env.ps1 used to
+# dot-source build-sanitize.ps1 unconditionally. Verify scripts dot-source both
+# msvc-env.ps1 and build-sanitize.ps1, so the flags were appended twice and
+# rustc failed with "Option 'remap-path-scope' given more than once". Callers
+# now dot-source the sanitizer once; Set-BuildPathSanitization itself is also
+# idempotent for shells that source it multiple times.
+
 # [Why no target-specific config] [target.*] rustflags in .cargo/config.toml
 # would change the fingerprint of every dependency crate; RUSTFLAGS is accepted
 # here because CI builds are clean and local builds are expected to recompile
@@ -70,14 +77,38 @@ function Set-BuildPathSanitization {
     .SYNOPSIS
     Sets RUSTFLAGS for the current process (and child cargo invocations).
     .DESCRIPTION
-    Preserves any existing RUSTFLAGS; appends the derived sanitizer flags so
-    callers never lose `-D warnings` or other flags they set themselves.
+    Idempotent: dot-sourcing this script once or ten times (for example through
+    msvc-env.ps1 and a CI step) produces exactly one copy of every sanitizer
+    flag. rustc rejects '--remap-path-scope' given more than once, so duplicate
+    flags are a hard build failure, not harmless noise. Existing caller flags
+    are preserved; only our own derived flags are deduplicated.
     #>
-    $buildSanitizeFlags = @(Get-BuildPathSanitizeFlags)
-    $env:RUSTFLAGS = (($env:RUSTFLAGS, ($buildSanitizeFlags -join " ")) | Where-Object { $_ } | Join-String -Separator " ")
+    $derived = @(Get-BuildPathSanitizeFlags)
+    $existing = @()
+    if ($env:RUSTFLAGS) {
+        # Cargo on Windows splits RUSTFLAGS on ASCII whitespace; PowerShell's
+        # -split ' ' would leave empty tokens that round-trip as extra spaces.
+        $existing = @($env:RUSTFLAGS -split '\s+' | Where-Object { $_ })
+    }
+    # Remove any previously injected sanitizer flags before re-appending the
+    # current machine's derived set. Caller-owned flags are kept verbatim.
+    $callerFlags = @($existing | Where-Object {
+        $_ -notlike '--remap-path-scope*' -and $_ -notlike '--remap-path-prefix*'
+    })
+    $env:RUSTFLAGS = (($callerFlags + $derived) -join ' ')
     # GitHub Actions 的每一步都是独立进程：只写 $env:RUSTFLAGS 不会传给后续 cargo 步骤。
+    # The toolchain action may have exported RUSTFLAGS to GITHUB_ENV already;
+    # appending our canonical value overrides it for every later step.
     if ($env:GITHUB_ENV) {
-        Add-Content -LiteralPath $env:GITHUB_ENV -Value ("RUSTFLAGS=" + $env:RUSTFLAGS)
+        # GitHub Actions applies GITHUB_ENV in order: a later RUSTFLAGS= line
+        # overrides earlier ones, but writing once avoids duplicate entries when
+        # the script is dot-sourced several times in one step.
+        $published = @()
+        foreach ($line in @(Get-Content -LiteralPath $env:GITHUB_ENV -ErrorAction SilentlyContinue)) {
+            if ($line -notlike 'RUSTFLAGS=*') { $published += $line }
+        }
+        $published += ("RUSTFLAGS=" + $env:RUSTFLAGS)
+        Set-Content -LiteralPath $env:GITHUB_ENV -Value $published -Encoding utf8
     }
 }
 

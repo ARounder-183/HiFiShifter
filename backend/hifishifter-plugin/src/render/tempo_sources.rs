@@ -6,18 +6,13 @@
 
 use hifishifter_kernel::state::HostTempoMap;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) enum HostTempoRead {
+    #[default]
     Unsupported,
     Empty,
     Map(HostTempoMap),
     Failed(String),
-}
-
-impl Default for HostTempoRead {
-    fn default() -> Self {
-        HostTempoRead::Unsupported
-    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -89,18 +84,6 @@ impl HostTempoSources {
         self.effective().cloned()
     }
 
-    pub(crate) fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    pub(crate) fn native(&self) -> &HostTempoRead {
-        &self.native
-    }
-
-    pub(crate) fn ara(&self) -> Option<&HostTempoMap> {
-        self.ara.as_ref()
-    }
-
     /// 诊断读数：来源名字（native / native-last-good / ara / none）。
     pub(crate) fn source_name(&self) -> &'static str {
         match &self.native {
@@ -120,6 +103,12 @@ impl HostTempoSources {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl HostTempoSources {
+        fn revision(&self) -> u64 {
+            self.revision
+        }
+    }
 
     fn map(bpm: f64) -> HostTempoMap {
         HostTempoMap {

@@ -629,7 +629,7 @@ pub(crate) fn apply_capture_local(
         let generation = generations
             .get(clip.content_id.as_deref().unwrap_or_default())
             .copied()
-            .or_else(|| clip.source_file_fingerprint)
+            .or(clip.source_file_fingerprint)
             .unwrap_or(0);
         clip.source_file_fingerprint = Some(generation);
         let key = CaptureClipKey {
@@ -676,7 +676,7 @@ pub(crate) fn apply_capture_local(
         let generation = generations
             .get(clip.content_id.as_deref().unwrap_or_default())
             .copied()
-            .or_else(|| clip.source_file_fingerprint)
+            .or(clip.source_file_fingerprint)
             .unwrap_or(0);
         !local.capture.tombstones.contains(&CaptureClipKey {
             clip_id: clip.id.clone(),
@@ -741,15 +741,6 @@ pub(crate) fn extract_local_layer(
     };
     local.stabilize(namespace);
     local
-}
-
-pub(crate) fn clip_is_local_midi(clip: &Clip) -> bool {
-    clip.midi_take.is_some()
-}
-
-pub(crate) fn clip_is_local_audio(clip: &Clip, namespace: &str) -> bool {
-    let bare = strip_ns(&clip.id, namespace);
-    bare.starts_with(LOCAL_AUDIO_CLIP_PREFIX)
 }
 
 pub(crate) fn content_generation_of(clip: &Clip) -> u64 {

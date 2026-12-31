@@ -1102,6 +1102,7 @@ fn audition_role_for(request: &ComparePreviewRequest, group_id: &str) -> &'stati
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn audition_packet_value(
     request: &ComparePreviewRequest,
     groups: &[Value],
@@ -1195,6 +1196,7 @@ fn audition_packet_value(
 /// Render reference/existing/candidate groups against one frozen project
 /// snapshot. PCM for each group is written and released before the next group
 /// is rendered; the optional reel is streamed directly to disk.
+#[allow(clippy::too_many_arguments)]
 pub fn execute_compare_preview_with_plan<F>(
     state: &dyn EditorHost,
     session: &McpSession,
@@ -1257,7 +1259,8 @@ where
     }
 
     let base_tl = snapshot.clone();
-    let mut specs: Vec<(String, Option<String>, Option<Vec<String>>, Option<String>)> = Vec::new();
+    type CompareGroupSpec = (String, Option<String>, Option<Vec<String>>, Option<String>);
+    let mut specs: Vec<CompareGroupSpec> = Vec::new();
     for group in &request.groups {
         specs.push((
             group.group_id.clone(),

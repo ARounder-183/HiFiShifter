@@ -1066,12 +1066,11 @@ mod tests {
             &rt,
         );
         assert!(
-            pending_queue()
+            !pending_queue()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .entries
-                .len()
-                >= 1,
+                .is_empty(),
             "manual write mode must buffer the entry in-process"
         );
         let stats = flush_pending_blocking(Duration::from_secs(10)).expect("writer flush");

@@ -2340,7 +2340,6 @@ fn render_mixdown_internal(
         if opts.apply_pitch_edit {
             let seg_start_sec = clip_start_sec + pre_silence_sec + loop_seg_local_start_sec;
             let mut seg = segment.into_owned();
-            let rendered_ok;
             let mut used_cache = false;
 
             // 命中：直接用整条 clip 的渲染结果，跳过解码/重采样/拉伸/pitch-edit DSP。
@@ -2412,7 +2411,7 @@ fn render_mixdown_internal(
                 }
             };
             pitch_edit_application.record(&clip.id, &outcome);
-            rendered_ok = matches!(
+            let rendered_ok = matches!(
                 outcome,
                 crate::pitch_editing::PitchEditApplication::Applied
                     | crate::pitch_editing::PitchEditApplication::NotNeeded

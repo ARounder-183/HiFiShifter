@@ -68,7 +68,7 @@ fn median(values: &mut [f32]) -> Option<f32> {
     }
     values.sort_by(|a, b| a.total_cmp(b));
     let middle = values.len() / 2;
-    if values.len() % 2 == 0 {
+    if values.len().is_multiple_of(2) {
         Some((values[middle - 1] + values[middle]) / 2.0)
     } else {
         Some(values[middle])
@@ -180,8 +180,9 @@ fn compute(value: &FrameInput<'_>, mode: ReferencePitchMatchMode) -> ComputedPla
                 {
                     let shift = reference_center - target_center;
                     if shift.is_finite() {
-                        for index in start..end {
-                            proposals[index] = Some(
+                        for (offset, slot) in proposals[start..end].iter_mut().enumerate() {
+                            let index = start + offset;
+                            *slot = Some(
                                 effective(value.target_edit, value.target_orig, index) + shift,
                             );
                         }
@@ -218,7 +219,7 @@ fn build_plan(
     input: &FrameInput<'_>,
 ) -> Result<(Value, Vec<Operation>, StoredReferencePitchPlan), Failure> {
     let tolerance = request.tolerance_cents.unwrap_or(DEFAULT_TOLERANCE_CENTS);
-    if !tolerance.is_finite() || tolerance < 0.0 || tolerance > 1200.0 {
+    if !tolerance.is_finite() || !(0.0..=1200.0).contains(&tolerance) {
         return Err(Failure::new(
             McpErrorCode::InvalidArgument.as_str(),
             "tolerance_cents must be finite and in [0, 1200]",
@@ -267,11 +268,11 @@ fn build_plan(
     let mut within_before = 0usize;
     let mut within_after = 0usize;
 
-    for index in 0..frame_count {
+    for (index, changed_slot) in changed_mask.iter_mut().enumerate() {
         let current = effective(input.target_edit, input.target_orig, index);
         if let Some(proposal) = computed.proposals.get(index).and_then(|value| *value) {
             if (proposal - current).abs() > 1e-4 {
-                changed_mask[index] = true;
+                *changed_slot = true;
                 changed += 1;
             }
         }
@@ -786,7 +787,7 @@ mod tests {
         let preview = timeline_for_plan_if_present(
             &state,
             &state.timeline().lock().unwrap().clone(),
-            &plan["revision"].as_str().unwrap().to_string(),
+            plan["revision"].as_str().unwrap(),
             plan_id,
         )
         .unwrap()

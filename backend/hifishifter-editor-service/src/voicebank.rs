@@ -390,15 +390,17 @@ fn cross_sample_recommendations(
         return Vec::new();
     };
     let allow_auto = request.allow_unconfirmed_auto.unwrap_or(false);
-    let mut onset_query = LibraryQuery::default();
-    onset_query.kind = Some(QueryKind::Onset);
-    onset_query.allow_unconfirmed_auto = allow_auto;
-    onset_query.tags = base_query.tags.clone();
-    onset_query.pitch_min_midi = base_query.pitch_min_midi;
-    onset_query.pitch_max_midi = base_query.pitch_max_midi;
-    onset_query.duration_min_sec = base_query.duration_min_sec;
-    onset_query.duration_max_sec = base_query.duration_max_sec;
-    onset_query.limit = Some(200);
+    let onset_query = LibraryQuery {
+        kind: Some(QueryKind::Onset),
+        allow_unconfirmed_auto: allow_auto,
+        tags: base_query.tags.clone(),
+        pitch_min_midi: base_query.pitch_min_midi,
+        pitch_max_midi: base_query.pitch_max_midi,
+        duration_min_sec: base_query.duration_min_sec,
+        duration_max_sec: base_query.duration_max_sec,
+        limit: Some(200),
+        ..LibraryQuery::default()
+    };
     let Some(onset_result) = library.query(&onset_query).ok() else {
         return Vec::new();
     };
@@ -437,16 +439,18 @@ fn cross_sample_recommendations(
     let Some((onset_candidate, onset_window)) = onset_choice else {
         return Vec::new();
     };
-    let mut vowel_query = LibraryQuery::default();
-    vowel_query.kind = Some(QueryKind::Vowel);
-    vowel_query.vowel = Some(vowel.clone());
-    vowel_query.allow_unconfirmed_auto = allow_auto;
-    vowel_query.tags = base_query.tags.clone();
-    vowel_query.pitch_min_midi = base_query.pitch_min_midi;
-    vowel_query.pitch_max_midi = base_query.pitch_max_midi;
-    vowel_query.duration_min_sec = base_query.duration_min_sec;
-    vowel_query.duration_max_sec = base_query.duration_max_sec;
-    vowel_query.limit = Some(200);
+    let vowel_query = LibraryQuery {
+        kind: Some(QueryKind::Vowel),
+        vowel: Some(vowel.clone()),
+        allow_unconfirmed_auto: allow_auto,
+        tags: base_query.tags.clone(),
+        pitch_min_midi: base_query.pitch_min_midi,
+        pitch_max_midi: base_query.pitch_max_midi,
+        duration_min_sec: base_query.duration_min_sec,
+        duration_max_sec: base_query.duration_max_sec,
+        limit: Some(200),
+        ..LibraryQuery::default()
+    };
     let Some(vowel_result) = library.query(&vowel_query).ok() else {
         return Vec::new();
     };

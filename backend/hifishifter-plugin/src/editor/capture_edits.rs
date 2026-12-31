@@ -120,10 +120,6 @@ pub(crate) struct CaptureMidiClip {
 }
 
 /// 本地 MIDI 片段 id 前缀（`capture()` 只收这一族）。
-pub(crate) const CAPTURE_MIDI_CLIP_PREFIX: &str = "capture-midi-";
-/// 本地 MIDI 轨 id 前缀。
-pub(crate) const CAPTURE_MIDI_TRACK_PREFIX: &str = "capture-midi-track-";
-
 pub(crate) type CaptureTakeKey = crate::state_channel::TakeSyllableKey;
 
 impl CaptureEdits {
@@ -686,56 +682,6 @@ pub(crate) fn apply_project_state(
     }
 }
 
-/// 把 CaptureEdits 里的本地 MIDI 片段叠回时间线（缺轨就建）。
-///
-/// 【为什么在 `load_capture_timeline` 里每次重建都要调】Capture 的时间线每次从捕获
-/// 存储整份重建；本地 MIDI 片段不在捕获存储里，不叠就消失。
-pub(crate) fn apply_capture_midi_clips(
-    timeline: &mut hifishifter_kernel::state::TimelineState,
-    edits: &CaptureEdits,
-) {
-    for clip in &edits.midi_clips {
-        if !timeline
-            .tracks
-            .iter()
-            .any(|track| track.id == clip.track_id)
-        {
-            let track: Option<hifishifter_kernel::state::Track> =
-                serde_json::from_value(serde_json::json!({
-                    "id": clip.track_id,
-                    "name": clip.track_id,
-                    "order": timeline.tracks.len() as i32,
-                    "compose_enabled": true,
-                }))
-                .ok();
-            if let Some(track) = track {
-                timeline.tracks.push(track);
-            }
-        }
-        if timeline.clips.iter().any(|existing| existing.id == clip.id) {
-            continue;
-        }
-        let new_id = timeline.add_clip(
-            Some(clip.track_id.clone()),
-            Some(clip.name.clone()),
-            Some(clip.start_sec),
-            Some(clip.length_sec.max(0.01)),
-            None,
-        );
-        if let Some(created) = timeline.clips.iter_mut().find(|c| c.id == new_id) {
-            created.id = clip.id.clone();
-            created.set_midi_take(clip.take.clone());
-            created.source_path = None;
-            created.source_path_relative = None;
-            created.color = "blue".to_string();
-        }
-        if timeline.selected_clip_id.as_deref() == Some(new_id.as_str()) {
-            timeline.selected_clip_id = Some(clip.id.clone());
-        }
-        timeline.project_sec = timeline.project_sec.max(clip.start_sec + clip.length_sec);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1121,13 +1067,19 @@ mod tests {
         let track = timeline.add_track(Some("MIDI".into()), None, None);
         let clip_id =
             timeline.add_clip(Some(track), Some("MIDI".into()), Some(0.0), Some(1.0), None);
-        let stable_clip = format!("{namespace}{CAPTURE_MIDI_CLIP_PREFIX}abc");
+        let stable_clip = format!(
+            "{namespace}{}abc",
+            crate::editor::local_timeline::LEGACY_CAPTURE_MIDI_PREFIX
+        );
         if let Some(clip) = timeline.clips.iter_mut().find(|clip| clip.id == clip_id) {
             clip.id = stable_clip;
             clip.set_midi_take(midi_take());
         }
         if timeline.selected_clip_id.as_deref() == Some(clip_id.as_str()) {
-            timeline.selected_clip_id = Some(format!("{namespace}{CAPTURE_MIDI_CLIP_PREFIX}abc"));
+            timeline.selected_clip_id = Some(format!(
+                "{namespace}{}abc",
+                crate::editor::local_timeline::LEGACY_CAPTURE_MIDI_PREFIX
+            ));
         }
         timeline
     }

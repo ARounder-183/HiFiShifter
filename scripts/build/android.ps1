@@ -83,6 +83,7 @@ $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 Set-Location $root
 
 . (Join-Path $PSScriptRoot "..\env\android-env.ps1")
+. (Join-Path $PSScriptRoot "..\env\build-sanitize.ps1")
 $toolchain = Set-AndroidEnvironment
 Write-Host "== Android SDK: $($toolchain.SdkRoot)" -ForegroundColor Cyan
 Write-Host "== Android NDK: $($toolchain.NdkRoot)" -ForegroundColor Cyan

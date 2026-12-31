@@ -25,10 +25,6 @@ impl ClipOrigin {
             ClipOrigin::LocalMidi => "local_midi",
         }
     }
-
-    pub(crate) const fn is_local(self) -> bool {
-        matches!(self, ClipOrigin::LocalAudio | ClipOrigin::LocalMidi)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,11 +50,6 @@ pub(crate) struct TimelineOrigins {
 }
 
 impl TimelineOrigins {
-    pub(crate) fn clear(&mut self) {
-        self.clips.clear();
-        self.tracks.clear();
-    }
-
     /// 以一份时间线为基底：未被子层覆盖的对象都属于基底层。
     pub(crate) fn seed(&mut self, timeline: &TimelineState, clip: ClipOrigin, track: TrackOrigin) {
         self.clips = timeline

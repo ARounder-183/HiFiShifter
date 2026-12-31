@@ -49,10 +49,12 @@ pub struct HeadlessSession {
 
 impl HeadlessSession {
     pub fn new(config: HeadlessConfig) -> Self {
-        let mut document = DocumentRuntime::default();
-        document.revision_override = Some(Arc::new(Self::revision_for));
+        let document = DocumentRuntime {
+            revision_override: Some(Arc::new(Self::revision_for)),
+            ui_settings: Arc::new(load_ui_settings(&config)),
+            ..DocumentRuntime::default()
+        };
         document.control.set_permissions(config.permissions());
-        document.ui_settings = Arc::new(load_ui_settings(&config));
         Self {
             document,
             config,

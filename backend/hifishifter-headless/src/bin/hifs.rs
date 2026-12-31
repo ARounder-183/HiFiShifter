@@ -3727,6 +3727,77 @@ fn write_mcp_http_info(path: &Path, payload: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Candidates for the hidden `__complete` subcommand. It walks the clap
+/// command tree so subcommands and flags stay in sync with the CLI surface.
+///
+/// [Why reuse main's command instead of calling `Cli::command()` again] The
+/// Windows main-thread stack is 1 MiB by default; a second command-tree build
+/// in debug builds overflows it (the pre-existing `__complete` flake). Reusing
+/// the localized and parsed tree also keeps flags/copy from diverging.
+fn completion_candidates(command: &clap::Command, words: &[String]) -> Vec<String> {
+    let mut current = command;
+    let mut index = 0usize;
+    while index + 1 < words.len() {
+        let word = words[index].as_str();
+        if word.starts_with('-') {
+            if let Some(long) = word.strip_prefix("--") {
+                if !long.contains('=') {
+                    if let Some(arg) = current
+                        .get_arguments()
+                        .find(|arg| arg.get_long() == Some(long))
+                    {
+                        let takes_value =
+                            arg.get_num_args().is_some_and(|range| range.takes_values());
+                        if takes_value
+                            && index + 2 < words.len()
+                            && !words[index + 1].starts_with('-')
+                        {
+                            index += 1;
+                        }
+                    }
+                }
+            }
+            index += 1;
+            continue;
+        }
+        if let Some(subcommand) = current.get_subcommands().find(|sub| sub.get_name() == word) {
+            current = subcommand;
+        }
+        index += 1;
+    }
+    let partial = words.last().map(String::as_str).unwrap_or("");
+    let mut candidates = Vec::new();
+    if partial.starts_with('-') {
+        for arg in current.get_arguments() {
+            if let Some(long) = arg.get_long() {
+                let flag = format!("--{long}");
+                if flag.starts_with(partial) {
+                    candidates.push(flag);
+                }
+            }
+            if let Some(short) = arg.get_short() {
+                let flag = format!("-{short}");
+                if flag.starts_with(partial) {
+                    candidates.push(flag);
+                }
+            }
+        }
+    } else {
+        for subcommand in current.get_subcommands() {
+            if subcommand.is_hide_set() {
+                continue;
+            }
+            let name = subcommand.get_name();
+            if name.starts_with(partial) {
+                candidates.push(name.to_string());
+            }
+        }
+    }
+    candidates.sort();
+    candidates.dedup();
+    candidates
+}
+
 #[cfg(test)]
 mod i18n_tests {
     use super::*;
@@ -3827,75 +3898,4 @@ mod i18n_tests {
             assert_no_keys(&command, locale, "hfs");
         }
     }
-}
-
-/// Candidates for the hidden `__complete` subcommand. It walks the clap
-/// command tree so subcommands and flags stay in sync with the CLI surface.
-///
-/// [Why reuse main's command instead of calling `Cli::command()` again] The
-/// Windows main-thread stack is 1 MiB by default; a second command-tree build
-/// in debug builds overflows it (the pre-existing `__complete` flake). Reusing
-/// the localized and parsed tree also keeps flags/copy from diverging.
-fn completion_candidates(command: &clap::Command, words: &[String]) -> Vec<String> {
-    let mut current = command;
-    let mut index = 0usize;
-    while index + 1 < words.len() {
-        let word = words[index].as_str();
-        if word.starts_with('-') {
-            if let Some(long) = word.strip_prefix("--") {
-                if !long.contains('=') {
-                    if let Some(arg) = current
-                        .get_arguments()
-                        .find(|arg| arg.get_long() == Some(long))
-                    {
-                        let takes_value =
-                            arg.get_num_args().is_some_and(|range| range.takes_values());
-                        if takes_value
-                            && index + 2 < words.len()
-                            && !words[index + 1].starts_with('-')
-                        {
-                            index += 1;
-                        }
-                    }
-                }
-            }
-            index += 1;
-            continue;
-        }
-        if let Some(subcommand) = current.get_subcommands().find(|sub| sub.get_name() == word) {
-            current = subcommand;
-        }
-        index += 1;
-    }
-    let partial = words.last().map(String::as_str).unwrap_or("");
-    let mut candidates = Vec::new();
-    if partial.starts_with('-') {
-        for arg in current.get_arguments() {
-            if let Some(long) = arg.get_long() {
-                let flag = format!("--{long}");
-                if flag.starts_with(partial) {
-                    candidates.push(flag);
-                }
-            }
-            if let Some(short) = arg.get_short() {
-                let flag = format!("-{short}");
-                if flag.starts_with(partial) {
-                    candidates.push(flag);
-                }
-            }
-        }
-    } else {
-        for subcommand in current.get_subcommands() {
-            if subcommand.is_hide_set() {
-                continue;
-            }
-            let name = subcommand.get_name();
-            if name.starts_with(partial) {
-                candidates.push(name.to_string());
-            }
-        }
-    }
-    candidates.sort();
-    candidates.dedup();
-    candidates
 }

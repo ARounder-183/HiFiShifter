@@ -620,7 +620,6 @@ fn retain_clips_needing_work(clips: &mut Vec<ClipRenderInfo>) -> usize {
 /// 使前台 `play_original` 预渲染在解码后的第一个检查点就"失败"，
 /// 表现为长音频渲染不出来、播放降级为原声。取消信号必须由调用方显式传入，
 /// 详见 `commands/render_cancel.rs` 的模块头注释。
-
 pub(super) fn stop_audio(state: State<'_, AppState>) -> serde_json::Value {
     // DAW 暂停语义：停止播放时把引擎当前可听位置（base + elapsed，即暂停点）
     // 写回 timeline.playhead_sec。播放期间该字段不会前进（只有显式 seek 会
@@ -2107,8 +2106,7 @@ mod tests {
     use super::{
         bg_render_restart_request_is_stale, clip_work_is_complete, estimate_play_start_sec,
         render_priority_key, render_request_debounce_remaining_ms, resolve_play_start_sec,
-        should_follow_up_render,
-        BG_RENDER_DEBOUNCE_MS, BG_RENDER_RESTART_QUIET_WINDOW_MS,
+        should_follow_up_render, BG_RENDER_DEBOUNCE_MS, BG_RENDER_RESTART_QUIET_WINDOW_MS,
     };
 
     /// 起播点就是引擎位置，且必须被钳成合法秒数。

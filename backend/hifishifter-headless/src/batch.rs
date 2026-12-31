@@ -416,7 +416,7 @@ pub fn run_batch(
     let mut config = base.clone();
     config.workspace = workspace.clone();
     let defaults = manifest.defaults.clone().unwrap_or_default();
-    let _fcpe_pool = hifishifter_kernel::fcpe_onnx::scope_session_pool(opts.jobs.max(1).min(4));
+    let _fcpe_pool = hifishifter_kernel::fcpe_onnx::scope_session_pool(opts.jobs.clamp(1, 4));
     let blocked_outcomes: Vec<Option<CheckJobOutcome>> = if opts.skip_blocked {
         run_check_jobs(&manifest, &config, &workspace, opts.jobs, false)
     } else {
@@ -786,11 +786,11 @@ fn run_job(
                     );
                 }
             }
-            if matches!(tool, "hfs_export_audio" | "hfs_render_preview") {
-                if !object.contains_key("sample_rate") {
-                    if let Some(sample_rate) = defaults.sample_rate {
-                        object.insert("sample_rate".into(), json!(sample_rate));
-                    }
+            if matches!(tool, "hfs_export_audio" | "hfs_render_preview")
+                && !object.contains_key("sample_rate")
+            {
+                if let Some(sample_rate) = defaults.sample_rate {
+                    object.insert("sample_rate".into(), json!(sample_rate));
                 }
             }
         }
@@ -987,6 +987,7 @@ const UNSIMULATED_EDIT_RESULT_FIELDS: &[&str] = &[
     "midi_receipts",
 ];
 
+#[allow(clippy::too_many_arguments)]
 fn preflight_step_summary(
     index: usize,
     tool: &str,
@@ -1292,7 +1293,7 @@ fn run_check_jobs(
 ) -> Vec<Option<CheckJobOutcome>> {
     // The workers share the FCPE model; raise the session pool only for this
     // scoped batch run (the App / VST default stays 1).
-    let _fcpe_pool = hifishifter_kernel::fcpe_onnx::scope_session_pool(jobs.max(1).min(4));
+    let _fcpe_pool = hifishifter_kernel::fcpe_onnx::scope_session_pool(jobs.clamp(1, 4));
     let job_count = manifest.jobs.len();
     let worker_count = jobs.max(1).min(job_count.max(1));
     let outcomes: Mutex<Vec<Option<CheckJobOutcome>>> =
@@ -1364,7 +1365,7 @@ fn check_job(
     vars.insert("job.index".into(), json!(job_index));
     vars.insert("workspace".into(), json!(workspace.to_string_lossy()));
     if let Some(raw) = &job.input_audio {
-        let path = resolve_relative(Path::new(raw), &workspace);
+        let path = resolve_relative(Path::new(raw), workspace);
         match hifishifter_kernel::audio_utils::try_read_audio_header_only(&path) {
             Some(info) => {
                 let stem = path
@@ -1415,7 +1416,7 @@ fn check_job(
     let session = HeadlessSession::new(config.clone());
     let mut timeline: Option<hifishifter_kernel::state::TimelineState> = None;
     if !job_blocked {
-        match prepare_job_session(&session, job, &workspace) {
+        match prepare_job_session(&session, job, workspace) {
             Ok(()) => {
                 timeline = Some(
                     session
@@ -1643,7 +1644,7 @@ fn check_job(
                 continue;
             }
         };
-        resolve_tool_paths(tool, &mut arguments, &workspace);
+        resolve_tool_paths(tool, &mut arguments, workspace);
         if let Some(object) = arguments.as_object_mut() {
             if tool == "hfs_edit" {
                 if !object.contains_key("expected_revision") {

@@ -230,7 +230,7 @@ fn record_batch_reply(
     index: usize,
     reply: &ClipSyllableAnalysisPayload,
     views: &mut Vec<(String, hifishifter_kernel::param_blocks::ParamBlockView)>,
-    results: &mut Vec<Option<serde_json::Value>>,
+    results: &mut [Option<serde_json::Value>],
 ) -> Result<(), String> {
     if let (Some(root), Some(layout)) = (&reply.root_track_id, &reply.block_layout) {
         if !views.iter().any(|(known, _)| known == root) {
@@ -248,7 +248,7 @@ fn commit_batch_candidate(
     frame_period_ms: f64,
     analysis: Option<TakeSyllableAnalysis>,
     views: &mut Vec<(String, hifishifter_kernel::param_blocks::ParamBlockView)>,
-    results: &mut Vec<Option<serde_json::Value>>,
+    results: &mut [Option<serde_json::Value>],
 ) -> Result<(), String> {
     let result = {
         let mut guard = state.timeline.lock().unwrap_or_else(|e| e.into_inner());

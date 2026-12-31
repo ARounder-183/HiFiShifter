@@ -877,7 +877,7 @@ mod tests {
         write_mcp_settings(dir.path(), &settings);
         let loaded = hifishifter_kernel::config::load_ui_settings(dir.path()).mcp;
         assert!(loaded.plugin_token_enabled);
-        assert_eq!(loaded.token_enabled, false);
+        assert!(!loaded.token_enabled);
         assert!(loaded.start_on_launch);
     }
 

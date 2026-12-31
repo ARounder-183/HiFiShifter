@@ -2067,7 +2067,8 @@ mod tests {
         )
         .expect("wide candidate");
         let converter = TempoTickConverter::new(&TimelineState::default(), 120.0);
-        let disabled = super::emit_note_events(&[wide.clone()], 5.0, 0.0, 0, &converter, false);
+        let disabled =
+            super::emit_note_events(std::slice::from_ref(&wide), 5.0, 0.0, 0, &converter, false);
         assert!(disabled.iter().any(|event| matches!(
             event.kind,
             midly::TrackEventKind::Midi {

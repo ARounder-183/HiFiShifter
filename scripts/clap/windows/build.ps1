@@ -3,6 +3,7 @@ param([switch]$SkipVerify)
 $ErrorActionPreference = "Stop"
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\.."))
 . (Join-Path $root "scripts\env\msvc-env.ps1")
+. (Join-Path $root "scripts\env\build-sanitize.ps1")
 . (Join-Path $root "scripts\env\sdk-env.ps1"); Set-SdkEnvironment
 # The env scripts are dot-sourced (incident record: scripts/build/build.ps1), so recompute
 # the repo root; never let the same-named variables they leave behind swap it out.
