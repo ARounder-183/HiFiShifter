@@ -8,7 +8,7 @@ import { expect, test } from "vitest";
 
 import { logFolderNotice } from "./logFolderNotice";
 
-const PATH = String.raw`C:\Users\me\AppData\Local\com.arounder.hifishitter\logs`;
+const PATH = String.raw`C:\home\someone\AppData\Local\com.arounder.hifishifter\logs`;
 const FILE = `${PATH}\\plugin-vst3-reaper.log`;
 
 test("a failure reports the backend detail", () => {

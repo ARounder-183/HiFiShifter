@@ -14,7 +14,7 @@
 在技能根目录运行[只读脚本](read_oto.py)，对多音阶库按目标音区选择对应的 `oto.ini`。不传 `--alias` 可列出该文件中的全部别名。要求 Python 3 和可由标准库 `wave` 读取的 WAV。
 
 ```sh
-python -X utf8 voicebank/read_oto.py "D:/音源/C4/oto.ini" --alias "か"
+python -X utf8 voicebank/read_oto.py "/voicebank/C4/oto.ini" --alias "か"
 ```
 
 脚本依次尝试 UTF-8 和 CP932，必要时指定 `--encoding`。每个匹配项输出一行 JSON，保留行号。退出码 1 表示无匹配，2 表示有错误，检查标准错误流和已输出的有效行。只把返回的 `fragment` 对象作为一个候选切片。原速整片时可用 `目标元音工程秒 − preutter_sec` 估计片头。复听并修正，尤其注意连读别名和负重叠。
@@ -34,9 +34,9 @@ python -X utf8 voicebank/read_oto.py "D:/音源/C4/oto.ini" --alias "か"
     "anchor_sec": 2.0,
     "normalize": {"mode": "peak", "target_dbfs": -3},
     "fragments": [
-      {"path": "D:/音源/か.wav", "source_window_sec": [0.03, 0.19],
+      {"path": "/voicebank/か.wav", "source_window_sec": [0.03, 0.19],
        "start_sec": 1.87, "fade_out_sec": 0.01},
-      {"path": "D:/音源/あ.wav", "source_window_sec": [0.20, 0.50],
+      {"path": "/voicebank/あ.wav", "source_window_sec": [0.20, 0.50],
        "gap_sec": -0.01, "playback_rate": 0.6, "fade_in_sec": 0.01}
     ]
   }]

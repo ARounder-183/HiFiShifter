@@ -34,6 +34,8 @@
 mod git_info;
 #[path = "../build-support/product_version.rs"]
 mod product_version;
+#[path = "../build-support/build_sanitize.rs"]
+mod build_sanitize;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -231,6 +233,7 @@ fn build_world_static() {
         world.flag_if_supported("-Wno-unused-parameter");
     }
 
+    build_sanitize::sanitize_cc(&mut world);
     world.compile("world");
 
     println!("cargo:rustc-link-lib=static=world");
@@ -383,6 +386,7 @@ fn build_signalsmith_stretch() {
         build.flag("-O2");
     }
 
+    build_sanitize::sanitize_cc(&mut build);
     build.compile("signalsmith_stretch");
 
     println!("cargo:rustc-link-lib=static=signalsmith_stretch");
@@ -1163,6 +1167,7 @@ fn configure_and_build_soundtouch(
         cfg.arg("-G").arg(generator);
         println!("[soundtouch] using pinned CMAKE_GENERATOR={}", generator);
     }
+    build_sanitize::sanitize_cmake(&mut cfg, is_windows);
     if is_windows {
         // 引号是给 rc.exe 的：OUT_DIR 可能落在带空格的路径下（用户名里带空格很常见）。
         cfg.arg(format!(

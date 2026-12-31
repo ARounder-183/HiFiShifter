@@ -273,6 +273,10 @@ fn env_path(name: &str) -> Option<PathBuf> {
 }
 
 fn default_model_guess() -> Option<PathBuf> {
+    // 开发态才推断编译树路径；发行产物绝不烘进构建机绝对路径（构建路径脱敏）。
+    if !cfg!(debug_assertions) {
+        return None;
+    }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 
     let bundled = manifest

@@ -121,12 +121,16 @@ fn resolve_guide_paths(
 
 fn app_guide_paths(app: &tauri::AppHandle) -> GuidePaths {
     let resource_dir = app.path().resource_dir().ok();
-    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..");
+    // Dev builds fall back to the source tree; shipped builds use Tauri's
+    // resource_dir and never bake the build-machine path into the binary.
+    let repo_root = cfg!(debug_assertions).then(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+    });
     resolve_guide_paths(
         resource_dir.as_deref(),
-        Some(&repo_root),
+        repo_root.as_deref(),
         repo_docs_fallback_allowed(),
     )
 }

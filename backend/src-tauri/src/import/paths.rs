@@ -78,8 +78,8 @@ mod tests {
         assert!(is_cross_platform_absolute("/Users/me/audio.wav"));
         assert!(is_cross_platform_absolute("/home/me/audio.wav"));
         // Windows 盘符：在 POSIX 上 Path::is_absolute 不认，这里必须认。
-        assert!(is_cross_platform_absolute(r"C:\Users\me\audio.wav"));
-        assert!(is_cross_platform_absolute("C:/Users/me/audio.wav"));
+        assert!(is_cross_platform_absolute(r"C:\home\someone\audio.wav"));
+        assert!(is_cross_platform_absolute("C:/home/someone/audio.wav"));
         // 本平台的绝对路径仍由 Path::is_absolute 覆盖。
         assert!(is_cross_platform_absolute(
             &std::env::temp_dir().join("audio.wav").to_string_lossy()

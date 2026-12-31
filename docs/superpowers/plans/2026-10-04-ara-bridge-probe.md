@@ -16,7 +16,7 @@
 - **绝不 push**。只做本地提交。
 - **每个文件最上方必须有中文头注释**；每个关键函数必须有中文 doc 注释（仓库硬约定）。
 - 分支：`feature/ara-bridge-probe`。开工前 `git status --short` 必须为空。
-- **宿主版本**：REAPER 7.81，配置目录 `C:\Users\ARounder\AppData\Roaming\REAPER`，其中 `ara=2` 已启用。
+- **宿主版本**：REAPER 7.81，配置目录 `<REAPER_CONFIG>`，其中 `ara=2` 已启用。
 - **ARA SDK 许可**：Apache-2.0（[Celemony/ARA_SDK](https://github.com/Celemony/ARA_SDK)）。
 - **`vslib` 不参与任何探针步骤**：闭源、仅 Windows、素材输入依赖文件路径，本计划不触碰。
 
@@ -27,7 +27,7 @@
 1. **MSVC 环境**：`cc` / `cmake` 两个 crate 直接调用 `cl.exe`，从不初始化 MSVC 环境。缺变量时的症状具有误导性（`cl.exe` 明明存在，却报 `D8050: cannot execute 'c1xx.dll'`）。修复已随分支提供：
 
    ```powershell
-   cd E:\code\HiFiShifter\.worktrees\ara-bridge-probe
+   cd <WORKTREE>
    . .\tools\msvc-env.ps1
    ```
 
@@ -75,7 +75,7 @@
 # 启动 REAPER，插入一条轨道，加载素材，在该轨道 FX 链加入：
 #   C:\Program Files\Common Files\VST3\Celemony\Melodyne\Melodyne.vst3
 # 判据：Melodyne 窗口内能看到该轨道音频的 blob/音符内容（而非"无音频"）
-& "D:\Softwares\REAPER (x64)\reaper.exe"
+& "<REAPER_EXE>"
 ```
 
 Expected: Melodyne 显示该轨道音频内容。若显示"无音频"，说明 ARA 未生效 —— 先查 `REAPER.ini` 的 `ara=2` 与 `vstpath64` 是否包含 `C:\Program Files\Common Files\VST3`（当前已包含）。
@@ -85,7 +85,7 @@ Expected: Melodyne 显示该轨道音频内容。若显示"无音频"，说明 A
 Melodyne 只能证明"ARA 在工作"，不能给出可 dump 的对象模型与字段名，故需要官方示例。
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-bridge-probe
+cd <WORKTREE>
 New-Item -ItemType Directory -Force probe\ara | Out-Null
 cd probe\ara
 git clone --recurse-submodules https://github.com/Celemony/ARA_SDK.git
@@ -152,7 +152,7 @@ git commit -m "probe(ara): capture the real ARA document model from REAPER"
 - [ ] **Step 1: 评估路径 A —— `ara2-bridge` crate**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-bridge-probe\probe\ara\rust-path
+cd <WORKTREE>\probe\ara\rust-path
 cargo search ara2-bridge
 cargo add ara2-bridge --dry-run
 ```

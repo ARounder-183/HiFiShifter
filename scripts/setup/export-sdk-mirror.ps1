@@ -7,10 +7,10 @@
 # Usage (run once on a networked machine):
 #   .\scripts\setup\export-sdk-mirror.ps1
 #   .\scripts\setup\export-sdk-mirror.ps1 -WithTestkit                          # also export the ARA testkit submodules
-#   .\scripts\setup\export-sdk-mirror.ps1 -MirrorDirectory E:\hfs-sdk-mirror    # write straight to a USB drive / LAN share
+#   .\scripts\setup\export-sdk-mirror.ps1 -MirrorDirectory <SDK_MIRROR_DIR>    # write straight to a USB drive / LAN share
 #
 # Then, on the offline machine:
-#   $env:HIFISHIFTER_SDK_MIRROR = 'E:\hfs-sdk-mirror'
+#   $env:HIFISHIFTER_SDK_MIRROR = '<SDK_MIRROR_DIR>'
 #   $env:HIFISHIFTER_OFFLINE = '1'
 #   .\build.bat
 [CmdletBinding()]

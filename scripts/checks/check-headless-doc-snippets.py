@@ -94,13 +94,13 @@ def path_map(temp_root: Path) -> list[tuple[str, str]]:
     def p(value: Path) -> str:
         return value.as_posix()
     return [
-        ("D:/work/flatten.report.json", p(temp_root / "flatten.report.json")),
-        ("D:/work/flatten-out", p(temp_root / "work" / "flatten-out")),
-        ("D:/in/clip-01.wav", p(temp_root / "in" / "clip-01.wav")),
-        ("D:/work/voice", p(temp_root / "work" / "voice")),
-        ("D:/in/voice.wav", p(temp_root / "in" / "voice.wav")),
-        ("D:/in", p(temp_root / "in")),
-        ("/in/voice.wav", p(temp_root / "in" / "voice.wav")),
+        ("<WORK>/flatten.report.json", p(temp_root / "flatten.report.json")),
+        ("<WORK>/flatten-out", p(temp_root / "work" / "flatten-out")),
+        ("<WORK>/in/clip-01.wav", p(temp_root / "in" / "clip-01.wav")),
+        ("<WORK>/work/voice", p(temp_root / "work" / "voice")),
+        ("<WORK>/in/voice.wav", p(temp_root / "in" / "voice.wav")),
+        ("<WORK>/in", p(temp_root / "in")),
+        ("<WORK>/in/voice.wav", p(temp_root / "in" / "voice.wav")),
     ]
 
 

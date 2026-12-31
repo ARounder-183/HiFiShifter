@@ -21,8 +21,8 @@ hifs flow show flatten-to-note --set target_midi=62
 直接对一个音频文件跑内置 flow。`--set` 覆盖 flow 声明的参数，不传时用默认值：
 
 ```text model-required
-hifs flow run flatten-to-note --input D:/in/voice.wav --output D:/work/flatten-out/voice-c4.wav --set target_midi=62 --check
-hifs flow run flatten-to-note --input D:/in/voice.wav --output D:/work/flatten-out/voice-c4.wav --set target_midi=62
+hifs flow run flatten-to-note --input <WORK>/in/voice.wav --output <WORK>/flatten-out/voice-c4.wav --set target_midi=62 --check
+hifs flow run flatten-to-note --input <WORK>/in/voice.wav --output <WORK>/flatten-out/voice-c4.wav --set target_midi=62
 ```
 
 `--check` 只读预演，不创建工程、临时文件或输出；`result.preflight.verdict` / `result.preflight.action` 与 `hifs batch --check` 同义。默认输出是人读文本：`flow run` 一行一个 job（`ok  in.wav -> out.wav`）加一行 `summary:`，`--check` 打 `preflight:` 与逐 job verdict。加全局 `--json` 才返回一份 `hifs-headless-report/1` 报告（`summary` / `jobs[]` / `outputs[]`），单文件与多输入同形；每个 job 带 `input` 与 `resolved_vars`。`--report <PATH>` 写的裸报告可直接交给 `hifs verify`。
@@ -107,7 +107,7 @@ raw {"kind":"patch_track","track_id":"main","patch":{"name":"Lead"}}
 不落盘的内联 step：
 
 ```text model-required
-hifs flow run --input D:/in/voice.wav --output D:/work/flatten-out/voice-c4.wav --step "flatten-to-note target_midi=62" --step "vibrato rate_hz=5.5 depth=0.3" --check
+hifs flow run --input <WORK>/in/voice.wav --output <WORK>/flatten-out/voice-c4.wav --step "flatten-to-note target_midi=62" --step "vibrato rate_hz=5.5 depth=0.3" --check
 ```
 
 `<FLOW>` 与 `--step` 二选一；`--step` 可重复，按命令行顺序执行。把同一组 step 保存下来就是 flow 文件：
@@ -232,7 +232,7 @@ step tempo bpm=140 at_sec=4 numerator=3 denominator=4
 
 ```text illustrative
 step new-track id=harmony name=Harmony volume=0.35 compose_enabled=true
-step import-audio path="D:/in/harmony.wav" track_id=harmony clip_id=harmony_clip
+step import-audio path="<WORK>/in/harmony.wav" track_id=harmony clip_id=harmony_clip
 step pitch-shift semitones=4 track_id=harmony
 ```
 
@@ -294,7 +294,7 @@ hifs flow run [FLOW] --input FILE... [--input-dir DIR [--recursive]] (--output F
 - `--check` 不写输出、不创建目录、不改变任何状态。
 
 ```text model-required
-hifs flow run my-flow.hifs --input-dir D:/in --output-dir D:/work/flatten-out --recursive --jobs 4 --name "{stem}_c4.{ext}" --check
+hifs flow run my-flow.hifs --input-dir <WORK>/in --output-dir <WORK>/flatten-out --recursive --jobs 4 --name "{stem}_c4.{ext}" --check
 ```
 
 ## 9. 包装脚本

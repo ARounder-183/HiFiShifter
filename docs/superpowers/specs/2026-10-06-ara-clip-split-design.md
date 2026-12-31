@@ -25,7 +25,7 @@
 - 完成：官方ABI核对、能力门、原生规划/写入/回执、参数谱系、GUI菜单/快捷键/竞态。
 - 定向检查：分割边界/重复批次；真实raw函数fixture的两GUID/源窗口；同源重叠及同步
   重入下参数继承；前端能力/旧刷新/右段选中。只做这一批定向检查及最终统一构建。
-- 发包：完整VST3在REAPER退出时安装D:\VST，保留旧包备份。
+- 发包：完整VST3在REAPER退出时安装 <VST3_DIR>，保留旧包备份。
 - 仍需实际GUI闭环：分割后两段显示与声音、Ctrl+Z/Redo、保存重开。
   编译和fixture不等同实际REAPER验收，不把manifest nativeAcceptance改成true。
 - 短片段排查结论与限制见probe/ara/SHORT-CLIP-FINDINGS.md，未复现实际无声前不宣告修复。

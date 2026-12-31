@@ -290,7 +290,7 @@ Expected: PASS，6 passed。
 - [ ] **Step 5: 提交**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git add frontend/src/components/layout/timeline/hooks/kernelDropCommit.ts frontend/src/components/layout/timeline/hooks/kernelDropCommit.test.ts
 git commit -m "feat(timeline): 抽出内核拖拽落点解析（纯函数，含哨兵/跨轨/回落）"
 ```
@@ -556,7 +556,7 @@ Expected: `Tests 2 failed | 838 passed (840)` —— 与基线一致（Task 1 �
 - [ ] **Step 7: 提交**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git add frontend/src/components/layout/TimelinePanel.tsx
 git commit -m "fix(timeline): 修饰键拖拽提交接上真实落点（新轨/跨轨），并清理残留的新轨标记"
 ```
@@ -903,7 +903,7 @@ Expected：测试 `2 failed | 849 passed`（Task 3 新增 5 项）；tsc 无输�
 - [ ] **Step 12: 提交**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git add -A frontend/src
 git commit -m "fix(timeline): 播放头变化主动标脏内核重绘 + 删除孤儿 playheadRef"
 ```
@@ -1103,7 +1103,7 @@ cd frontend && npx tsc -b --noEmit
 ```
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git add -A frontend/src
 git commit -m "fix(timeline): 内核 seek 补乐观写 + 恢复 applySelectedClip 契约（点空白的选中与播放头）+ mock 补 selected_clip_id"
 ```
@@ -1436,7 +1436,7 @@ Expected：`★_SECOND_POINTERDOWN_CHANGED_CANVAS` 为 **true**（缺陷下是 `
 - [ ] **Step 11: 提交**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git add -A frontend/src
 git commit -m "fix(pianoroll): 主画布签名改为引用比较（修 object 塌缩导致的选区框残留）+ 补 pointerdown 重绘"
 ```
@@ -1793,7 +1793,7 @@ Expected：折线可见（缺陷下 body 完全空白）。同时确认音频 cl
 - [ ] **Step 8: 提交**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git add -A frontend/src
 git commit -m "fix(timeline): 恢复 MIDI/音高参考块的音高折线（孤儿组件数学搬入细节层）+ mock 补 midi_note_data"
 ```
@@ -2247,7 +2247,7 @@ Expected：测试 `2 failed | 865+ passed`（Task 6 新增 6 项）；tsc 无输
 - [ ] **Step 12: 提交**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git add -A frontend/src
 git commit -m "feat(pianoroll): 黑键行钢琴背景 + 恢复音阶高亮（GL 网格层）+ 删除已死的 Canvas2D 分支"
 ```
@@ -2312,7 +2312,7 @@ git commit -m "feat(pianoroll): 黑键行钢琴背景 + 恢复音阶高亮（GL 
 （**不要** `git checkout develop`，会丢掉当前工作区）：
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git worktree add /tmp/hfs-develop develop
 # 在 /tmp/hfs-develop/frontend 起 dev server（用另一个端口，如 5175）
 # 复现 #5/#6 在 develop 上的表现，截图留档
@@ -2340,7 +2340,7 @@ Expected：脚本正常产出（`MODE=legacy` 应被拒绝并退出码 2——�
 - [ ] **Step 5: 提交**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git add docs/superpowers/plans/2026-09-13-kernel-regression-fixes-acceptance.md
 git commit -m "docs(plan): 内核回归修复的真机验收记录"
 ```

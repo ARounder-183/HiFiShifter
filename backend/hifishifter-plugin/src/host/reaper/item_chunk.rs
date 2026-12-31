@@ -197,7 +197,7 @@ mod tests {
     /// 身份变化不侵入SOURCE/FX载荷；倍率、源偏移、渐变与多Take原样保留。
     #[test]
     fn item_copy_rewrites_instances_and_position_but_preserves_source_and_fx_data() {
-        let chunk = format!("<ITEM\nPOSITION 2.5\nLENGTH 1.25\nSEL 1\nIGUID {}\nSOFFS 0.2\nPLAYRATE 1.5 1 0\nGUID {}\n<SOURCE WAVE\nFILE \"E:/音mad/ka.wav\"\nGUID {}\n>\n<TAKEFX\n<VST opaque\nAAABBB==\n>\nFXID {}\n>\nTAKE\nGUID {}\n<SOURCE WAVE\nFILE \"E:/音mad/n.wav\"\n>\n>\n", guid(1), guid(2), guid(3), guid(4), guid(5));
+        let chunk = format!("<ITEM\nPOSITION 2.5\nLENGTH 1.25\nSEL 1\nIGUID {}\nSOFFS 0.2\nPLAYRATE 1.5 1 0\nGUID {}\n<SOURCE WAVE\nFILE \"/media/ka.wav\"\nGUID {}\n>\n<TAKEFX\n<VST opaque\nAAABBB==\n>\nFXID {}\n>\nTAKE\nGUID {}\n<SOURCE WAVE\nFILE \"/media/n.wav\"\n>\n>\n", guid(1), guid(2), guid(3), guid(4), guid(5));
         let mut next = 100;
         let rewritten = rewrite_item(&chunk, 9.25, || {
             next += 1;
@@ -211,12 +211,12 @@ mod tests {
             "SOFFS 0.2",
             "PLAYRATE 1.5 1 0",
             "AAABBB==",
-            "E:/音mad/ka.wav",
+            "/media/ka.wav",
         ] {
             assert!(rewritten.text.contains(original));
         }
         assert!(rewritten.text.contains(&format!(
-            "<SOURCE WAVE\nFILE \"E:/音mad/ka.wav\"\nGUID {}",
+            "<SOURCE WAVE\nFILE \"/media/ka.wav\"\nGUID {}",
             guid(3)
         )));
         assert!(rewritten.text.contains(&format!("FXID {}", guid(103))));

@@ -1763,13 +1763,13 @@ fn host_media_new_track_honours_the_anchor_and_falls_back_to_the_end() {
     assert!(f.calls().contains(&"insert-track:5".into()));
 }
 /// 测试用的绝对路径：三个平台写法不同，而被测的校验恰恰是 `Path::is_absolute()`。
-/// 在 Linux 上 `E:\x.wav` 不是绝对路径，直接用 Windows 字面量会让用例在非 Windows
+/// 在 Linux 上 `C:\media\x.wav` 不是绝对路径，直接用 Windows 字面量会让用例在非 Windows
 /// 平台上测到一个**正确**的拒绝，然后误报成回归。
 fn abs_path(relative: &str) -> String {
     if cfg!(windows) {
-        format!(r"E:\{relative}")
+        format!(r"C:\media\{relative}")
     } else {
-        format!("/tmp/hifishifter-tests/{relative}")
+        format!("/tmp/hfs-tests/{relative}")
     }
 }
 

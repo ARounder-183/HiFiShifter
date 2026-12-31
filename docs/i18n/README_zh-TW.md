@@ -278,10 +278,10 @@ npm --prefix frontend ci
 ```powershell
 # 1) 在一台能連網的機器上匯出鏡像（預設 third_party/sdk-mirror，被 gitignore）
 .\scripts\setup\export-sdk-mirror.ps1
-#    也可直接寫到 U 碟 / 區域網路共用：-MirrorDirectory E:\hfs-sdk-mirror
+#    也可直接寫到 U 碟 / 區域網路共用：-MirrorDirectory <SDK_MIRROR_DIR>
 
 # 2) 在離網機器上指向該鏡像並建置（HIFISHIFTER_OFFLINE=1 禁止一切取源連網）
-$env:HIFISHIFTER_SDK_MIRROR = 'E:\hfs-sdk-mirror'
+$env:HIFISHIFTER_SDK_MIRROR = '<SDK_MIRROR_DIR>'
 $env:HIFISHIFTER_OFFLINE = '1'
 .\build.bat
 ```

@@ -430,7 +430,7 @@ mod tests {
             "name": "clip",
             "start_sec": index as f64,
             "length_sec": 0.5,
-            "source_path": "C:/hifishifter-tests/projection/take.wav",
+            "source_path": "/hfs-tests/projection/take.wav",
             "takes": [{
                 "id": format!("t{index}"),
                 "source_start_sec": index as f64,

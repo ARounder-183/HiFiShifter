@@ -87,7 +87,7 @@ tsc通过。仍需真实REAPER是否委托、默认fade单次音频oracle，暂�
 - [ ] Release完整包与安装文件摘要一致；旧版备份，不热替换，不自动push。
 - [ ] FINDINGS/ledger记录实测与未决风险，不把定向fixture或图形证明当完整音频通过。
 
-本批Release03已构建并安装D:\VST，35文件摘要一致、旧包已备份；FINDINGS/ledger
+本批Release03已构建并安装 <VST3_DIR>，35文件摘要一致、旧包已备份；FINDINGS/ledger
 记录源码护栏与真实加载/count API/REAPER→HFS宽度回流。完整Batch E仍不勾：
 先点插件标题、激活刷新重试一次后CU仍拒绝WebView2子窗口内鼠标，反向拖动未测。
 不继续重复自动验收，也不把原GUI可显示或定向测试当导入/线性拉伸/Undo完整验收。

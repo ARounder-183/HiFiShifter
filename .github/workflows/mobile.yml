@@ -95,6 +95,15 @@ jobs:
           # legs must not go red over dependency-crate warnings, nor silence ours.
           rustflags: ''
 
+
+
+      # [Why path sanitization is set here] Derive --remap-path-prefix from the
+      # actual runner / checkout instead of hardcoding user names in the repository.
+      # The same script is dot-sourced by local Windows env scripts.
+      - name: Sanitize Rust build paths
+        shell: pwsh
+        run: . ./scripts/env/build-sanitize.ps1
+
       # [Why the toolchain action cannot do this] It installs the host's default target only;
       # a target that was never added fails as "can't find crate for `std`" -- an error that
       # names a dependency rather than the missing target.

@@ -34,7 +34,7 @@
   "include_audio": false,
   "loudness_match": true,
   "workspace": {
-    "directory": "E:/HiFiShifter测试/眩晕-测试/work/listen",
+    "directory": "<WORKSPACE>/work/listen",
     "request_id": "line07-round03",
     "reel": true
   },
@@ -53,15 +53,15 @@
   "ok": true,
   "revision": "<冻结版本>",
   "request_id": "line07-round03",
-  "manifest_path": "E:/HiFiShifter测试/眩晕-测试/work/listen/job-7e3/manifest.json",
-  "reel_path": "E:/HiFiShifter测试/眩晕-测试/work/listen/job-7e3/reel.wav",
+  "manifest_path": "<WORKSPACE>/work/listen/job-7e3/manifest.json",
+  "reel_path": "<WORKSPACE>/work/listen/job-7e3/reel.wav",
   "padded_start_sec": 56.5,
   "padded_end_sec": 60.15,
   "sample_rate": 44100,
   "groups": [
-    {"group_id":"reference","plan_id":null,"path":"E:/HiFiShifter测试/眩晕-测试/work/listen/job-7e3/01.wav","frames":160965,"reel_start_frame":0,"cache_hit":true},
-    {"group_id":"C1","plan_id":"plan_abc1","path":"E:/HiFiShifter测试/眩晕-测试/work/listen/job-7e3/02.wav","frames":160965,"reel_start_frame":171990,"cache_hit":false},
-    {"group_id":"C2","plan_id":"plan_abc2","path":"E:/HiFiShifter测试/眩晕-测试/work/listen/job-7e3/03.wav","frames":160965,"reel_start_frame":343980,"cache_hit":false}
+    {"group_id":"reference","plan_id":null,"path":"<WORKSPACE>/work/listen/job-7e3/01.wav","frames":160965,"reel_start_frame":0,"cache_hit":true},
+    {"group_id":"C1","plan_id":"plan_abc1","path":"<WORKSPACE>/work/listen/job-7e3/02.wav","frames":160965,"reel_start_frame":171990,"cache_hit":false},
+    {"group_id":"C2","plan_id":"plan_abc2","path":"<WORKSPACE>/work/listen/job-7e3/03.wav","frames":160965,"reel_start_frame":343980,"cache_hit":false}
   ]
 }
 ```

@@ -64,5 +64,5 @@ REAPER在保留item长度/默认形状元数据时
 定向源码合同在各批末跑，最终集中原GUI/播放导出/保存验收；不反复全套测试/review。
 验证导入、移动不闪回、裁切、线性拉伸、两方向渐变长度同步、item mute/solo、
 Ctrl+Z/redo、快速连续编辑、多轨、关闭GUI/冷重开与工程隔离。音频oracle验证单次包络
-而非只比较图形（当前采用REAPER单次包络）。新Release安装到D:\VST\HiFiShifter.vst3，先退出REAPER并备份旧包；
+而非只比较图形（当前采用REAPER单次包络）。新Release安装到<VST3_DIR>\HiFiShifter.vst3，先退出REAPER并备份旧包；
 只明确路径git add、仅本地提交，不自动push。工作区仅.worktrees/ara-plugin，主develop不动。

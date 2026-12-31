@@ -158,6 +158,15 @@ jobs:
           # so it is explicitly cleared, making warnings visible but non-fatal.
           rustflags: ''
 
+
+
+      # [Why path sanitization is set here] Derive --remap-path-prefix from the
+      # actual runner / checkout instead of hardcoding user names in the repository.
+      # The same script is dot-sourced by local Windows env scripts.
+      - name: Sanitize Rust build paths
+        shell: pwsh
+        run: . ./scripts/env/build-sanitize.ps1
+
       # [Why the toolchain action cannot do this] It installs the host's default target only.
       # The universal leg cross-compiles for the other architecture, and cargo's failure mode
       # for a target that was never added is "can't find crate for `std`" — an error that names

@@ -1193,6 +1193,10 @@ fn analyze_source_file_uncached(
 /// 模型目录的候选路径。与 FCPE / 声码器一致，优先使用已登记路径，再退回
 /// 开发树与可执行文件同级目录。
 pub fn guess_model_dir() -> Option<PathBuf> {
+    // 开发态才推断编译树路径；发行产物绝不烘进构建机绝对路径（构建路径脱敏）。
+    if !cfg!(debug_assertions) {
+        return None;
+    }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let candidates = [
         manifest.join("resources/models/GAME"),

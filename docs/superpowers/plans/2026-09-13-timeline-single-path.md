@@ -63,7 +63,7 @@
 - [ ] **步骤 1：确认工作树干净**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git status --short
 ```
 期望：无输出（干净）。若非空，先弄清未提交改动再继续。
@@ -71,7 +71,7 @@ git status --short
 - [ ] **步骤 2：记录测试基线**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 npx vitest run 2>&1 | tail -5
 ```
 期望：`Tests  2 failed | 848 passed (850)`，`Test Files  1 failed | 132 passed (133)`。把这两行抄到本次工作的记录里。
@@ -84,14 +84,14 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:5174/
 期望：`200`。若失败，在后台启动（不要占用用户的 5173）：
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend && nohup npx vite --port 5174 > /tmp/vite5174.log 2>&1 &
+cd <REPO_ROOT>/frontend && nohup npx vite --port 5174 > /tmp/vite5174.log 2>&1 &
 sleep 6 && curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:5174/
 ```
 
 - [ ] **步骤 4：确认真机截图能力可用**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 VW=1920 VH=1200 node scripts/dev-shot.mjs "http://127.0.0.1:5174/?mock=1" /tmp/task0.png 4000 '[{"type":"eval","js":"return {kernel: !!window.__hfsKernel};"}]' 2>&1 | grep -E "^EVAL"
 ```
 期望：`EVAL: {"kernel":true}`（内核默认开启）。
@@ -112,7 +112,7 @@ VW=1920 VH=1200 node scripts/dev-shot.mjs "http://127.0.0.1:5174/?mock=1" /tmp/t
 在浏览器里记录内核模式下的关键真值，任务结束后必须一致：
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 VW=1920 VH=1200 node scripts/dev-shot.mjs "http://127.0.0.1:5174/?mock=1" /tmp/before-task1.png 4500 '[
  {"type":"eval","js":"const h=window.__hfsKernel; const v=h.getViewport(); return {pxPerSec:v.pxPerSec, scrollLeft:v.scrollLeft, scrollTop:v.scrollTop};"},
  {"type":"eval","js":"document.querySelector(\"[data-timeline-scroller]\").focus(); return 1;"},
@@ -149,7 +149,7 @@ VW=1920 VH=1200 node scripts/dev-shot.mjs "http://127.0.0.1:5174/?mock=1" /tmp/b
 - [ ] **步骤 3：类型检查与全量测试**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 npx tsc -b --noEmit 2>&1 | head -10
 npx vitest run 2>&1 | tail -5
 ```
@@ -160,7 +160,7 @@ npx vitest run 2>&1 | tail -5
 - [ ] **步骤 4：真机验证与步骤 1 的输出逐值比对**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 VW=1920 VH=1200 node scripts/dev-shot.mjs "http://127.0.0.1:5174/?mock=1" /tmp/after-task1.png 4500 '[
  {"type":"eval","js":"const h=window.__hfsKernel; const v=h.getViewport(); return {pxPerSec:v.pxPerSec, scrollLeft:v.scrollLeft, scrollTop:v.scrollTop};"},
  {"type":"eval","js":"document.querySelector(\"[data-timeline-scroller]\").focus(); return 1;"},
@@ -177,7 +177,7 @@ VW=1920 VH=1200 node scripts/dev-shot.mjs "http://127.0.0.1:5174/?mock=1" /tmp/a
 - [ ] **步骤 6：提交**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git add frontend/src/components/layout/TimelinePanel.tsx
 git commit -m "refactor(timeline): 旧分支改为不可达（内核唯一路径 · 阶段 1）
 
@@ -199,7 +199,7 @@ git commit -m "refactor(timeline): 旧分支改为不可达（内核唯一路径
 - [ ] **步骤 1：取得权威清单**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 npx tsc -b --noEmit 2>&1 | grep -E "TS6133" | sort -u
 ```
 说明：`noUnusedLocals` / `noUnusedParameters` **已开启**于 `tsconfig.app.json`，所以普通 `tsc -b` 就会报 `TS6133`。**不要**用 `tsc -b --noUnusedLocals`（`--build` 与该选项互斥，报 `TS5094`）。
@@ -242,7 +242,7 @@ npx tsc -b --noEmit 2>&1 | grep -E "TS6133" | sort -u
 - [ ] **步骤 3：重新取权威清单**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 npx tsc -b --noEmit 2>&1 | grep -E "TS6133" | sort -u
 npx eslint src/components/layout/TimelinePanel.tsx 2>&1 | grep -E "no-unused-vars|unused" | head -20
 ```
@@ -261,7 +261,7 @@ npx eslint src/components/layout/TimelinePanel.tsx 2>&1 | grep -E "no-unused-var
 每删除 3-5 项就运行一次：
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 npx tsc -b --noEmit 2>&1 | head -5
 npx vitest run 2>&1 | tail -4
 ```
@@ -270,7 +270,7 @@ npx vitest run 2>&1 | tail -4
 - [ ] **步骤 6：真机回归**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 VW=1920 VH=1200 node scripts/dev-shot.mjs "http://127.0.0.1:5174/?mock=1" /tmp/task2.png 4500 '[
  {"type":"eval","js":"const h=window.__hfsKernel; return {kernel:!!h, kernelAttr:!!document.querySelector(\"[data-hs-timeline-kernel]\"), legacyOverflowAuto:!!document.querySelector(\".custom-scrollbar.overflow-auto\"), trackLanes:document.querySelectorAll(\"[data-track-lane]\").length};"},
  {"type":"eval","js":"document.querySelector(\"[data-timeline-scroller]\").focus(); return 1;"},
@@ -285,7 +285,7 @@ VW=1920 VH=1200 node scripts/dev-shot.mjs "http://127.0.0.1:5174/?mock=1" /tmp/t
 - [ ] **步骤 7：提交**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git add frontend/src/components/layout/TimelinePanel.tsx
 git commit -m "refactor(timeline): 删除旧分支与孤儿 state（内核唯一路径 · 阶段 2）
 
@@ -391,7 +391,7 @@ describe("computeLeadingOverlapSecByClipId", () => {
 - [ ] **步骤 2：运行测试确认失败**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 npx vitest run src/components/layout/timeline/trackOverlap.test.ts 2>&1 | tail -8
 ```
 期望：FAIL，报错形如 `Failed to resolve import "./trackOverlap"`（模块尚不存在）。
@@ -477,7 +477,7 @@ export function computeLeadingOverlapSecByClipId(clips: ClipInfo[]): Record<stri
 **以上实现体必须与 `TrackLane.tsx` 逐字一致**（搬运而非重写）。搬完后用下面命令确认搬运无损：
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 diff <(git show HEAD:frontend/src/components/layout/timeline/TrackLane.tsx | sed -n '47,80p' | grep -v '^export function\|^ \* \|^/\*\*') \
      <(sed -n '/^export function computeLeadingOverlapSecByClipId/,/^}/p' frontend/src/components/layout/timeline/trackOverlap.ts | grep -v '^export function')
 ```
@@ -486,7 +486,7 @@ diff <(git show HEAD:frontend/src/components/layout/timeline/TrackLane.tsx | sed
 - [ ] **步骤 4：运行测试确认通过**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 npx vitest run src/components/layout/timeline/trackOverlap.test.ts 2>&1 | tail -6
 ```
 期望：`Tests  7 passed (7)`。
@@ -507,7 +507,7 @@ import { computeLeadingOverlapSecByClipId } from "./trackOverlap";
 - [ ] **步骤 6：验证消费者仍工作**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 npx tsc -b --noEmit 2>&1 | head -5
 npx vitest run 2>&1 | tail -4
 ```
@@ -528,7 +528,7 @@ npx vitest run 2>&1 | tail -4
 `TimelineCanvasViewport`）经核实无其他消费者，可安全删除。
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git rm frontend/src/components/layout/timeline/TrackLane.tsx \
        frontend/src/components/layout/timeline/ClipItem.tsx \
        frontend/src/components/layout/timeline/TimelineScrollArea.tsx \
@@ -560,7 +560,7 @@ grep -n "BackgroundGrid" src/components/layout/timeline/index.ts
 - [ ] **步骤 8：验证删除后无悬空引用**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 npx tsc -b --noEmit 2>&1 | head -20
 ```
 期望：无输出。任何 `TS2307`（找不到模块）都说明还有文件 import 了已删模块——逐个修正 import 目标（若目标是 `computeLeadingOverlapSecByClipId`，改指 `./trackOverlap`）。
@@ -568,7 +568,7 @@ npx tsc -b --noEmit 2>&1 | head -20
 - [ ] **步骤 9：全量测试与真机回归**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 npx vitest run 2>&1 | tail -4
 VW=1920 VH=1200 node scripts/dev-shot.mjs "http://127.0.0.1:5174/?mock=1" /tmp/task3.png 4500 '[
  {"type":"eval","js":"const h=window.__hfsKernel; return {kernel:!!h};"},
@@ -582,7 +582,7 @@ VW=1920 VH=1200 node scripts/dev-shot.mjs "http://127.0.0.1:5174/?mock=1" /tmp/t
 - [ ] **步骤 10：提交**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git add -A
 git commit -m "refactor(timeline): 删除旧时间轴组件，拆出共享重叠计算（阶段 3）
 
@@ -634,7 +634,7 @@ const PARAM_EDITOR_CURVE_GL_ENABLED = PARAM_EDITOR_GL_SCENE_ENABLED && isPianoRo
 用下面的命令逐个核对（**不要**用无差别全局替换，`&&` 组合的表达式要看清）：
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 grep -n "PARAM_EDITOR_KERNEL_ENABLED\|PARAM_EDITOR_GL_SCENE_ENABLED\|PARAM_EDITOR_CURVE_GL_ENABLED" src/components/layout/PianoRollPanel.tsx
 ```
 
@@ -651,7 +651,7 @@ grep -n "PARAM_EDITOR_KERNEL_ENABLED\|PARAM_EDITOR_GL_SCENE_ENABLED\|PARAM_EDITO
 - [ ] **步骤 2：改 `usePianoRollInteractions.ts`**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 sed -n 1176,1182p src/components/layout/pianoRoll/usePianoRollInteractions.ts
 ```
 把 `if (isPianoRollKernelEnabled()) return;` 改为无条件 `return;`（内核恒为唯一路径，回声永远忽略），删除该 import，并**同步更新该函数上方注释**（原注释解释"内核模式下才忽略"，改为"内核是唯一路径，原生 scroll 恒为回声"）：
@@ -680,7 +680,7 @@ sed -n 1176,1182p src/components/layout/pianoRoll/usePianoRollInteractions.ts
 - [ ] **步骤 5：删除开关实现与其测试**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git rm frontend/src/components/layout/timeline/kernel/featureFlag.ts \
        frontend/src/components/layout/timeline/kernel/featureFlag.test.ts
 ```
@@ -688,7 +688,7 @@ git rm frontend/src/components/layout/timeline/kernel/featureFlag.ts \
 - [ ] **步骤 6：类型检查（此时会暴露所有悬空引用）**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 npx tsc -b --noEmit 2>&1 | head -20
 ```
 期望：报出所有仍 import `featureFlag` 的位置。逐个修掉（应只剩 `TimelinePanel.tsx` 与 `kernelMount.ts`）。
@@ -809,7 +809,7 @@ describe("isKernelAvailable", () => {
 - [ ] **步骤 9：全量测试与生产构建**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 npx tsc -b --noEmit 2>&1 | head -10
 npx vitest run 2>&1 | tail -4
 npm run build 2>&1 | tail -3
@@ -834,7 +834,7 @@ render_kernel_restart_required
 ```
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 for f in zh-CN zh-TW en-US ja-JP ko-KR; do
   printf "%-6s " $f
   grep -c "render_kernel_enabled:\|render_kernel_enabled_desc:\|render_kernel_restart_required:" src/i18n/$f.ts
@@ -845,7 +845,7 @@ done
 - [ ] **步骤 11：提交**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git add -A
 git commit -m "refactor(kernel): 移除四个内核开关与相关界面（阶段 4）
 
@@ -948,7 +948,7 @@ describe("collectGlDiagnostics", () => {
 - [ ] **步骤 2：运行测试确认失败**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 npx vitest run src/components/layout/renderKernel/gl/glDiagnostics.test.ts 2>&1 | tail -6
 ```
 期望：FAIL，`Failed to resolve import "./glDiagnostics"`。
@@ -1033,7 +1033,7 @@ export function collectGlDiagnostics(): GlDiagnostics {
 - [ ] **步骤 4：运行测试确认通过**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 npx vitest run src/components/layout/renderKernel/gl/glDiagnostics.test.ts 2>&1 | tail -6
 ```
 期望：`Tests  5 passed (5)`。
@@ -1237,7 +1237,7 @@ import { isKernelAvailable } from "./timeline/kernel/kernelAvailability";
 - [ ] **步骤 9：类型检查、测试与构建**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 npx tsc -b --noEmit 2>&1 | head -10
 npx vitest run 2>&1 | tail -4
 npm run build 2>&1 | tail -3
@@ -1247,7 +1247,7 @@ npm run build 2>&1 | tail -3
 - [ ] **步骤 10：真机验证失败界面**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 VW=1920 VH=1200 PROBE_INIT=/tmp/vprobe/nogl.js node scripts/dev-shot.mjs "http://127.0.0.1:5174/?mock=1" /tmp/task6-nogl.png 5000 '[
  {"type":"eval","js":"const t=document.body.innerText; return {hasTitle:/时间轴无法渲染/.test(t), hasHints:/硬件加速/.test(t), hasCopyBtn:/复制诊断信息/.test(t), kernelOff:!window.__hfsKernel};"}
 ]' 2>&1 | grep -E "^EVAL"
@@ -1257,7 +1257,7 @@ VW=1920 VH=1200 PROBE_INIT=/tmp/vprobe/nogl.js node scripts/dev-shot.mjs "http:/
 - [ ] **步骤 11：验证诊断信息可复制**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 VW=1920 VH=1200 PROBE_INIT=/tmp/vprobe/nogl.js node scripts/dev-shot.mjs "http://127.0.0.1:5174/?mock=1" /tmp/task6-copy.png 5000 '[
  {"type":"eval","js":"window.__clip=null; const orig=navigator.clipboard&&navigator.clipboard.writeText; if(orig) navigator.clipboard.writeText=(t)=>{window.__clip=t; return Promise.resolve();}; const btns=Array.from(document.querySelectorAll(\"button\")).filter(b=>/复制诊断信息/.test(b.textContent||\"\")); if(btns[0]) btns[0].click(); return {found:btns.length};"},
  {"type":"wait","ms":600},
@@ -1269,7 +1269,7 @@ VW=1920 VH=1200 PROBE_INIT=/tmp/vprobe/nogl.js node scripts/dev-shot.mjs "http:/
 - [ ] **步骤 12：提交**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git add -A
 git commit -m "feat(timeline): GL 不可用时的自助排障界面（阶段 4）
 
@@ -1435,7 +1435,7 @@ await browser.close();
 - [ ] **步骤 2：运行并确认走的是软件光栅**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 node scripts/cpu-render-bench.mjs
 ```
 期望：输出 JSON，`softwareRenderer` 含 `SwiftShader`（若含 `Apple` / `NVIDIA` 等，说明未走软件栈，数据无效）；`idle.p50` 约 16.7、`idle.slowOver33ms` 为 0；`scroll.p50` 明显高于 idle（数十毫秒量级）。
@@ -1445,7 +1445,7 @@ node scripts/cpu-render-bench.mjs
 脚本输出必须含 `softwareRenderer` 与 `kernelMounted` 两个字段。验证它们确实反映了真实情况，而不是恒为某个值：
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 echo "— 软件光栅（应含 SwiftShader）—"
 node scripts/cpu-render-bench.mjs | grep softwareRenderer
 echo "— 对照：强制 WebGL2 不可用时 kernelMounted 应为 false —"
@@ -1456,7 +1456,7 @@ echo "— 对照：强制 WebGL2 不可用时 kernelMounted 应为 false —"
 - [ ] **步骤 4：提交**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git add frontend/scripts/cpu-render-bench.mjs
 git commit -m "test(perf): 固化 CPU-only 渲染基准脚本
 
@@ -1523,7 +1523,7 @@ TimelineScrollArea"，而该文件已删除。该注释**已在 `df430b91` 修�
 - [ ] **步骤 1：完整验证套件**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 npx tsc -b --noEmit 2>&1 | head -10
 npx eslint src/ 2>&1 | tail -6
 npx vitest run 2>&1 | tail -5
@@ -1539,7 +1539,7 @@ npm run build 2>&1 | tail -3
 - [ ] **步骤 2：确认产物不含 `import.meta.env`（历史教训回归）**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 grep -c "import\.meta\.env" dist/assets/main-*.js
 ```
 期望：`0`。（Phase 3 R8 教训：内核默认值曾跟随构建模式，导致打包后静默退回旧渲染器。旧实现已删，但构建产物仍不该出现 `import.meta.env`。）
@@ -1547,7 +1547,7 @@ grep -c "import\.meta\.env" dist/assets/main-*.js
 - [ ] **步骤 3：确认旧实现与开关已彻底消失**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 echo "— 旧组件文件（应为空）—"
 ls src/components/layout/timeline/{TimelineScrollArea,TimelineSurface,TimelineCanvasViewport,TrackLane,ClipItem}.tsx 2>&1 | grep -v "No such file" || echo "  已全部删除 ✓"
 # BackgroundGrid 必须仍在（参数编辑器依赖，误删会让参数编辑器编译失败）：
@@ -1561,7 +1561,7 @@ grep -rn "hifishifter.timelineKernel\|hifishifter.pianoRollKernel" src/ 2>/dev/n
 - [ ] **步骤 4：真机全流程回归**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 VW=1920 VH=1200 node scripts/dev-shot.mjs "http://127.0.0.1:5174/?mock=1" /tmp/final-ok.png 5000 '[
  {"type":"eval","js":"const h=window.__hfsKernel; return {kernel:!!h, pxPerSec:h.getViewport().pxPerSec};"},
  {"type":"eval","js":"document.querySelector(\"[data-timeline-scroller]\").focus(); return 1;"},
@@ -1576,7 +1576,7 @@ VW=1920 VH=1200 node scripts/dev-shot.mjs "http://127.0.0.1:5174/?mock=1" /tmp/f
 - [ ] **步骤 5：CPU-only 双态回归**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter/frontend
+cd <REPO_ROOT>/frontend
 node scripts/cpu-render-bench.mjs | head -20
 VW=1920 VH=1200 PROBE_INIT=/tmp/vprobe/nogl.js node scripts/dev-shot.mjs "http://127.0.0.1:5174/?mock=1" /tmp/final-nogl.png 5000 '[
  {"type":"eval","js":"const t=document.body.innerText; return {notice:/时间轴无法渲染/.test(t), kernelOff:!window.__hfsKernel};"}
@@ -1599,7 +1599,7 @@ VW=1920 VH=1200 PROBE_INIT=/tmp/vprobe/nogl.js node scripts/dev-shot.mjs "http:/
 - [ ] **步骤 7：提交验收记录**
 
 ```bash
-cd /Users/guoqiangye/code/HiFiShifter
+cd <REPO_ROOT>
 git add -A
 git commit -m "chore(timeline): 唯一路径改造验收记录
 

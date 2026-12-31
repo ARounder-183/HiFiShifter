@@ -394,7 +394,7 @@ pub fn project_name_from_path(path: &Path) -> String {
 }
 
 /// Strip a Windows verbatim prefix so a canonical path and a display path
-/// compare by the same components (`\\?\D:\a` and `D:\a` are the same path).
+/// compare by the same components (`\\?\<drive>:\a` and `<drive>:\a` are the same path).
 fn comparable_path(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
@@ -1388,7 +1388,7 @@ mod tests {
     /// 用户自己的素材路径（不在任何"应用私有旧根"之下）一个字都不许动。
     ///
     /// 【为什么用临时目录当"用户素材"】它在三个平台上都是绝对路径、且一定不落在
-    /// `com.arounder.hifishifter` 之下；写死 `/home/user/...` 在 Windows 上根本不是
+    /// `com.arounder.hifishifter` 之下；写死 `/home/<user>/...` 在 Windows 上根本不是
     /// 绝对路径，测的就不是同一件事了。
     #[test]
     fn a_user_media_path_is_never_remapped() {
@@ -1405,7 +1405,7 @@ mod tests {
     fn the_project_name_is_the_file_stem() {
         assert_eq!(project_name_from_path(Path::new("/tmp/song.hfs")), "song");
         assert_eq!(
-            project_name_from_path(Path::new("C:/x/y/demo.json")),
+            project_name_from_path(Path::new("/tmp/demo/demo.json")),
             "demo"
         );
         assert_eq!(project_name_from_path(Path::new("noext")), "noext");
@@ -1503,16 +1503,16 @@ mod load_migration_tests {
                 "clips": [{
                     "id": "clip_1",
                     "track_id": "track_main",
-                    "name": "Vocal-5-1.wav",
+                    "name": "take.wav",
                     "start_sec": 0.0,
                     "length_sec": 31.798583333333333,
                     "color": "emerald",
                     "takes": [{
                         "id": "take_1",
-                        "name": "Vocal-5-1.wav",
+                        "name": "take.wav",
                         "gain": 1.0,
-                        "source_path": "C:\\Users\\z\\Desktop\\test2\\Vocal-5-1.wav",
-                        "source_path_relative": "test2/Vocal-5-1.wav",
+                        "source_path": "C:\\takes\\demo\\take.wav",
+                        "source_path_relative": "demo/take.wav",
                         "duration_sec": 31.798583333333333,
                         "duration_frames": 1526332,
                         "source_sample_rate": 48000,
@@ -1583,12 +1583,12 @@ mod load_migration_tests {
             let take = &clip.takes[0];
             assert_eq!(
                 take.source_path.as_deref(),
-                Some("C:\\Users\\z\\Desktop\\test2\\Vocal-5-1.wav"),
+                Some("C:\\takes\\demo\\take.wav"),
                 "{label}: take source_path must survive loading"
             );
             assert_eq!(
                 take.source_path_relative.as_deref(),
-                Some("test2/Vocal-5-1.wav"),
+                Some("demo/take.wav"),
                 "{label}: relative path must survive loading"
             );
             assert_eq!(take.duration_frames, Some(1_526_332), "{label}");
@@ -1598,7 +1598,7 @@ mod load_migration_tests {
             assert_eq!(take.source_channels, Some(2), "{label}");
             assert_eq!(
                 clip.source_path.as_deref(),
-                Some("C:\\Users\\z\\Desktop\\test2\\Vocal-5-1.wav"),
+                Some("C:\\takes\\demo\\take.wav"),
                 "{label}: active take must be projected onto the clip"
             );
         }
@@ -1632,7 +1632,7 @@ mod load_migration_tests {
                     "start_sec": 0.0,
                     "length_sec": 2.0,
                     "color": "blue",
-                    "source_path": "C:/audio/a.wav",
+                    "source_path": "/audio/a.wav",
                     "duration_sec": 2.0,
                     "gain": 0.5,
                     "muted": false,
@@ -1662,7 +1662,7 @@ mod load_migration_tests {
         assert!((clip.clip_gain - 0.5).abs() < 1e-6);
         assert!((clip.takes[0].gain - 1.0).abs() < 1e-6);
         assert!((clip.gain - 1.0).abs() < 1e-6);
-        assert_eq!(clip.takes[0].source_path.as_deref(), Some("C:/audio/a.wav"));
+        assert_eq!(clip.takes[0].source_path.as_deref(), Some("/audio/a.wav"));
     }
     /// 旧 dense 副本的归零只发生在加载边界，且判据是整条曲线的形状。
     #[test]

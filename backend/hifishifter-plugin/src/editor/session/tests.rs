@@ -1850,8 +1850,8 @@ fn syllable_analysis_digest_tracks_take_source_identity() {
     assert_eq!(first, same);
     assert_ne!(first, different_source);
     let content_name = format!("source-{}.wav", "a".repeat(64));
-    let old_session = format!("C:/private/hfs-ui-100-1-/sources/{content_name}");
-    let new_session = format!("C:/private/hfs-ui-200-2-/sources/{content_name}");
+    let old_session = format!("/private/hfs-ui-100-1-/sources/{content_name}");
+    let new_session = format!("/private/hfs-ui-200-2-/sources/{content_name}");
     assert_eq!(
         syllable_source_digest(&old_session, &with_frames, 5.0),
         syllable_source_digest(&new_session, &with_frames, 5.0)
@@ -3347,7 +3347,7 @@ fn invalid_track_patch_cannot_partially_mutate_volume_or_create_history() {
     assert!(editor.history.lock_or_recover().records.is_empty());
     assert_eq!(editor.generation.load(Ordering::Acquire), 0);
     assert_eq!(
-        editor.check_source("C:/Users/user/private.wav"),
+        editor.check_source("/home/someone/private.wav"),
         SourceCheck::Denied,
         "未登记的路径必须仍然是拒绝，不能因为新增了\"尚未就绪\"就放宽"
     );

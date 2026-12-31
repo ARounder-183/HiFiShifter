@@ -38,6 +38,7 @@ $ErrorActionPreference = 'Stop'
 # same variable while also recording it in HFS_NATIVE_GENERATOR, so the next env script can see
 # what was decided instead of re-guessing.
 . (Join-Path $PSScriptRoot 'native-toolchain.ps1')
+. (Join-Path $PSScriptRoot 'build-sanitize.ps1')
 
 function Get-AndroidSdkRoot {
     # An override wins even when it is unconventional: the caller knows its own layout.

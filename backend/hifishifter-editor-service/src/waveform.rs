@@ -600,8 +600,8 @@ mod tests {
     #[test]
     fn file_url_encodes_windows_paths_and_spaces() {
         assert_eq!(
-            file_url(Path::new(r"C:\Users\Test User\波形 clip.svg")),
-            "file:///C:/Users/Test%20User/%E6%B3%A2%E5%BD%A2%20clip.svg"
+            file_url(Path::new(r"C:\Users\Sample User\波形 clip.svg")),
+            "file:///C:/Users/Sample%20User/%E6%B3%A2%E5%BD%A2%20clip.svg"
         );
         assert_eq!(
             file_url(Path::new(r"\\?\C:\wave form.svg")),

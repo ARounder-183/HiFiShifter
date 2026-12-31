@@ -2829,12 +2829,12 @@ mod tests {
             has_loop_token: true,
             is_loop: true,
             default_take: ReaperTake {
-                name: "Vocal-5-1.wav".to_string(),
+                name: "take.wav".to_string(),
                 s_offs: 0.0,
                 source: {
                     let mut src = ReaperSource::new();
                     src.source_type = "WAVE".to_string();
-                    src.file_path = "C:/missing/Vocal-5-1.wav".to_string();
+                    src.file_path = "C:/missing/take.wav".to_string();
                     Some(src)
                 },
                 ..ReaperTake::default()

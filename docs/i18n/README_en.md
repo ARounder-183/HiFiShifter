@@ -278,10 +278,10 @@ Fetching sources does not require live access to GitHub: as long as the sources 
 ```powershell
 # 1) Export a mirror on a machine with internet access (defaults to third_party/sdk-mirror, gitignored)
 .\scripts\setup\export-sdk-mirror.ps1
-#    Or write directly to a USB drive / network share: -MirrorDirectory E:\hfs-sdk-mirror
+#    Or write directly to a USB drive / network share: -MirrorDirectory <SDK_MIRROR_DIR>
 
 # 2) Point the offline machine at the mirror and build (HIFISHIFTER_OFFLINE=1 forbids all network fetches)
-$env:HIFISHIFTER_SDK_MIRROR = 'E:\hfs-sdk-mirror'
+$env:HIFISHIFTER_SDK_MIRROR = '<SDK_MIRROR_DIR>'
 $env:HIFISHIFTER_OFFLINE = '1'
 .\build.bat
 ```

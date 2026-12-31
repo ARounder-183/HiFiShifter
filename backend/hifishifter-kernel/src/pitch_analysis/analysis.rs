@@ -152,7 +152,7 @@ mod tests {
     /// （否则就是一条永远无法被满足的等待）。
     ///
     fn timeline(compose: bool) -> TimelineState {
-        timeline_with_source(compose, "C:/hifishifter-tests/analysis-gate/root.wav")
+        timeline_with_source(compose, "/hfs-tests/analysis-gate/root.wav")
     }
 
     /// 同 [`timeline`]，但可以指定源路径。
@@ -331,7 +331,7 @@ mod tests {
     fn a_root_whose_line_can_never_be_produced_stops_blocking_the_render() {
         let mut tl = timeline_with_source(
             true,
-            "C:/hifishifter-tests/analysis-gate/missing-source.wav",
+            "/hfs-tests/analysis-gate/missing-source.wav",
         );
         {
             let params = tl.params_by_root_track.get_mut("root").unwrap();

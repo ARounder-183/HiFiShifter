@@ -13,7 +13,7 @@ fn source_and_modification_host_ids_preserve_utf8_identity() {
     let guard = source.as_ffi(ApiGeneration::V2Final).unwrap();
     let modification = AudioModificationProperties::new(None, "mod-ascii").unwrap();
     let modification_guard = modification.as_ffi();
-    for text in ["E:\\音源\\ha.wav", "中文 ID 😀 组合e\u{301}"] {
+    for text in ["<media>/声源/ha.wav", "中文 ID 😀 组合e\u{301}"] {
         let id = CString::new(text).unwrap();
         // SAFETY: raw结构/嵌套name与id都有有效存储，声明尺寸来自真实生成的FFI guard。
         let mut raw = unsafe { std::ptr::read(guard.as_ref().as_ptr()) };

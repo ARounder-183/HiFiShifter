@@ -19,7 +19,7 @@
 - **构建前置**：每一条 `cargo` 命令前都必须先做这两件事，否则 `cl.exe` 会报 `D8050: cannot execute 'c1xx.dll'`（两种不同成因，症状相同）：
 
   ```powershell
-  cd E:\code\HiFiShifter\.worktrees\ara-plugin
+  cd <WORKTREE>
   . .\tools\msvc-env.ps1                                    # 必须点源
   $t = "$PWD\.build-tmp\cl"; New-Item -ItemType Directory -Force $t | Out-Null
   $env:TEMP = $t; $env:TMP = $t                             # 必须在 vcvars 之后
@@ -128,7 +128,7 @@ cd ..\hifishifter-plugin; cargo test --jobs 1 --offline 2>&1 | Select-String 'te
 - [ ] **Step 1: 查清三个 lock 的差异来源（不是"必须相同"）**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin\backend
+cd <WORKTREE>\backend
 (Get-FileHash src-tauri\Cargo.lock).Hash
 (Get-FileHash hifishifter-kernel\Cargo.lock).Hash
 (Get-FileHash hifishifter-plugin\Cargo.lock).Hash
@@ -197,7 +197,7 @@ members = ["src-tauri", "hifishifter-kernel", "hifishifter-plugin"]
 - [ ] **Step 4: 移动 lock 文件**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 git mv backend/src-tauri/Cargo.lock backend/Cargo.lock
 git rm --cached backend/hifishifter-kernel/Cargo.lock backend/hifishifter-plugin/Cargo.lock
 Remove-Item backend/hifishifter-kernel/Cargo.lock, backend/hifishifter-plugin/Cargo.lock
@@ -208,7 +208,7 @@ Remove-Item backend/hifishifter-kernel/Cargo.lock, backend/hifishifter-plugin/Ca
 - [ ] **Step 5: 验证 workspace 解析稳定（lock 不被改写）**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin\backend
+cd <WORKTREE>\backend
 . ..\tools\msvc-env.ps1
 $t = "$PWD\..\.build-tmp\cl"; New-Item -ItemType Directory -Force $t | Out-Null
 $env:TEMP = $t; $env:TMP = $t
@@ -244,7 +244,7 @@ Expected: `10 passed` / `11 passed` / `762 passed, 4 failed, 1 ignored` —— �
 - [ ] **Step 7: 提交**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 git add backend/Cargo.toml backend/Cargo.lock backend/hifishifter-kernel/Cargo.toml backend/hifishifter-plugin/Cargo.toml
 git commit -m "chore(ara): merge the backend crates into one workspace"
 ```
@@ -268,7 +268,7 @@ git commit -m "chore(ara): merge the backend crates into one workspace"
 - [ ] **Step 1: 目录化（零风险的第一步）**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin\backend\src-tauri\src
+cd <WORKTREE>\backend\src-tauri\src
 New-Item -ItemType Directory -Force state | Out-Null
 git mv state.rs state/original.rs
 ```
@@ -293,7 +293,7 @@ pub use original::*;
 - [ ] **Step 2: 跑测试，确认目录化没改变任何事**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin\backend
+cd <WORKTREE>\backend
 cargo test -p HiFiShifter --lib --jobs 1 --offline 2>&1 | Select-String 'test result:'
 ```
 
@@ -341,7 +341,7 @@ pub use model::*;
 - [ ] **Step 4: 跑测试，确认拆分仍是纯搬运**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin\backend
+cd <WORKTREE>\backend
 cargo test -p HiFiShifter --lib --jobs 1 --offline 2>&1 | Select-String 'test result:'
 ```
 
@@ -350,7 +350,7 @@ Expected: **仍是** `762 passed, 4 failed, 1 ignored`。少一个或多一个�
 - [ ] **Step 5: 钉住"model 里不出现 tauri"这条边界**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin\backend\src-tauri\src
+cd <WORKTREE>\backend\src-tauri\src
 Select-String -Path state\model.rs -Pattern 'tauri::'
 ```
 
@@ -359,7 +359,7 @@ Expected: **无输出**。若有，说明该项属于 `app.rs`，移过去。
 - [x] **Step 6: 提交**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 git add backend/src-tauri/src/state
 git commit -m "refactor(ara): split state into a pure model and the runtime container"
 ```
@@ -395,7 +395,7 @@ git commit -m "refactor(ara): split state into a pure model and the runtime cont
 - [ ] **Step 1: 搬 `time_stretch`（最叶的一块，先验证搬运配方）**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 git mv backend/src-tauri/src/audio/time_stretch.rs backend/hifishifter-kernel/src/time_stretch.rs
 ```
 
@@ -414,7 +414,7 @@ pub use hifishifter_kernel::time_stretch;
 - [ ] **Step 2: 跑测试，核对计数**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin\backend
+cd <WORKTREE>\backend
 cargo test -p hifishifter-kernel --offline 2>&1 | Select-String 'test result:'
 cargo test -p HiFiShifter --lib --jobs 1 --offline 2>&1 | Select-String 'test result:'
 ```
@@ -450,7 +450,7 @@ pub(crate) use hifishifter_kernel::metronome;
 cd ..\..\backend
 cargo test -p hifishifter-kernel --offline 2>&1 | Select-String 'test result:'
 cargo test -p HiFiShifter --lib --jobs 1 --offline 2>&1 | Select-String 'test result:'
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 git add backend/hifishifter-kernel/src/metronome.rs backend/hifishifter-kernel/src/lib.rs backend/src-tauri/src/audio_engine/mod.rs
 git commit -m "refactor(kernel): move metronome into the kernel crate"
 ```
@@ -507,7 +507,7 @@ Expected: 内核 `10 + N_model`，app `762 − N_model`，合计不变。
 - [ ] **Step 8: 提交**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 git add backend/hifishifter-kernel/src/state backend/hifishifter-kernel/src/lib.rs backend/src-tauri/src/state/mod.rs
 git commit -m "refactor(kernel): move the timeline data model into the kernel crate"
 ```
@@ -664,7 +664,7 @@ Expected: 内核 `+1`（`commands_are_send`），app 数字不变 —— 合并�
 - [ ] **Step 6: 提交**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 git add backend/hifishifter-kernel/src/engine_command.rs backend/hifishifter-kernel/src/lib.rs backend/src-tauri/src/audio_engine/types.rs backend/src-tauri/src/audio_engine/engine.rs
 git commit -m "refactor(kernel): move EngineCommand into the kernel and drop the app-handle variant"
 ```
@@ -837,7 +837,7 @@ Expected: 新增 3 条通过。
 - [ ] **Step 5: 提交**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 git add backend/hifishifter-kernel/src/host.rs backend/hifishifter-kernel/src/lib.rs
 git commit -m "feat(kernel): add the host-callback outlet for engine commands and pitch scheduling"
 ```
@@ -864,7 +864,7 @@ git commit -m "feat(kernel): add the host-callback outlet for engine commands an
 ```powershell
 # 重算内核闭包：从 mixdown 出发，整体排除设备层（audio_engine），
 # 目录型模块扫描其**全部**子文件（第一版脚本漏了这一点）。
-$src = 'E:\code\HiFiShifter\.worktrees\ara-plugin\backend\src-tauri\src'
+$src = '<WORKTREE>\backend\src-tauri\src'
 $files = @{}
 $lines = Get-Content (Join-Path $src 'lib.rs')
 for ($i = 0; $i -lt $lines.Count; $i++) {
@@ -927,7 +927,7 @@ Write-Output ("碰 tauri 的模块 = [{0}]" -f ($tauri -join ', '))
 - [ ] **Step 2: 运行并记录实测数字**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 pwsh -NoProfile -File .build-tmp\kernel-closure3.ps1 | Tee-Object -FilePath .build-tmp\kernel-closure3.out.txt
 ```
 
@@ -948,7 +948,7 @@ pwsh -NoProfile -File .build-tmp\kernel-closure3.ps1 | Tee-Object -FilePath .bui
 **固定配方**（对清单里每个模块执行一次；以 `render_key` 为例）：
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 
 # 1) 搬文件（目录型模块整个目录搬）
 git mv backend/src-tauri/src/render_key.rs backend/hifishifter-kernel/src/render_key.rs
@@ -964,7 +964,7 @@ cargo test -p hifishifter-kernel --offline 2>&1 | Select-String 'test result:'
 cargo test -p HiFiShifter --lib --jobs 1 --offline 2>&1 | Select-String 'test result:'
 
 # 5) 提交（只 add 这一个模块涉及的文件）
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 git add backend/hifishifter-kernel/src/render_key.rs backend/hifishifter-kernel/src/lib.rs backend/src-tauri/src/lib.rs
 git commit -m "refactor(kernel): move render_key into the kernel crate"
 ```
@@ -977,7 +977,7 @@ git commit -m "refactor(kernel): move render_key into the kernel crate"
 - [ ] **Step 5: 每搬完一批，核对总账**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin\backend
+cd <WORKTREE>\backend
 cargo test -p hifishifter-kernel --offline 2>&1 | Select-String 'test result:'
 cargo test -p HiFiShifter --lib --jobs 1 --offline 2>&1 | Select-String 'test result:'
 ```
@@ -1076,7 +1076,7 @@ Expected: `11 passed`（映射）+ `1 passed`（新守卫）。
 - [ ] **Step 5: 提交**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 git add backend/hifishifter-plugin/Cargo.toml backend/hifishifter-plugin/src backend/hifishifter-plugin/tests
 git commit -m "refactor(ara): make the plugin crate depend on the kernel only"
 ```
@@ -1185,7 +1185,7 @@ Expected: `vst3_exports` 通过，其余测试不回归。
 - [ ] **Step 5: 提交**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 git add backend/hifishifter-plugin/src/vst3 backend/hifishifter-plugin/src/lib.rs backend/hifishifter-plugin/Cargo.toml backend/hifishifter-plugin/tests/vst3_exports.rs
 git commit -m "feat(ara): productise the VST3 module shell from the probe"
 ```
@@ -1305,7 +1305,7 @@ Expected: 新测试通过；映射的 11 条与依赖守卫不回归。
 - [ ] **Step 5: 提交**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 git add backend/hifishifter-plugin/src/ara backend/hifishifter-plugin/src/lib.rs
 git commit -m "feat(ara): accumulate the ARA document model through the plugin traits"
 ```
@@ -1379,7 +1379,7 @@ fn the_summary_line_has_a_stable_shape() {
 - [x] **Step 3: 构建并部署到隔离 VST 目录**
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 . .\tools\msvc-env.ps1
 $t = "$PWD\.build-tmp\cl"; New-Item -ItemType Directory -Force $t | Out-Null
 $env:TEMP = $t; $env:TMP = $t
@@ -1388,7 +1388,7 @@ $env:ARA_SDK_DIR      = "$PWD\probe\ara\rust-path\.third-party\ARA_SDK"
 cd backend\hifishifter-plugin
 cargo build --jobs 1 --offline
 
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 Copy-Item backend\target\debug\hifishifter_plugin.dll probe\ara\vst3\HiFiShifter.vst3 -Force
 ```
 
@@ -1397,7 +1397,7 @@ Copy-Item backend\target\debug\hifishifter_plugin.dll probe\ara\vst3\HiFiShifter
 - [x] **Step 4: 在隔离实例里采集（铁律：先杀进程）**
 
 ```powershell
-$win = 'E:\code\HiFiShifter\.worktrees\ara-plugin'
+$win = '<WORKTREE>'
 $cfg = "$win\probe\ara\reaper-profile"
 
 # 1) 关掉所有 REAPER —— 单实例应用，不关会把脚本送进用户的工程
@@ -1413,7 +1413,7 @@ vstpath64=$win\probe\ara\vst3
 # 3) 启动（工作目录决定日志落点）
 $env:HIFISHIFTER_ARA_LOG = "$win\probe\ara\captures\task10-plugin.log"
 $env:HIFISHIFTER_ARA_MANUAL = '1'
-Start-Process -FilePath 'D:\Softwares\REAPER (x64)\reaper.exe' `
+Start-Process -FilePath '<REAPER_EXE>' `
   -ArgumentList @('-cfgfile', "$cfg\REAPER.ini", '-new', "$win\probe\ara\build_task10_probe.lua") `
   -WorkingDirectory "$win\probe\ara"
 Start-Sleep 40
@@ -1434,7 +1434,7 @@ Start-Sleep 40
 > 不足以断言宿主没有通知；已补齐更新/销毁回调，见 `probe/ara/rust-path/FINDINGS.md` §8。
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 git add backend/hifishifter-plugin/src/ara/mod.rs probe/ara/build_task10_probe.lua probe/ara/captures/task10-plugin.log probe/ara/rust-path/FINDINGS.md
 git commit -m "feat(ara): map the live ARA document and log the timeline summary"
 ```
@@ -1504,7 +1504,7 @@ durationInModificationTime != durationInPlaybackTime
 > 明确为归一化记录而非全模型 dump。宿主是否在输出之外处理倒放纳入 Phase 3 先导验证。
 
 ```powershell
-cd E:\code\HiFiShifter\.worktrees\ara-plugin
+cd <WORKTREE>
 git add backend/hifishifter-plugin/src/ara/model.rs probe/ara/captures/task11-stretch-reverse.json probe/ara/captures/task11-FINDINGS.md probe/ara/EXECUTION-LEDGER.md
 git commit -m "probe(ara): close out the host-level stretch and reverse observations"
 ```

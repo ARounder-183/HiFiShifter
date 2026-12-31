@@ -278,10 +278,10 @@ npm --prefix frontend ci
 ```powershell
 # 1) 네트워크에 연결된 머신에서 미러 내보내기(기본 third_party/sdk-mirror, gitignore 대상)
 .\scripts\setup\export-sdk-mirror.ps1
-#    USB 메모리 / 네트워크 공유에 직접 기록: -MirrorDirectory E:\hfs-sdk-mirror
+#    USB 메모리 / 네트워크 공유에 직접 기록: -MirrorDirectory <SDK_MIRROR_DIR>
 
 # 2) 오프라인 머신에서 미러를 지정해 빌드(HIFISHIFTER_OFFLINE=1은 가져오기 단계의 모든 네트워크 접근을 금지)
-$env:HIFISHIFTER_SDK_MIRROR = 'E:\hfs-sdk-mirror'
+$env:HIFISHIFTER_SDK_MIRROR = '<SDK_MIRROR_DIR>'
 $env:HIFISHIFTER_OFFLINE = '1'
 .\build.bat
 ```

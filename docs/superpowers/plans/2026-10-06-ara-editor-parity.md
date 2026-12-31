@@ -40,7 +40,7 @@
 ## 批次 5：统一交付
 
 - [ ] 单次集中定向检查：多选、多轨、相同源重叠、非网格边界、剪切后粘贴、失败/租约。
-- [x] 同源 Release 构建 `editor-parity-01`，REAPER 退出后整包安装 `D:\VST\HiFiShifter.vst3`，35文件/ SHA256 零差异并保留旧包备份。
+- [x] 同源 Release 构建 `editor-parity-01`，REAPER 退出后整包安装 `<VST3_DIR>\HiFiShifter.vst3`，35文件/ SHA256 零差异并保留旧包备份。
 - [ ] 集中原 GUI 验收：复制粘贴及常用编辑、参数连续显示、Undo/Redo、声音、保存冷重开（当前仅完成扫描加载 smoke，未做交互验收）。
 - [ ] 更新交接和 ledger，说明实际通过范围与剩余限制；不自动 push。
 

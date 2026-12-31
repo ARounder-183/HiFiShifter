@@ -1569,11 +1569,11 @@ mod tests {
             "ok": true,
             "metrics": { "clipped_samples": 0 },
             "local_file": true,
-            "output_wav_path": "C:/tmp/预览/preview.wav",
+            "output_wav_path": "/tmp/preview/preview.wav",
             "audio_base64": "UklGRg==",
             "groups": [
-                { "group_id": "reference", "audio_base64": "UklGRg==", "path": "C:/tmp/预览/01.wav" },
-                { "group_id": "C1", "path": "C:/tmp/预览/02.wav" }
+                { "group_id": "reference", "audio_base64": "UklGRg==", "path": "/tmp/preview/01.wav" },
+                { "group_id": "C1", "path": "/tmp/preview/02.wav" }
             ],
             "workspace": { "request_id": "r1", "audio_base64": "UklGRg==" }
         }));
@@ -1584,7 +1584,7 @@ mod tests {
         assert!(structured["groups"][0].get("audio_base64").is_none());
         assert!(structured["workspace"].get("audio_base64").is_none());
         assert_eq!(structured["local_file"], true);
-        assert_eq!(structured["output_wav_path"], "C:/tmp/预览/preview.wav");
+        assert_eq!(structured["output_wav_path"], "/tmp/preview/preview.wav");
         assert!(result
             .content
             .iter()

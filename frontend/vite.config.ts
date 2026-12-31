@@ -103,6 +103,9 @@ export default defineConfig(({ mode }) => ({
         // Tauri 桌面应用：资源从本地磁盘加载，主窗口 chunk 体积对首屏无网络成本。
         // vendor 已按库拆分（react/redux/radix-ui/icons/tauri）；主 chunk 为应用代码本身。
         chunkSizeWarningLimit: 1000,
+        // 不产出 .map：Vite 默认已关闭，这里显式钉住，避免构建机绝对路径
+        // 通过 source map 的 sources / sourcesContent 泄漏到发行产物。
+        sourcemap: false,
     },
     server: {
         port: 5173,

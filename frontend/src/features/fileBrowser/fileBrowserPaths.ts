@@ -36,7 +36,7 @@ export function parentDirOf(path: string): string | null {
 /**
  * 常用位置的显示名：取路径最后一段；盘符根显示成 `C:`；「计算机」用传入的本地化名。
  *
- * 【为什么不用整条路径】菜单里放 `D:\Projects\HiFiShifter\assets\audio\takes` 会把
+ * 【为什么不用整条路径】菜单里放 `<drive>:\projects\my-app\assets\audio\takes` 会把
  * 菜单撑得比屏幕宽，而真正用来辨认的往往只是最后一段。完整路径走 tooltip。
  *
  * @param computerLabel 「计算机」层的本地化名称（由调用方从 i18n 取）。

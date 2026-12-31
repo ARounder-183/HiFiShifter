@@ -1082,10 +1082,10 @@ mod tests {
         .expect("root track");
         timeline.clips = serde_json::from_value(serde_json::json!([
             {"id":"ara-item-a","track_id":"root","name":"a","start_sec":0.0,
-             "length_sec":1.0,"source_path":"C:/hifishifter-tests/params/take.wav",
+             "length_sec":1.0,"source_path":"/hfs-tests/params/take.wav",
              "takes":[{"id":"ta","source_start_sec":0.0,"source_end_sec":1.0}]},
             {"id":"ara-item-b","track_id":"root","name":"b","start_sec":1.0,
-             "length_sec":1.0,"source_path":"C:/hifishifter-tests/params/take.wav",
+             "length_sec":1.0,"source_path":"/hfs-tests/params/take.wav",
              "takes":[{"id":"tb","source_start_sec":1.0,"source_end_sec":2.0}]}
         ]))
         .expect("clips");

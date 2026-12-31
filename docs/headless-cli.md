@@ -6,14 +6,14 @@ Agent 入口：先运行 `hifs guide agent`。它是与当前二进制同版本�
 
 ## 5 分钟：第一条脚本
 
-前提：`hifs` 已在 PATH 中（见「安装与 PATH」），有一段人声 `D:/in/voice.wav`，模型库已安装。
+前提：`hifs` 已在 PATH 中（见「安装与 PATH」），有一段人声 `<WORK>/in/voice.wav`，模型库已安装。
 
 只处理一个音频文件（不需要先建工程）：用 `hifs flow run <FLOW> --input <INPUT> --output <OUTPUT>` 直接跑内置 flow，或用 `--step` 内联自定义步骤、用 `.hifs` 文件保存固定流程。先运行 `hifs flow list`；完整示例与包装脚本见 [脚本指南](headless-scripting.md)（`hifs guide scripting`）。
 
 PowerShell：
 
 ```powershell model-required
-$work = "D:/work/voice"
+$work = "<WORK>/voice"
 New-Item -ItemType Directory -Force $work | Out-Null
 
 # 1) 新建工程
@@ -23,7 +23,7 @@ hifs project new "$work/voice.hshp" --name voice --bpm 120 --project-sec 30
 @'
 [
   { "kind": "create_track", "client_id": "voice", "name": "Voice", "compose_enabled": true },
-  { "kind": "import_clip", "client_id": "clip", "track_id": "voice", "path": "D:/in/voice.wav", "start_sec": 0 },
+  { "kind": "import_clip", "client_id": "clip", "track_id": "voice", "path": "<WORK>/in/voice.wav", "start_sec": 0 },
   { "kind": "transform_curve", "track_id": "voice", "param": "pitch", "start_sec": 0, "end_sec": 10,
     "transform": { "mode": "flatten_to_note", "target_midi": 60 } }
 ]
@@ -386,7 +386,7 @@ hifs --version      # clap 文本
   "schema": "hifs-headless/1",
   "ok": true,
   "command": "query",
-  "project": { "path": "D:/work/song.hshp", "revision": "hifs1:0123456789abcdef" },
+  "project": { "path": "<WORK>/song.hshp", "revision": "hifs1:0123456789abcdef" },
   "result": { "ok": true, "data": {}, "revision": "hifs1:0123456789abcdef" },
   "warnings": [],
   "elapsed_ms": 12
@@ -489,13 +489,13 @@ hifs --version      # clap 文本
 ```json fixture
 {
   "schema": "hifs-headless-batch/1",
-  "workspace": "D:/work/flatten-out",
+  "workspace": "<WORK>/flatten-out",
   "defaults": { "overwrite": false, "sample_rate": 44100 },
   "jobs": [
     {
       "id": "clip-01",
       "project": { "kind": "scratch", "name": "clip-01" },
-      "input_audio": "D:/in/clip-01.wav",
+      "input_audio": "<WORK>/in/clip-01.wav",
       "steps": [
         {
           "tool": "hfs_edit",
@@ -515,7 +515,7 @@ hifs --version      # clap 文本
 ```
 
 ```text model-required
-hifs batch flatten.json --jobs 2 --report D:/work/flatten.report.json
+hifs batch flatten.json --jobs 2 --report <WORK>/flatten.report.json
 hifs verify flatten.report.json
 ```
 

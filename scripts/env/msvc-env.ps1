@@ -35,6 +35,7 @@ $ErrorActionPreference = 'Stop'
 # different value) and because opusic-sys' own ninja probe has to be neutralised, which is
 # not something a single assignment can do. See that file's header for the full incident.
 . (Join-Path $PSScriptRoot 'native-toolchain.ps1')
+. (Join-Path $PSScriptRoot 'build-sanitize.ps1')
 
 function Import-MsvcEnvironment {
     # Idempotent: when dot-sourced inside a VS developer command prompt, or dot-sourced

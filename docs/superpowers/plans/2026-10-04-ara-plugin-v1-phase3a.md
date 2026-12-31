@@ -16,7 +16,7 @@
 实现；Task15实际WAV正常/裁切PASS，但倒放FAIL（输出为正放）。当前源码仅有限检查点，
 不开始Phase3b/4/5。见 `probe/ara/captures/phase3a-FINDINGS.md`，不能把下面未测项勾成通过。
 
-- worktree `E:\code\HiFiShifter\.worktrees\ara-plugin`；分支 `codex/ara-plugin`，不动主工作区。
+- worktree `<WORKTREE>`；分支 `codex/ara-plugin`，不动主工作区。
 - **绝不 push**；**绝不用 `git add -A`**；仅本地逐路径提交。
 - 中文文件头、关键函数中文 doc 注释；不改 app、frontend，不修四条既有 `/tmp` 失败。
 - SDK 检出不得更改/重克隆；第三方补丁只在 `backend/third-party`，同步补丁说明。
@@ -33,7 +33,7 @@
 每个执行 cargo 的 PowerShell 都先运行：
 
 ```powershell
-Set-Location E:\code\HiFiShifter\.worktrees\ara-plugin
+Set-Location <WORKTREE>
 $ErrorActionPreference = 'Stop'
 . .\tools\msvc-env.ps1
 $araBuildTemp = "$PWD\.build-tmp\cl"
@@ -251,7 +251,7 @@ Lua 沿 Task 10/11 的流程插插件；夹具前半/后半用不同幅度与脉
 $araProbeRoot = "$PWD\probe\ara"
 Copy-Item backend\target\debug\hifishifter_plugin.dll "$araProbeRoot\vst3\HiFiShifter.vst3" -Force
 $env:HIFISHIFTER_ARA_LOG = "$araProbeRoot\captures\phase3a-plugin.log"
-Start-Process -FilePath 'D:\Softwares\REAPER (x64)\reaper.exe' -WindowStyle Hidden `
+Start-Process -FilePath '<REAPER_EXE>' -WindowStyle Hidden `
   -ArgumentList @('-cfgfile', "$araProbeRoot\reaper-profile\task10-clean\REAPER.ini", '-new', "$araProbeRoot\build_phase3a_probe.lua") `
   -WorkingDirectory $araProbeRoot
 ```

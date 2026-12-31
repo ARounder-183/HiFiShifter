@@ -1,7 +1,7 @@
 # ARA 插件交付与验收记录
 
 中文交付记录，2026-10-05。当前分支为 `feature/ara-plugin`，开发工作区为
-`E:\code\HiFiShifter\.worktrees\ara-plugin`；主工作区 `develop` 未修改。
+`<WORKTREE>`；主工作区 `develop` 未修改。
 
 ## 验收结论
 

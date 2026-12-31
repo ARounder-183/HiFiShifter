@@ -2442,7 +2442,7 @@ mod tests {
         let identity = ClipContentIdentity::for_ara_source("source-1");
         // 文档视图：源是物化分析副本，几何是工程位置。
         let document = key_clip(
-            Some("C:/pcm/hfs-ui-1-1-/sources/source-aaa.wav"),
+            Some("/pcm/hfs-ui-1-1-/sources/source-aaa.wav"),
             Some(identity.clone()),
         );
         // 渲染视图：同一个内容，但源字段是 ARA 的 persistentID，且几何被置成局部零点。

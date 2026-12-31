@@ -237,7 +237,10 @@ fn vocoder_model_filename() -> &'static str {
 }
 
 fn default_model_dir_guess() -> Option<PathBuf> {
-    // 开发环境：模型位于 CARGO_MANIFEST_DIR/resources/models/nsf_hifigan/
+    // 开发态才推断编译树路径；发行产物绝不烘进构建机绝对路径（构建路径脱敏）。
+    if !cfg!(debug_assertions) {
+        return None;
+    }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let p = manifest
         .join("resources")

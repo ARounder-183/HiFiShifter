@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- 仅worktree `E:\code\HiFiShifter\.worktrees\ara-plugin`，`codex/ara-plugin`；不push，不git add -A。
+- 仅worktree `<WORKTREE>`，`codex/ara-plugin`；不push，不git add -A。
 - 不改SDK/registry源，不修四条Windows/tmp失败；中文文件头/关键函数doc。
 - Windows x64，44100/48000，mono/stereo，每源<=30秒；倒放不支持，stretch/fades暂不承诺。
 - process/setProcessing无锁等待、无分配/释放大缓冲、无IO/reader/推理。

@@ -278,10 +278,10 @@ npm --prefix frontend ci
 ```powershell
 # 1) ネットワークに接続できるマシンでミラーを書き出す（既定 third_party/sdk-mirror、gitignore 対象）
 .\scripts\setup\export-sdk-mirror.ps1
-#    USB メモリ / ネットワーク共有へ直接書き出す場合：-MirrorDirectory E:\hfs-sdk-mirror
+#    USB メモリ / ネットワーク共有へ直接書き出す場合：-MirrorDirectory <SDK_MIRROR_DIR>
 
 # 2) オフラインのマシンでミラーを指定してビルド（HIFISHIFTER_OFFLINE=1 で取得時の通信をすべて禁止）
-$env:HIFISHIFTER_SDK_MIRROR = 'E:\hfs-sdk-mirror'
+$env:HIFISHIFTER_SDK_MIRROR = '<SDK_MIRROR_DIR>'
 $env:HIFISHIFTER_OFFLINE = '1'
 .\build.bat
 ```

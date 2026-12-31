@@ -1404,7 +1404,7 @@ mod tests {
             r#"{
                 "documentName": "session",
                 "audioSources": [
-                    { "persistentID": "C:/media/Vocal-5-1.wav", "name": "vocal",
+                    { "persistentID": "C:/media/take.wav", "name": "vocal",
                       "sampleRate": 48000.0, "sampleCount": 1526332,
                       "durationSeconds": 31.798583333333334, "channelCount": 2,
                       "sampleAccessEnabled": true }
@@ -1415,10 +1415,10 @@ mod tests {
                     ] }
                 ],
                 "audioModifications": [
-                    { "persistentID": "mod-1", "audioSourcePersistentID": "C:/media/Vocal-5-1.wav" }
+                    { "persistentID": "mod-1", "audioSourcePersistentID": "C:/media/take.wav" }
                 ],
                 "playbackRegions": [
-                    { "name": "vocal", "audioSourcePersistentID": "C:/media/Vocal-5-1.wav",
+                    { "name": "vocal", "audioSourcePersistentID": "C:/media/take.wav",
                       "audioModificationPersistentID": "mod-1", "regionSequenceIndex": 0,
                       "startInModificationTime": 0.0, "durationInModificationTime": 34.610703,
                       "startInPlaybackTime": 0.0, "durationInPlaybackTime": 34.610703 }
@@ -1439,7 +1439,7 @@ mod tests {
             {
                 "documentName": "session",
                 "audioSources": [
-                    { "persistentID": "C:/media/Vocal-5-1.wav", "name": "vocal",
+                    { "persistentID": "C:/media/take.wav", "name": "vocal",
                       "sampleRate": 48000.0, "sampleCount": 1526332,
                       "durationSeconds": 31.798583333333334, "channelCount": 2,
                       "sampleAccessEnabled": true }
@@ -1450,38 +1450,38 @@ mod tests {
                     ] }
                 ],
                 "audioModifications": [
-                    { "persistentID": "mod-1", "audioSourcePersistentID": "C:/media/Vocal-5-1.wav" }
+                    { "persistentID": "mod-1", "audioSourcePersistentID": "C:/media/take.wav" }
                 ],
                 "playbackRegions": [
-                    { "name": "s10", "audioSourcePersistentID": "C:/media/Vocal-5-1.wav",
+                    { "name": "s10", "audioSourcePersistentID": "C:/media/take.wav",
                       "audioModificationPersistentID": "mod-1", "regionSequenceIndex": 0,
                       "startInModificationTime": 10.0, "durationInModificationTime": 24.610703,
                       "startInPlaybackTime": 10.0, "durationInPlaybackTime": 24.610703 },
-                    { "name": "s16", "audioSourcePersistentID": "C:/media/Vocal-5-1.wav",
+                    { "name": "s16", "audioSourcePersistentID": "C:/media/take.wav",
                       "audioModificationPersistentID": "mod-1", "regionSequenceIndex": 0,
                       "startInModificationTime": 16.0, "durationInModificationTime": 18.610703,
                       "startInPlaybackTime": 16.0, "durationInPlaybackTime": 18.610703 },
-                    { "name": "s20", "audioSourcePersistentID": "C:/media/Vocal-5-1.wav",
+                    { "name": "s20", "audioSourcePersistentID": "C:/media/take.wav",
                       "audioModificationPersistentID": "mod-1", "regionSequenceIndex": 0,
                       "startInModificationTime": 20.0, "durationInModificationTime": 14.610703,
                       "startInPlaybackTime": 20.0, "durationInPlaybackTime": 14.610703 },
-                    { "name": "s22", "audioSourcePersistentID": "C:/media/Vocal-5-1.wav",
+                    { "name": "s22", "audioSourcePersistentID": "C:/media/take.wav",
                       "audioModificationPersistentID": "mod-1", "regionSequenceIndex": 0,
                       "startInModificationTime": 22.0, "durationInModificationTime": 12.610703,
                       "startInPlaybackTime": 22.0, "durationInPlaybackTime": 12.610703 },
-                    { "name": "s26", "audioSourcePersistentID": "C:/media/Vocal-5-1.wav",
+                    { "name": "s26", "audioSourcePersistentID": "C:/media/take.wav",
                       "audioModificationPersistentID": "mod-1", "regionSequenceIndex": 0,
                       "startInModificationTime": 26.0, "durationInModificationTime": 8.610703,
                       "startInPlaybackTime": 26.0, "durationInPlaybackTime": 8.610703 },
-                    { "name": "s28", "audioSourcePersistentID": "C:/media/Vocal-5-1.wav",
+                    { "name": "s28", "audioSourcePersistentID": "C:/media/take.wav",
                       "audioModificationPersistentID": "mod-1", "regionSequenceIndex": 0,
                       "startInModificationTime": 28.0, "durationInModificationTime": 6.610703,
                       "startInPlaybackTime": 28.0, "durationInPlaybackTime": 6.610703 },
-                    { "name": "s30", "audioSourcePersistentID": "C:/media/Vocal-5-1.wav",
+                    { "name": "s30", "audioSourcePersistentID": "C:/media/take.wav",
                       "audioModificationPersistentID": "mod-1", "regionSequenceIndex": 0,
                       "startInModificationTime": 30.0, "durationInModificationTime": 4.610703,
                       "startInPlaybackTime": 30.0, "durationInPlaybackTime": 4.610703 },
-                    { "name": "s32", "audioSourcePersistentID": "C:/media/Vocal-5-1.wav",
+                    { "name": "s32", "audioSourcePersistentID": "C:/media/take.wav",
                       "audioModificationPersistentID": "mod-1", "regionSequenceIndex": 0,
                       "startInModificationTime": 32.0, "durationInModificationTime": 2.610703,
                       "startInPlaybackTime": 32.0, "durationInPlaybackTime": 2.610703 }
