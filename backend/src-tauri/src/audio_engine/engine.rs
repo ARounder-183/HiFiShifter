@@ -143,6 +143,9 @@ pub struct AudioEngine {
     target: Arc<Mutex<Option<String>>>,
     base_frames: Arc<AtomicU64>,
     position_frames: Arc<AtomicU64>,
+    /// 最近一次起播的绝对帧（worker 按命令序解析，停止 / 暂停后保留）。
+    /// 这是「停止回到最后一次起播位置」的唯一权威；IPC 线程的估计值不可信。
+    play_start_frames: Arc<AtomicU64>,
     duration_frames: Arc<AtomicU64>,
     sample_rate: Arc<AtomicU32>,
     /// worker 线程已把 sample_rate 初始化为输出设备真实值的标志。
@@ -169,6 +172,7 @@ impl Clone for AudioEngine {
             target: self.target.clone(),
             base_frames: self.base_frames.clone(),
             position_frames: self.position_frames.clone(),
+            play_start_frames: self.play_start_frames.clone(),
             duration_frames: self.duration_frames.clone(),
             sample_rate: self.sample_rate.clone(),
             worker_ready: self.worker_ready.clone(),
@@ -220,6 +224,7 @@ impl AudioEngine {
         let target = Arc::new(Mutex::new(None));
         let base_frames = Arc::new(AtomicU64::new(0));
         let position_frames = Arc::new(AtomicU64::new(0));
+        let play_start_frames = Arc::new(AtomicU64::new(0));
         let duration_frames = Arc::new(AtomicU64::new(0));
         let sample_rate = Arc::new(AtomicU32::new(44100));
         let worker_ready = Arc::new(AtomicBool::new(false));
@@ -256,6 +261,7 @@ impl AudioEngine {
         let target_thread = target.clone();
         let base_frames_thread = base_frames.clone();
         let position_frames_thread = position_frames.clone();
+        let play_start_frames_thread = play_start_frames.clone();
         let duration_frames_thread = duration_frames.clone();
         let sample_rate_thread = sample_rate.clone();
         let worker_ready_thread = worker_ready.clone();
@@ -769,6 +775,7 @@ impl AudioEngine {
                     target: &target_thread,
                     base_frames: &base_frames_thread,
                     position_frames: &position_frames_thread,
+                    play_start_frames: &play_start_frames_thread,
                     duration_frames: &duration_frames_thread,
                     snapshot: &snapshot_for_thread,
                     live_gain: &live_gain_for_thread,
@@ -952,6 +959,7 @@ impl AudioEngine {
             target,
             base_frames,
             position_frames,
+            play_start_frames,
             duration_frames,
             sample_rate,
             worker_ready,
@@ -1096,6 +1104,7 @@ impl AudioEngine {
         let sr = self.sample_rate.load(Ordering::Relaxed).max(1);
         let base = self.base_frames.load(Ordering::Relaxed);
         let pos = self.position_frames.load(Ordering::Relaxed);
+        let play_start = self.play_start_frames.load(Ordering::Relaxed);
         let dur = self.duration_frames.load(Ordering::Relaxed);
         AudioEngineStateSnapshot {
             is_playing: self.is_playing(),
@@ -1109,6 +1118,7 @@ impl AudioEngine {
                 .clone(),
             base_sec: base as f64 / sr as f64,
             position_sec: pos as f64 / sr as f64,
+            play_start_sec: play_start as f64 / sr as f64,
             duration_sec: dur as f64 / sr as f64,
         }
     }
@@ -1264,6 +1274,7 @@ struct EngineWorkerState<'a> {
     target: &'a Arc<Mutex<Option<String>>>,
     base_frames: &'a Arc<AtomicU64>,
     position_frames: &'a Arc<AtomicU64>,
+    play_start_frames: &'a Arc<AtomicU64>,
     duration_frames: &'a Arc<AtomicU64>,
     snapshot: &'a Arc<ArcSwap<EngineSnapshot>>,
     live_gain: &'a Arc<ArcSwap<LiveGainFrame>>,
@@ -1353,6 +1364,8 @@ fn handle_play_from(s: &mut EngineWorkerState, sec: Option<f64>) {
     let frame = (sec * s.sr as f64).round().max(0.0) as u64;
     s.base_frames.store(0, Ordering::Relaxed);
     s.position_frames.store(frame, Ordering::Relaxed);
+    // 权威起播点：worker 已按命令序应用完此前所有 SeekSec / UpdateTimeline。
+    s.play_start_frames.store(frame, Ordering::Relaxed);
     s.is_playing.store(true, Ordering::Relaxed);
     s.play_start_wait.store(false, Ordering::Relaxed);
     *s.target.lock().unwrap_or_else(|e| e.into_inner()) = Some("original".to_string());
@@ -1538,6 +1551,11 @@ fn handle_seek_sec(s: &mut EngineWorkerState, sec: f64) {
     // Timeline playback reports absolute position via position_frames.
     s.base_frames.store(0, Ordering::Relaxed);
     s.position_frames.store(frame, Ordering::Relaxed);
+    // 播放中 seek = 在该点重新起播（与前端 seekPlayhead.fulfilled 的锚点语义一致）；
+    // 停止态 seek 只移动光标，不改写下一次起播点的锚。
+    if s.is_playing.load(Ordering::Relaxed) {
+        s.play_start_frames.store(frame, Ordering::Relaxed);
+    }
 }
 
 fn handle_set_playing(s: &mut EngineWorkerState, playing: bool, target: Option<String>) {
@@ -3051,6 +3069,7 @@ mod tests {
         let target = Arc::new(Mutex::new(None));
         let base_frames = Arc::new(AtomicU64::new(0));
         let position_frames = Arc::new(AtomicU64::new(0));
+        let play_start_frames = Arc::new(AtomicU64::new(0));
         let duration_frames = Arc::new(AtomicU64::new(0));
         let meter_state = Arc::new(Mutex::new(HashMap::new()));
         let meter_generation = Arc::new(AtomicU64::new(0));
@@ -3070,6 +3089,7 @@ mod tests {
             target: &target,
             base_frames: &base_frames,
             position_frames: &position_frames,
+            play_start_frames: &play_start_frames,
             duration_frames: &duration_frames,
             snapshot: &snapshot,
             live_gain: &live_gain,
@@ -3126,6 +3146,7 @@ mod tests {
         let target = Arc::new(Mutex::new(None));
         let base_frames = Arc::new(AtomicU64::new(0));
         let position_frames = Arc::new(AtomicU64::new(0));
+        let play_start_frames = Arc::new(AtomicU64::new(0));
         let duration_frames = Arc::new(AtomicU64::new(0));
         let meter_state = Arc::new(Mutex::new(HashMap::new()));
         let meter_generation = Arc::new(AtomicU64::new(0));
@@ -3145,6 +3166,7 @@ mod tests {
             target: &target,
             base_frames: &base_frames,
             position_frames: &position_frames,
+            play_start_frames: &play_start_frames,
             duration_frames: &duration_frames,
             snapshot: &snapshot,
             live_gain: &live_gain,
@@ -3193,6 +3215,93 @@ mod tests {
         assert_eq!(worker.position_frames.load(Ordering::Relaxed), 700_000);
     }
 
+    /// 起播点是 worker 按命令序解析出的绝对帧，且在停止 / 暂停 / 停止态 seek 后保留。
+    ///
+    /// 【为什么这条是回归锚点】前端的「停止回到最后一次起播位置」完全依赖这个
+    /// 值；此前它来自 IPC 线程对 target 的门控估计，停止态起播恒为 0。
+    #[test]
+    fn play_start_frames_tracks_the_worker_resolved_start_and_survives_stop() {
+        let sample_rate = 48_000;
+        let (engine_tx, _engine_rx) = mpsc::channel::<EngineCommand>();
+        let (stretch_tx, _stretch_rx) = mpsc::channel();
+        let resources = ResourceManager::new(engine_tx.clone());
+        let cache = resources.cache().clone();
+        let stretch_cache = Arc::new(Mutex::new(ByteBudgetCache::new(8, u64::MAX)));
+        let stretch_inflight = Arc::new(Mutex::new(HashSet::new()));
+        let snapshot = Arc::new(ArcSwap::from_pointee(EngineSnapshot::empty(sample_rate)));
+        let is_playing = Arc::new(AtomicBool::new(false));
+        let play_start_wait = Arc::new(AtomicBool::new(false));
+        let target = Arc::new(Mutex::new(None));
+        let base_frames = Arc::new(AtomicU64::new(0));
+        let position_frames = Arc::new(AtomicU64::new(0));
+        let play_start_frames = Arc::new(AtomicU64::new(0));
+        let duration_frames = Arc::new(AtomicU64::new(0));
+        let meter_state = Arc::new(Mutex::new(HashMap::new()));
+        let meter_generation = Arc::new(AtomicU64::new(0));
+        let mut last_timeline = None;
+        let mut last_play_file = None;
+        let mut retired_snapshots = RetirementKeeper::<Arc<EngineSnapshot>>::new(3);
+        let live_gain = Arc::new(ArcSwap::from_pointee(LiveGainFrame::empty(Arc::new(
+            EngineSnapshot::empty(sample_rate),
+        ))));
+        let mut live_gain_targets = None;
+        let mut retired_live_gains = RetirementKeeper::<Arc<LiveGainFrame>>::new(3);
+
+        let mut worker = EngineWorkerState {
+            sr: sample_rate,
+            is_playing: &is_playing,
+            play_start_wait: &play_start_wait,
+            target: &target,
+            base_frames: &base_frames,
+            position_frames: &position_frames,
+            play_start_frames: &play_start_frames,
+            duration_frames: &duration_frames,
+            snapshot: &snapshot,
+            live_gain: &live_gain,
+            live_gain_targets: &mut live_gain_targets,
+            retired_live_gains: &mut retired_live_gains,
+            cache: &cache,
+            stretch_cache: &stretch_cache,
+            stretch_inflight: &stretch_inflight,
+            stretch_tx: &stretch_tx,
+            resources: &resources,
+            tx: &engine_tx,
+            last_timeline: &mut last_timeline,
+            last_play_file: &mut last_play_file,
+            retired_snapshots: &mut retired_snapshots,
+            app_handle: None,
+            meter_state: &meter_state,
+            meter_generation: &meter_generation,
+        };
+
+        // 显式起播点：12.5s @ 48kHz = 600_000 帧。
+        handle_play_from(&mut worker, Some(12.5));
+        assert_eq!(play_start_frames.load(Ordering::Relaxed), 600_000);
+        assert_eq!(position_frames.load(Ordering::Relaxed), 600_000);
+
+        // 播放推进后暂停 / 停止：anchor 必须保留 12.5s。
+        position_frames.store(700_000, Ordering::Relaxed);
+        handle_stop(&mut worker);
+        assert_eq!(play_start_frames.load(Ordering::Relaxed), 600_000);
+
+        // 停止态 seek 只移动光标，不改写 anchor。
+        handle_seek_sec(&mut worker, 20.0);
+        assert_eq!(play_start_frames.load(Ordering::Relaxed), 600_000);
+
+        // 播放中 seek = 在该点重新起播 → anchor 更新。
+        handle_set_playing(&mut worker, true, Some("original".to_string()));
+        handle_seek_sec(&mut worker, 30.0);
+        assert_eq!(play_start_frames.load(Ordering::Relaxed), 1_440_000);
+
+        // sec = None 从当前位置（30s）起播 → anchor 就是该位置；
+        // 停止后的下一次起播也照此解析，锚点与真实起播点不再分裂。
+        handle_stop(&mut worker);
+        position_frames.store(900_000, Ordering::Relaxed);
+        handle_play_from(&mut worker, None);
+        assert_eq!(play_start_frames.load(Ordering::Relaxed), 900_000);
+        assert_eq!(position_frames.load(Ordering::Relaxed), 900_000);
+    }
+
     /// 文件预览的停止仍然归零：它的位置不是工程时间轴上的坐标。
     #[test]
     fn stop_resets_a_file_preview_position() {
@@ -3208,6 +3317,7 @@ mod tests {
         let target = Arc::new(Mutex::new(None));
         let base_frames = Arc::new(AtomicU64::new(44_100));
         let position_frames = Arc::new(AtomicU64::new(22_050));
+        let play_start_frames = Arc::new(AtomicU64::new(0));
         let duration_frames = Arc::new(AtomicU64::new(0));
         let meter_state = Arc::new(Mutex::new(HashMap::new()));
         let meter_generation = Arc::new(AtomicU64::new(0));
@@ -3231,6 +3341,7 @@ mod tests {
             target: &target,
             base_frames: &base_frames,
             position_frames: &position_frames,
+            play_start_frames: &play_start_frames,
             duration_frames: &duration_frames,
             snapshot: &snapshot,
             live_gain: &live_gain,
@@ -3277,6 +3388,7 @@ mod tests {
         let target = Arc::new(Mutex::new(None));
         let base_frames = Arc::new(AtomicU64::new(0));
         let position_frames = Arc::new(AtomicU64::new(0));
+        let play_start_frames = Arc::new(AtomicU64::new(0));
         let duration_frames = Arc::new(AtomicU64::new(0));
         let meter_state = Arc::new(Mutex::new(HashMap::new()));
         let meter_generation = Arc::new(AtomicU64::new(0));
@@ -3296,6 +3408,7 @@ mod tests {
             target: &target,
             base_frames: &base_frames,
             position_frames: &position_frames,
+            play_start_frames: &play_start_frames,
             duration_frames: &duration_frames,
             snapshot: &snapshot,
             live_gain: &live_gain,

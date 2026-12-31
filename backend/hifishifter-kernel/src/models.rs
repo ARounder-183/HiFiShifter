@@ -715,6 +715,8 @@ pub struct PlaybackStatePayload {
     pub target: Option<String>,
     pub base_sec: f64,
     pub position_sec: f64,
+    /// 最近一次起播点（worker 按命令序解析，停止 / 暂停后保留）。
+    pub play_start_sec: f64,
     pub duration_sec: f64,
 }
 

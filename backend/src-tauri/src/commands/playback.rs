@@ -276,6 +276,20 @@ fn resolve_play_start_sec(engine_position_sec: f64) -> f64 {
     }
 }
 
+/// 起播点的 IPC 侧估计：只用于日志 / 响应 / playhead 投影（真正的起播点由
+/// worker 的 `handle_play_from` 决定，并随 `get_playback_state` 的
+/// `play_start_sec` 回传）。
+///
+/// 【为什么 `None` 也算时间线域】`handle_stop` 清空 target，但保留真实停止点；
+/// 此时下一次 `play_original` 就是从该点起播。其它 target（文件预览…）的位置
+/// 在文件域，绝不能当时间线起播点。
+fn estimate_play_start_sec(target: Option<&str>, engine_position_sec: f64) -> f64 {
+    match target {
+        Some("original") | None => resolve_play_start_sec(engine_position_sec),
+        _ => 0.0,
+    }
+}
+
 pub(super) fn play_original(state: State<'_, AppState>) -> serde_json::Value {
     guard_json_command("play_original", || {
         // 在同一把锁的作用域内克隆时间线：分离读取时，并发 checkpoint
@@ -289,15 +303,10 @@ pub(super) fn play_original(state: State<'_, AppState>) -> serde_json::Value {
         // 【文件预览的位置不在时间线域】预览会话的 base 是文件内偏移，
         // 直接采信会把 offset+elapsed 当成时间线绝对位置；且 handle_stop
         // 对预览停止已归零，只有"预览仍在播"这一种情形需要在这里挡住。
-        let engine_position_sec = {
+        let start_sec = {
             let pb = state.audio_engine.snapshot_state();
-            if pb.target.as_deref() == Some("original") {
-                state.audio_engine.position_sec()
-            } else {
-                0.0
-            }
+            estimate_play_start_sec(pb.target.as_deref(), state.audio_engine.position_sec())
         };
-        let start_sec = resolve_play_start_sec(engine_position_sec);
         // 起播前对齐一次响点表：设备可能在停止期间换过采样率。
         ensure_metronome_schedule_matches_output(&state);
         // 常规路径打点：Info 级（「中」档可见；用 Warn 会把每次播放都写进日志轮转）。
@@ -669,6 +678,7 @@ pub(super) fn get_playback_state(state: State<'_, AppState>) -> PlaybackStatePay
         target: pb.target,
         base_sec: pb.base_sec,
         position_sec: pb.position_sec,
+        play_start_sec: pb.play_start_sec,
         duration_sec: pb.duration_sec,
     }
 }
@@ -2095,8 +2105,9 @@ pub(super) fn cancel_background_render(app: Option<&tauri::AppHandle>) -> serde_
 #[cfg(test)]
 mod tests {
     use super::{
-        bg_render_restart_request_is_stale, clip_work_is_complete, render_priority_key,
-        render_request_debounce_remaining_ms, resolve_play_start_sec, should_follow_up_render,
+        bg_render_restart_request_is_stale, clip_work_is_complete, estimate_play_start_sec,
+        render_priority_key, render_request_debounce_remaining_ms, resolve_play_start_sec,
+        should_follow_up_render,
         BG_RENDER_DEBOUNCE_MS, BG_RENDER_RESTART_QUIET_WINDOW_MS,
     };
 
@@ -2112,6 +2123,18 @@ mod tests {
         assert_eq!(resolve_play_start_sec(-4.0), 0.0);
         assert_eq!(resolve_play_start_sec(f64::NAN), 0.0);
         assert_eq!(resolve_play_start_sec(f64::INFINITY), 0.0);
+    }
+
+    /// IPC 侧起播估计的 target 门控：停止态（None）与 original 取引擎位置，
+    /// 文件预览（以及任何其它 target）一律归零。
+    #[test]
+    fn estimate_play_start_sec_only_accepts_timeline_targets() {
+        assert_eq!(estimate_play_start_sec(None, 12.5), 12.5);
+        assert_eq!(estimate_play_start_sec(Some("original"), 12.5), 12.5);
+        assert_eq!(estimate_play_start_sec(Some("file"), 12.5), 0.0);
+        assert_eq!(estimate_play_start_sec(Some("preview"), 12.5), 0.0);
+        assert_eq!(estimate_play_start_sec(None, f64::NAN), 0.0);
+        assert_eq!(estimate_play_start_sec(Some("original"), -3.0), 0.0);
     }
 
     /// 过滤决策核心：只有"键已登记 **且** 条目在缓存中"才被剔除。

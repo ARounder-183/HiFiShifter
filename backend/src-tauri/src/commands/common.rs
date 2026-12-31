@@ -265,6 +265,7 @@ mod fallbacks {
                 target: None,
                 base_sec: 0.0,
                 position_sec: 0.0,
+                play_start_sec: 0.0,
                 duration_sec: 0.0,
             }
         }
