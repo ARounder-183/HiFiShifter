@@ -3553,7 +3553,7 @@ mod tests {
     fn scale_key(id: &str) -> crate::synth_clip_cache::RenderedClipCacheKey {
         crate::synth_clip_cache::RenderedClipCacheKey {
             clip_id: id.to_string(),
-            param_hash: 0x5CA1E_0000 + id.len() as u64,
+            param_hash: 0x0005_CA1E_0000 + id.len() as u64,
         }
     }
 
