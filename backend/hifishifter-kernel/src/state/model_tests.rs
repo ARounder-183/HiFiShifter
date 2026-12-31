@@ -1496,6 +1496,125 @@ fn render_scale_signature_ignores_non_scale_tempo_map_changes() {
     assert_eq!(no_map, cleared.render_scale_signature());
 }
 
+/// 窗口签名的 Tempo Map 变化点构造器（`key: None` = 该点不改音阶）。
+fn scale_point_for_window_sig(sec: f64, key: Option<&str>) -> TempoPointData {
+    TempoPointData {
+        id: format!("tp_{sec}"),
+        position_sec: sec,
+        bpm: 120.0,
+        numerator: Some(4),
+        denominator: Some(4),
+        scale: key.map(|key| TempoScaleData {
+            key: Some(key.to_string()),
+            name: None,
+            notes: None,
+        }),
+    }
+}
+
+#[test]
+fn render_scale_signature_for_frame_window_includes_segment_active_at_start() {
+    let mut tl = TimelineState::default();
+    tl.tempo_map = Some(vec![
+        scale_point_for_window_sig(0.0, Some("C")),
+        scale_point_for_window_sig(5.0, Some("G")),
+    ]);
+
+    // 窗口 2s..3s（5ms 帧：400..600）：起点落在 C 段内，段位置点（0s）在窗口外也必须入签。
+    let sig = tl.render_scale_signature_for_frame_window(400, 600, 5.0);
+    assert_eq!(sig, "0.000000:0,2,4,5,7,9,11");
+
+    // 窗口 2s..6s：G 段起点 5s 落在窗口内，相对秒 = 3.0。
+    let sig2 = tl.render_scale_signature_for_frame_window(400, 1200, 5.0);
+    assert_eq!(
+        sig2,
+        "0.000000:0,2,4,5,7,9,11|3.000000:7,9,11,0,2,4,6"
+    );
+}
+
+#[test]
+fn render_scale_signature_for_frame_window_ignores_change_points_outside_window() {
+    let mut a = TimelineState::default();
+    a.tempo_map = Some(vec![
+        scale_point_for_window_sig(0.0, Some("C")),
+        scale_point_for_window_sig(10.0, Some("G")),
+    ]);
+    let mut b = a.clone();
+    b.tempo_map = Some(vec![scale_point_for_window_sig(0.0, Some("C"))]);
+    assert_eq!(
+        a.render_scale_signature_for_frame_window(0, 1000, 5.0),
+        b.render_scale_signature_for_frame_window(0, 1000, 5.0),
+        "10s 处的变化点不影响 0..5s 窗口的签名"
+    );
+    assert_ne!(
+        a.render_scale_signature_for_frame_window(0, 3000, 5.0),
+        b.render_scale_signature_for_frame_window(0, 3000, 5.0),
+        "窗口覆盖到 10s 后必须看得到该变化点"
+    );
+
+    // 半开边界：窗口的「最后一帧时刻」是 time_at_frame(end_frame - 1)。
+    let mut edge = TimelineState::default();
+    edge.tempo_map = Some(vec![
+        scale_point_for_window_sig(0.0, Some("C")),
+        scale_point_for_window_sig(1.0, Some("G")),
+    ]);
+    // end_frame=200 → 最后一帧时刻 0.995s < 1.0s ⇒ 变化点不在窗口内。
+    assert_eq!(
+        edge.render_scale_signature_for_frame_window(0, 200, 5.0),
+        "0.000000:0,2,4,5,7,9,11"
+    );
+    // end_frame=201 → 最后一帧时刻 1.0s ⇒ 正好覆盖变化点（相对秒 1.0）。
+    assert_eq!(
+        edge.render_scale_signature_for_frame_window(0, 201, 5.0),
+        "0.000000:0,2,4,5,7,9,11|1.000000:7,9,11,0,2,4,6"
+    );
+}
+
+#[test]
+fn render_scale_signature_for_frame_window_equals_global_for_full_range() {
+    let mut tl = TimelineState::default();
+    tl.tempo_map = Some(vec![
+        scale_point_for_window_sig(0.0, Some("C")),
+        scale_point_for_window_sig(5.0, Some("G")),
+        scale_point_for_window_sig(12.0, Some("A")),
+    ]);
+    assert_eq!(
+        tl.render_scale_signature_for_frame_window(0, 3000, 5.0),
+        tl.render_scale_signature(),
+        "覆盖全部分段的窗口签名必须与全工程签名逐字一致"
+    );
+}
+
+#[test]
+fn render_scale_signature_for_frame_window_collapses_adjacent_identical_notes() {
+    let mut with_tempo_point = TimelineState::default();
+    with_tempo_point.tempo_map = Some(vec![
+        scale_point_for_window_sig(0.0, Some("C")),
+        scale_point_for_window_sig(5.0, None), // 只有 BPM，音阶不变
+    ]);
+    let mut without = TimelineState::default();
+    without.tempo_map = Some(vec![scale_point_for_window_sig(0.0, Some("C"))]);
+    assert_eq!(
+        with_tempo_point.render_scale_signature_for_frame_window(0, 2000, 5.0),
+        without.render_scale_signature_for_frame_window(0, 2000, 5.0),
+        "相邻同音阶段必须折叠，中间无音阶变化点不得改变签名"
+    );
+}
+
+#[test]
+fn render_scale_signature_for_frame_window_without_tempo_map_returns_project_scale() {
+    let tl = TimelineState::default();
+    let sig = tl.render_scale_signature_for_frame_window(0, 100, 5.0);
+    assert_eq!(sig, "0.000000:0,2,4,5,7,9,11");
+    assert_eq!(sig, tl.render_scale_signature());
+    assert_eq!(
+        tl.render_scale_signature_for_frame_window(10, 10, 5.0),
+        "",
+        "空窗口返回空串"
+    );
+    assert_eq!(tl.render_scale_signature_for_frame_window(10, 5, 5.0), "");
+}
+
 #[test]
 fn tempo_map_normalize_materializes_initial_time_signature() {
     let mut timeline = TimelineState::default();

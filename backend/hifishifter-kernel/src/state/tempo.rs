@@ -191,6 +191,73 @@ impl TimelineState {
         segments.join("|")
     }
 
+    /// 帧窗口 [start_frame, end_frame) 内实际生效音阶的规范化签名。
+    ///
+    /// 与 `render_scale_signature()` 同一套编码（`{秒:.6}:{音级集合}`、`|` 分隔、
+    /// 相邻同音阶折叠），但时间轴改成相对窗口起点，且**只看窗口内**：
+    /// - 覆盖窗口起点的那一段必须入签（它决定窗口起点的音阶，位置点可能在窗口外）；
+    /// - 之后只收段起点落在 `(start_sec, last_sec]` 内的段（与
+    ///   `ScaleSegmentsCursor::notes_at` 的 `sec <= time + 1e-9` 同判据）；
+    /// - 窗口外（含末尾之后）的音阶变化点不改变签名；
+    /// - 空窗口（`end_frame <= start_frame`）返回 `""`。
+    ///
+    /// 【为什么参数是帧而不是秒】渲染端取音阶的算式是
+    /// `sec = frame_idx as f64 * fp / 1000.0`（`apply_child_pitch_offset_to_midi`
+    /// 的调用点逐帧传整数帧号）。用 `clip.start_sec` 算窗口边界会在「clip 起点不在
+    /// 帧栅格上」时与渲染端差半帧。
+    pub fn render_scale_signature_for_frame_window(
+        &self,
+        start_frame: usize,
+        end_frame: usize,
+        frame_period_ms: f64,
+    ) -> String {
+        if end_frame <= start_frame {
+            return String::new();
+        }
+        let segs = self.scale_segments();
+        if segs.is_empty() {
+            return String::new();
+        }
+        let start = crate::frame_grid::time_at_frame(start_frame, frame_period_ms);
+        let last = crate::frame_grid::time_at_frame(end_frame.saturating_sub(1), frame_period_ms);
+        let mut idx = 0usize;
+        while idx + 1 < segs.len() && segs[idx + 1].0 <= start + 1e-9 {
+            idx += 1;
+        }
+
+        fn emit_segment<'a>(
+            out: &mut String,
+            last_notes: &mut Option<&'a [u8]>,
+            rel_sec: f64,
+            notes: &'a [u8],
+        ) {
+            if *last_notes == Some(notes) {
+                return;
+            }
+            if !out.is_empty() {
+                out.push('|');
+            }
+            let notes_text = notes
+                .iter()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            out.push_str(&format!("{:.6}:{}", rel_sec, notes_text));
+            *last_notes = Some(notes);
+        }
+
+        let mut out = String::new();
+        let mut last_notes: Option<&[u8]> = None;
+        emit_segment(&mut out, &mut last_notes, 0.0, &segs[idx].1);
+        for (sec, notes) in &segs[idx + 1..] {
+            if *sec > last + 1e-9 {
+                break;
+            }
+            emit_segment(&mut out, &mut last_notes, sec - start, notes);
+        }
+        out
+    }
+
     pub fn set_project_length(&mut self, project_sec: f64) {
         if project_sec.is_finite() {
             self.project_sec = project_sec.max(4.0);
