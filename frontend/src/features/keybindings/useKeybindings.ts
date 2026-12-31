@@ -337,8 +337,6 @@ export function useKeybindings(handler: KeybindingActionHandler): void {
                     key === "arrowright" ||
                     key === "home" ||
                     key === "end" ||
-                    key === "enter" ||
-                    key === "space" ||
                     key === "tab"
                 ) {
                     return;

@@ -214,12 +214,70 @@ test("Alt 点按进入菜单键盘模式并把焦点放到第一个菜单触发�
     }
 });
 
-test("进入菜单键盘模式后 Space 才打开菜单", async () => {
+test("菜单键盘模式只接管方向键，Space / Enter 不再打开菜单", async () => {
     const t = await render();
     expect(enterMenuKeyboardMode()).toBe(true);
     await t.press(" ");
+    await t.press("Enter");
+    expect(t.menu(), "菜单模式不再拥有 Space / Enter").toBeNull();
+    // ArrowDown 仍打开菜单（真正的弹出表面打开后才拥有 Space / Enter）。
+    await t.press("ArrowDown");
     expect(t.menu()).not.toBeNull();
     await act(async () => exitMenuKeyboardMode({ restoreFocus: false }));
+});
+
+test("Alt 拖拽 / 自动重复 / blur 都不会误入菜单键盘模式", async () => {
+    const t = await render();
+    const dispose = installMenuKeyboardModeGuards();
+    try {
+        const altDown = (repeat = false) =>
+            act(async () => {
+                document.dispatchEvent(
+                    new KeyboardEvent("keydown", { key: "Alt", bubbles: true, cancelable: true, repeat }),
+                );
+            });
+        const altUp = () =>
+            act(async () => {
+                document.dispatchEvent(
+                    new KeyboardEvent("keyup", { key: "Alt", bubbles: true, cancelable: true }),
+                );
+            });
+
+        // Alt + 拖拽（拖拽期间没有任何 keydown，只有 pointerdown / pointermove）。
+        await altDown();
+        await act(async () => {
+            document.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, buttons: 1 }));
+            document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, buttons: 1 }));
+        });
+        await altUp();
+        expect(isMenuKeyboardMode(), "Alt 拖拽不是 Alt 点按").toBe(false);
+
+        // Alt 自动重复：repeat 的 keydown 不得清掉已用过的 chord。
+        await altDown();
+        await act(async () => {
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+        });
+        await altDown(true);
+        await altUp();
+        expect(isMenuKeyboardMode(), "Alt 自动重复不是 Alt 点按").toBe(false);
+
+        // 窗口失焦复位后再按 Alt 才重新开始判定。
+        await altDown();
+        await act(async () => {
+            window.dispatchEvent(new Event("blur"));
+        });
+        await altUp();
+        expect(isMenuKeyboardMode(), "blur 后的 Alt 松开不是点按").toBe(false);
+
+        // 真正的 Alt 点按仍然进入菜单模式。
+        await altDown();
+        await altUp();
+        expect(isMenuKeyboardMode()).toBe(true);
+        expect(document.activeElement).toBe(t.trigger);
+    } finally {
+        dispose();
+        exitMenuKeyboardMode({ restoreFocus: false });
+    }
 });
 
 test("菜单条目按声明渲染成 menuitem", async () => {

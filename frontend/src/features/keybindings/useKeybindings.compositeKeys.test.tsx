@@ -630,15 +630,16 @@ test("焦点在菜单触发器上、未进入菜单模式时，Space 仍归 play
     expect(result.defaultPrevented, "传输键在捕获阶段被消费，不能落到菜单按钮").toBe(true);
 });
 
-test("显式进入菜单模式后，Space 让给菜单、不再触发播放", async () => {
+test("显式进入菜单模式后，Space 仍走播放（菜单模式只接管方向键）", async () => {
     await mount();
     const { trigger } = buildMenuBar();
     expect(enterMenuKeyboardMode(), "Alt/显式进入应把焦点放到第一个菜单触发器").toBe(true);
     expect(document.activeElement).toBe(trigger);
 
     const result = press(trigger, " ");
-    expect(fired).toEqual([]);
-    expect(result.defaultPrevented).toBe(false);
+    expect(fired).toEqual(["playback.toggle"]);
+    expect(result.defaultPrevented, "传输键被消费，不能落到菜单按钮").toBe(true);
+    expect(isMenuKeyboardMode()).toBe(false);
 });
 
 test("菜单模式下 Escape 退出并把焦点交回中性锚点", async () => {
@@ -679,4 +680,32 @@ test("常驻的无障碍 listbox 不会抢走 Space / Enter / Escape", async () 
     setActiveSurfaceExplicit("midiEditor");
     press(layer, "Escape");
     expect(fired).toEqual(["midiEditor.deselect"]);
+});
+
+test("原生 range 滑块聚焦时 Space 走播放，方向键归滑块自己", async () => {
+    await mount();
+    const range = document.createElement("input");
+    range.type = "range";
+    document.body.append(range);
+    mounted.push(async () => range.remove());
+    range.focus();
+
+    expect(press(range, " ").defaultPrevented).toBe(true);
+    expect(fired).toEqual(["playback.toggle"]);
+
+    fired.length = 0;
+    const arrow = press(range, "ArrowLeft");
+    expect(fired, "方向键属于原生 range，不被全局 seek 吞掉").toEqual([]);
+    expect(arrow.defaultPrevented).toBe(false);
+});
+
+test("文本输入框聚焦时 Space 仍不触发播放", async () => {
+    await mount();
+    const input = document.createElement("input");
+    input.type = "text";
+    document.body.append(input);
+    mounted.push(async () => input.remove());
+    input.focus();
+    expect(press(input, " ").defaultPrevented).toBe(false);
+    expect(fired).toEqual([]);
 });

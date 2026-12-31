@@ -112,7 +112,8 @@ export function AppMenuBarItem({
                 }}
                 onKeyDown={(event) => {
                     if (event.defaultPrevented) return;
-                    // 只有显式「菜单键盘模式」才把 Space/Enter/方向键当作菜单操作。
+                    // 只有显式「菜单键盘模式」才把方向键当作菜单操作（Space/Enter
+                    // 永远不归菜单模式，只有真正打开的弹出表面才拥有它们）。
                     // 裸焦点不足以证明用户意图（焦点可能是自动恢复的）。
                     if (!isMenuKeyboardMode()) return;
                     if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -130,10 +131,6 @@ export function AppMenuBarItem({
                         event.preventDefault();
                         openWith(true);
                         return;
-                    }
-                    if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        openWith(true);
                     }
                 }}
             >
